@@ -4,13 +4,15 @@ members = [
     "crates/kremvax-core",
     "crates/kremvax-client",
     "crates/kremvax-cli",
+    "crates/kremvax-gui",
     "spikes/protocol",
     "spikes/sample-thread",
     "spikes/gui-egui",
     "spikes/gui-gpui",
 ]
-# gui-gpui needs libxkbcommon-x11-dev to link, so plain `cargo build` and
-# `cargo test` leave it out. Build it with `cargo build -p gui-gpui`.
+# kremvax-gui and gui-gpui need libxkbcommon-x11-dev to link, so plain
+# `cargo build` and `cargo test` leave them out. Build them with `-p`, as in
+# `cargo build -p kremvax-gui`.
 default-members = [
     "crates/kremvax-core",
     "crates/kremvax-client",

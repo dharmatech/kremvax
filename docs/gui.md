@@ -1,0 +1,130 @@
+# The graphical client
+
+Phase 2, 2026-12-13. The crate is `crates/kremvax-gui`; the binary is
+`kremvax-gui`. It is built with GPUI Kit 0.13 (see
+[spike-gui.md](spike-gui.md) for why).
+
+## Rule: it only draws state and sends commands
+
+Everything the screens show comes from `kremvax-client` as plain data
+(`GroupSummary`, `ThreadSummary`, `ThreadView`, `PostView`, `SyncReport`,
+`OutboxEntry`), and every change goes through a `Kremvax` method. Sorting,
+unread counts, quoting a reply, checking a draft and reading post bodies
+are all in the library, with tests, so the command-line tool and the GUI
+behave the same. Phase 2 added to the library:
+
+- `text`: post bodies (spec section 4.4), parsed into paragraphs, quotes
+  and code blocks, and written out as Markdown in which nothing but the
+  conventions is interpreted (below).
+- `Kremvax::reply_defaults`: a reply's subject and quoted body, as fields.
+- `Kremvax::me`, `Kremvax::auto_sync`/`set_auto_sync` (the `auto_sync`
+  setting in `config.toml`), `Paths::resolve` (`--home`, then
+  `KREMVAX_HOME`, then the usual places) and `Paths::has_identity`.
+- `view::list_time` and `view::describe_event`, for lists.
+- Every `Kremvax` method takes `&self`, so one `Arc<Kremvax>` serves the
+  whole GUI: a sync can run while the screens read.
+
+## Screens
+
+`app.rs` shows the first-run screen (`welcome.rs`) until an identity
+exists, then the main screen (`workspace.rs`): groups, threads and the open
+thread in three resizable columns, with a status line underneath. The
+right-hand column also holds the compose form (`compose.rs`) and settings
+(`settings.rs`).
+
+## Runtime bridge
+
+nostr-sdk needs tokio; GPUI has its own executor on the main thread.
+`backend.rs` starts a tokio runtime on two background threads for the
+life of the program. A screen runs a command with `Backend::run`: the
+command's future is spawned on tokio, and a GPUI task awaits the tokio
+`JoinHandle` (which works from any executor) and hands the result to the
+screen. Keeping the latest task in a field and replacing it drops stale
+results, such as a thread list for a group no longer selected.
+
+`examples/bridge-spike.rs` checks it: while a 3-second tokio job and a
+real sync ran, the window kept drawing at the display's rate (89 frames
+in 3.0 s on a 30 Hz display).
+
+## Post bodies
+
+GPUI Kit's text view parses full GitHub-flavored Markdown with math and
+HTML. Kremvax bodies are plain text with a few conventions, so the
+library's `text::markdown` turns a body into Markdown in which:
+
+- the conventions become Markdown: `*em*`, `**strong**`, `` `code` ``,
+  `>` quotes (nested, and code inside quotes), fenced code, bare URLs as
+  autolinks;
+- every other ASCII punctuation character is escaped, so `<b>`, `# x`,
+  `1.`, `|`, `$x$`, `~~` and `[a](b)` show as typed;
+- line breaks are hard breaks and repeated spaces are kept.
+
+The GUI also turns off the text view's HTML parsing
+(`MarkdownExtensions::raw_html(false)`). The library's tests parse the
+output with the same parser and options GPUI Kit uses (`markdown` 1.0,
+GFM and math) and check that nothing else turns into structure.
+
+Image links are shown as links, not loaded: loading an image tells its
+host who is reading. An opt-in setting could come later.
+
+## Fonts
+
+GPUI Kit's default system font lost bold text on Linux (Phase 0). The
+client bundles Noto Sans and Noto Sans Mono (copied from Ubuntu's
+fonts-noto packages; SIL Open Font License in `assets/fonts/OFL.txt`) and
+makes them the theme's fonts. Bold now renders.
+
+## Checking it in screenshots
+
+GPUI can't capture its own window on Linux, and reads the mouse through
+XInput2, which `XSendEvent` can't fake. XTest can, but on the desktop's
+XWayland it moves the shared pointer and GNOME may ask for
+remote-control permission. A private rootful Xwayland avoids both:
+
+```sh
+Xwayland :7 -hidpi -geometry 1450x950 -decorate -noreset &
+DISPLAY=:7 GPUI_X11_SCALE_FACTOR=2 cargo run -p kremvax-gui -- --home /tmp/k-test &
+DISPLAY=:7 python3 spikes/drive-x11.py Kremvax click 240 1643 type comp.lang.lisp key Return wait 2 shot out.png
+```
+
+`-hidpi` matters on a scaled display: without it the X screen gets the
+logical size (1920×940 here) and the window is cut down. Coordinates for
+`drive-x11.py` are window pixels, the same as in its screenshots.
+
+Checked this way, against a local relay with throwaway identities: first
+run with the public relays removed, subscribe, sync, the thread list, a
+28-post thread eight levels deep (guide lines, changed subject, quotes,
+code block, HTML shown as text, deleted placeholder), posts marked read
+as they scroll into view, a reply and a new thread, "not sent yet" with
+background sync off, a validation error, sync details with an
+unreachable relay, unsubscribe, settings, and both themes. The other
+side of the discussion was the `kremvax` command-line tool.
+
+## GPUI Kit notes from Phase 2
+
+- `when` and other fluent helpers need
+  `use gpui_kit::prelude::FluentBuilder`.
+- In edition 2024, a helper `fn render_x(&self, cx: &mut Context<Self>)
+  -> impl IntoElement` captures `cx` in its return type, so two such
+  calls in one render can't both borrow it. The helpers return
+  `AnyElement` instead.
+- `uniform_list` rows are as wide as their content unless given
+  `w_full()`, which misaligns columns.
+- The component library's `TextView` sets raw HTML through
+  `markdown_extensions(MarkdownExtensions::default().raw_html(false))`,
+  and opens links in the browser by default.
+- `TextareaState::set_value` leaves the cursor at the start;
+  `set_selected_range(end..end)` moves it after a quote.
+- The list's quirks from Phase 0 still apply; the thread view uses
+  `reset_with_uniform_height`.
+
+## Not done yet
+
+- Collapsing branches of a thread (the spike had it; it needs each
+  post's number of descendants from the library).
+- Keyboard navigation (next unread, page down) and a scrollbar on the
+  thread.
+- Times are in UTC, as in the command-line tool.
+- Background sync every five minutes was not watched running; the timer
+  code is small, and syncs at startup and after posting were seen.
+- Windows and Mac (Phase 5).

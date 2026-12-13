@@ -12,6 +12,8 @@ const HEADER: &str = "\
 # Kremvax configuration.
 #
 # relays: the relays Kremvax posts to and reads from, as wss:// URLs.
+# auto_sync: whether the graphical client syncs on its own every few
+#   minutes (default true).
 ";
 
 /// Settings read from `config.toml`.
@@ -19,6 +21,9 @@ const HEADER: &str = "\
 pub struct Config {
     #[serde(default)]
     pub relays: Vec<String>,
+    /// Whether the graphical client syncs on its own. `None` means yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sync: Option<bool>,
 }
 
 impl Config {
@@ -68,9 +73,13 @@ mod tests {
         let path = dir.path().join("sub").join("config.toml");
         assert_eq!(Config::load(&path).unwrap(), Config::default());
 
-        let config = Config {
+        let mut config = Config {
             relays: vec!["wss://relay.example".into(), "ws://127.0.0.1:7777".into()],
+            auto_sync: None,
         };
+        config.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), config);
+        config.auto_sync = Some(false);
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
         assert!(fs::read_to_string(&path).unwrap().starts_with("# Kremvax"));

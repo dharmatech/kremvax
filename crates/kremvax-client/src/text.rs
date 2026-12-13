@@ -1,0 +1,846 @@
+//! Post bodies (spec section 4.4).
+//!
+//! A body is plain text that follows a few long-standing conventions:
+//! blank lines between paragraphs, `>` at the start of quoted lines,
+//! `*emphasis*`, `**strong**`, `` `code` ``, code blocks fenced with three
+//! backticks, and bare URLs. [`parse`] finds exactly those and nothing
+//! else: a line starting with `#` is not a heading, `1.` does not start a
+//! list, and HTML is never interpreted. Every line break the author typed
+//! is kept.
+//!
+//! [`to_markdown`] writes a parsed body as CommonMark in which everything
+//! else shows exactly as typed, for clients that draw text with a Markdown
+//! renderer. Such a renderer should still be told not to interpret HTML.
+
+/// A paragraph, a quote or a code block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    /// Lines of text. The line breaks are the author's.
+    Paragraph(Vec<Line>),
+    /// Lines that started with `>`, parsed again without it.
+    Quote(Vec<Block>),
+    /// A fenced code block, shown exactly as written.
+    Code { lang: Option<String>, text: String },
+}
+
+/// One line of a paragraph.
+pub type Line = Vec<Span>;
+
+/// A run of text within a line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Span {
+    Text {
+        text: String,
+        style: Style,
+    },
+    /// `` `code` ``, without the backticks.
+    Code(String),
+    /// A bare `http://` or `https://` URL.
+    Url(String),
+}
+
+/// How a run of text is emphasized.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Style {
+    /// `**strong**`
+    pub strong: bool,
+    /// `*emphasis*`
+    pub emphasis: bool,
+}
+
+// --- Parsing -------------------------------------------------------------------
+
+/// Find the conventions in a body.
+pub fn parse(body: &str) -> Vec<Block> {
+    let lines: Vec<&str> = body.lines().collect();
+    blocks(&lines)
+}
+
+fn blocks(lines: &[&str]) -> Vec<Block> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if line.trim().is_empty() {
+            i += 1;
+        } else if let Some((fence, lang)) = fence_open(line) {
+            i += 1;
+            let start = i;
+            while i < lines.len() && !fence_close(lines[i], fence) {
+                i += 1;
+            }
+            let text = lines[start..i].join("\n");
+            i += 1; // the closing fence, if there is one
+            out.push(Block::Code { lang, text });
+        } else if quoted(line).is_some() {
+            let mut inner = Vec::new();
+            while let Some(text) = lines.get(i).and_then(|l| quoted(l)) {
+                inner.push(text);
+                i += 1;
+            }
+            out.push(Block::Quote(blocks(&inner)));
+        } else {
+            let mut para = Vec::new();
+            while let Some(&l) = lines.get(i) {
+                if l.trim().is_empty() || fence_open(l).is_some() || quoted(l).is_some() {
+                    break;
+                }
+                para.push(spans(l.trim_end()));
+                i += 1;
+            }
+            out.push(Block::Paragraph(para));
+        }
+    }
+    out
+}
+
+/// Up to three spaces of indentation, as CommonMark allows before a quote
+/// marker or a fence.
+fn unindent(line: &str) -> Option<&str> {
+    let rest = line.trim_start_matches(' ');
+    (line.len() - rest.len() <= 3).then_some(rest)
+}
+
+/// A line opening a code block: three or more backticks, then perhaps a
+/// language name. Returns the number of backticks and the language.
+fn fence_open(line: &str) -> Option<(usize, Option<String>)> {
+    let rest = unindent(line)?;
+    let n = run_len(rest, '`');
+    if n < 3 {
+        return None;
+    }
+    let info = &rest[n..];
+    if info.contains('`') {
+        return None; // `` ```code``` `` on one line is inline code
+    }
+    let lang = info
+        .split_whitespace()
+        .next()
+        .filter(|w| {
+            w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-_.#".contains(c))
+        })
+        .map(str::to_string);
+    Some((n, lang))
+}
+
+/// A line closing a code block opened with `n` backticks.
+fn fence_close(line: &str, n: usize) -> bool {
+    let rest = line.trim();
+    rest.len() >= n && rest.chars().all(|c| c == '`')
+}
+
+/// The text of a quoted line, without its `>` and the space after it.
+fn quoted(line: &str) -> Option<&str> {
+    let rest = unindent(line)?.strip_prefix('>')?;
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// How many times `c` repeats at the start of `s`.
+fn run_len(s: &str, c: char) -> usize {
+    s.len() - s.trim_start_matches(c).len()
+}
+
+/// A piece of a line before emphasis markers are paired up.
+enum Token {
+    Text(String),
+    /// One (`*`) or two (`**`) asterisks that may open or close emphasis.
+    Marker {
+        size: usize,
+        open: bool,
+        close: bool,
+    },
+    Code(String),
+    Url(String),
+}
+
+fn spans(line: &str) -> Line {
+    resolve(tokens(line))
+}
+
+fn tokens(line: &str) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut i = 0;
+    while let Some(c) = line[i..].chars().next() {
+        let rest = &line[i..];
+        let prev = line[..i].chars().next_back();
+        if c == '`' {
+            let n = run_len(rest, '`');
+            if let Some(len) = code_len(&rest[n..], n) {
+                push_text(&mut out, &mut text);
+                out.push(Token::Code(strip_padding(&rest[n..n + len]).to_string()));
+                i += n + len + n;
+            } else {
+                text.push_str(&rest[..n]);
+                i += n;
+            }
+        } else if c == '*' {
+            let n = run_len(rest, '*');
+            let next = rest[n..].chars().next();
+            // CommonMark's flanking rules, simplified: a marker opens before
+            // text and not inside a word, and closes the same way after it.
+            let open = next.is_some_and(|c| !c.is_whitespace())
+                && !prev.is_some_and(char::is_alphanumeric);
+            let close = prev.is_some_and(|c| !c.is_whitespace())
+                && !next.is_some_and(char::is_alphanumeric);
+            if n <= 3 && (open || close) {
+                push_text(&mut out, &mut text);
+                let sizes: &[usize] = match (n, close) {
+                    (1, _) => &[1],
+                    (2, _) => &[2],
+                    (_, true) => &[1, 2],
+                    (_, false) => &[2, 1],
+                };
+                for &size in sizes {
+                    out.push(Token::Marker { size, open, close });
+                }
+            } else {
+                text.push_str(&rest[..n]);
+            }
+            i += n;
+        } else if let Some(len) = url_len(rest).filter(|_| !prev.is_some_and(char::is_alphanumeric))
+        {
+            push_text(&mut out, &mut text);
+            out.push(Token::Url(rest[..len].to_string()));
+            i += len;
+        } else {
+            text.push(c);
+            i += c.len_utf8();
+        }
+    }
+    push_text(&mut out, &mut text);
+    out
+}
+
+fn push_text(out: &mut Vec<Token>, text: &mut String) {
+    if !text.is_empty() {
+        out.push(Token::Text(std::mem::take(text)));
+    }
+}
+
+/// Where a code span opened with `n` backticks ends: the start of the next
+/// run of exactly `n` backticks in `s`, if the span is not empty.
+fn code_len(s: &str, n: usize) -> Option<usize> {
+    let mut i = 0;
+    while let Some(pos) = s[i..].find('`') {
+        let start = i + pos;
+        let m = run_len(&s[start..], '`');
+        if m == n {
+            return (start > 0).then_some(start);
+        }
+        i = start + m;
+    }
+    None
+}
+
+/// `` ` a ` `` holds `a`: one space on each side is padding, as in
+/// CommonMark, unless the code is only spaces.
+fn strip_padding(code: &str) -> &str {
+    if code.len() >= 2 && code.starts_with(' ') && code.ends_with(' ') && !code.trim().is_empty() {
+        &code[1..code.len() - 1]
+    } else {
+        code
+    }
+}
+
+/// The length of a bare URL at the start of `s`, without punctuation that
+/// probably ends the sentence around it.
+fn url_len(s: &str) -> Option<usize> {
+    let lower = s.get(..8)?.to_ascii_lowercase();
+    let scheme = if lower.starts_with("https://") {
+        8
+    } else if lower.starts_with("http://") {
+        7
+    } else {
+        return None;
+    };
+    let mut end = s
+        .find(|c: char| c.is_whitespace() || c.is_control() || "<>\"`".contains(c))
+        .unwrap_or(s.len());
+    loop {
+        let url = &s[..end];
+        let Some(last) = url.chars().next_back() else {
+            break;
+        };
+        let unbalanced = |open: char, close: char| {
+            last == close && url.matches(close).count() > url.matches(open).count()
+        };
+        if ".,:;!?'*".contains(last) || unbalanced('(', ')') || unbalanced('[', ']') {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (end > scheme).then_some(end)
+}
+
+/// Pair up emphasis markers and turn tokens into spans. A marker that
+/// pairs with nothing is plain text.
+fn resolve(tokens: Vec<Token>) -> Line {
+    let mut paired = vec![false; tokens.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        let Token::Marker {
+            size,
+            open: can_open,
+            close: can_close,
+        } = token
+        else {
+            continue;
+        };
+        if *can_close {
+            let opener = open
+                .iter()
+                .rposition(|&j| matches!(tokens[j], Token::Marker { size: s, .. } if s == *size));
+            if let Some(pos) = opener {
+                paired[open[pos]] = true;
+                paired[i] = true;
+                // Markers opened inside the pair and never closed stay text.
+                open.truncate(pos);
+                continue;
+            }
+        }
+        if *can_open {
+            open.push(i);
+        }
+    }
+
+    let mut out: Line = Vec::new();
+    let mut style = Style::default();
+    for (token, paired) in tokens.into_iter().zip(paired) {
+        match token {
+            Token::Text(t) => push_span(&mut out, &t, style),
+            Token::Marker { size, .. } if paired => match size {
+                1 => style.emphasis = !style.emphasis,
+                _ => style.strong = !style.strong,
+            },
+            Token::Marker { size, .. } => push_span(&mut out, &"*".repeat(size), style),
+            Token::Code(c) => out.push(Span::Code(c)),
+            Token::Url(u) => out.push(Span::Url(u)),
+        }
+    }
+    out
+}
+
+/// Append text, joining it to the last span if that has the same style.
+fn push_span(out: &mut Line, text: &str, style: Style) {
+    if let Some(Span::Text {
+        text: last,
+        style: s,
+    }) = out.last_mut()
+        && *s == style
+    {
+        last.push_str(text);
+        return;
+    }
+    out.push(Span::Text {
+        text: text.to_string(),
+        style,
+    });
+}
+
+// --- Writing CommonMark --------------------------------------------------------
+
+const NBSP: char = '\u{a0}';
+
+/// A body as CommonMark that shows everything apart from the conventions
+/// exactly as typed: other punctuation is escaped, line breaks are hard
+/// breaks, and spaces that a Markdown renderer would fold are kept.
+pub fn markdown(body: &str) -> String {
+    to_markdown(&parse(body))
+}
+
+/// Parsed blocks as CommonMark. See [`markdown`].
+pub fn to_markdown(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .map(block_markdown)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn block_markdown(block: &Block) -> String {
+    match block {
+        Block::Paragraph(lines) => lines
+            .iter()
+            .map(|l| line_markdown(l))
+            .collect::<Vec<_>>()
+            .join("\\\n"),
+        Block::Quote(inner) => to_markdown(inner)
+            .lines()
+            .map(|l| {
+                if l.is_empty() {
+                    ">".to_string()
+                } else {
+                    format!("> {l}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Block::Code { lang, text } => {
+            let fence = "`".repeat(longest_run(text, '`').max(2) + 1);
+            let lang = lang.as_deref().unwrap_or("");
+            if text.is_empty() {
+                format!("{fence}{lang}\n{fence}")
+            } else {
+                format!("{fence}{lang}\n{text}\n{fence}")
+            }
+        }
+    }
+}
+
+fn line_markdown(line: &[Span]) -> String {
+    let mut out = String::new();
+    for span in line {
+        match span {
+            Span::Text { text, style } => {
+                let core = text.trim_matches(char::is_whitespace);
+                let start = text.len() - text.trim_start_matches(char::is_whitespace).len();
+                let (lead, trail) = (&text[..start], &text[start + core.len()..]);
+                push_spaces(&mut out, lead);
+                if !core.is_empty() {
+                    let marker = match (style.strong, style.emphasis) {
+                        (true, true) => "***",
+                        (true, false) => "**",
+                        (false, true) => "*",
+                        (false, false) => "",
+                    };
+                    out.push_str(marker);
+                    push_escaped(&mut out, core);
+                    out.push_str(marker);
+                }
+                push_spaces(&mut out, trail);
+            }
+            Span::Code(code) => {
+                let ticks = "`".repeat(longest_run(code, '`') + 1);
+                let pad = code.starts_with('`')
+                    || code.ends_with('`')
+                    || (code.starts_with(' ') && code.ends_with(' '));
+                let pad = if pad { " " } else { "" };
+                out.push_str(&format!("{ticks}{pad}{code}{pad}{ticks}"));
+            }
+            Span::Url(url) => out.push_str(&format!("<{url}>")),
+        }
+    }
+    out
+}
+
+/// Text with every ASCII punctuation character escaped, so that nothing
+/// in it is Markdown syntax.
+fn push_escaped(out: &mut String, text: &str) {
+    for c in text.chars() {
+        if c.is_whitespace() {
+            push_spaces(out, c.encode_utf8(&mut [0; 4]));
+        } else {
+            if c.is_ascii_punctuation() {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+}
+
+/// Whitespace that a renderer would fold or treat as indentation becomes
+/// no-break spaces: at the start of a line, after another space, and tabs.
+fn push_spaces(out: &mut String, spaces: &str) {
+    for c in spaces.chars() {
+        let after_space = out.is_empty() || out.ends_with([' ', NBSP, '\n']);
+        match c {
+            '\t' => out.extend([NBSP; 4]),
+            ' ' if after_space => out.push(NBSP),
+            c => out.push(c),
+        }
+    }
+}
+
+/// The longest run of `c` anywhere in `s`.
+fn longest_run(s: &str, c: char) -> usize {
+    s.split(|x| x != c).map(str::len).max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(t: &str) -> Span {
+        Span::Text {
+            text: t.to_string(),
+            style: Style::default(),
+        }
+    }
+
+    fn styled(t: &str, strong: bool, emphasis: bool) -> Span {
+        Span::Text {
+            text: t.to_string(),
+            style: Style { strong, emphasis },
+        }
+    }
+
+    fn para(lines: &[&[Span]]) -> Block {
+        Block::Paragraph(lines.iter().map(|l| l.to_vec()).collect())
+    }
+
+    #[test]
+    fn paragraphs_keep_their_line_breaks() {
+        assert_eq!(
+            parse("one\ntwo\n\n\nthree\r\n"),
+            vec![
+                para(&[&[text("one")], &[text("two")]]),
+                para(&[&[text("three")]])
+            ]
+        );
+        assert_eq!(parse(""), vec![]);
+        assert_eq!(parse("  \n\t\n"), vec![]);
+    }
+
+    #[test]
+    fn html_headings_and_lists_are_plain_text() {
+        let body = "<b>hi</b> <script>alert(1)</script>\n# not a heading\n1. not a list\n- nor this\n---\n| a | b |\n[link](http://x.org)";
+        let blocks = parse(body);
+        let Block::Paragraph(lines) = &blocks[0] else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(lines[0], vec![text("<b>hi</b> <script>alert(1)</script>")]);
+        assert_eq!(lines[1], vec![text("# not a heading")]);
+        assert_eq!(lines[6][0], text("[link]("));
+    }
+
+    #[test]
+    fn emphasis_strong_and_both() {
+        assert_eq!(
+            spans("an *em* and **strong** and ***both***."),
+            vec![
+                text("an "),
+                styled("em", false, true),
+                text(" and "),
+                styled("strong", true, false),
+                text(" and "),
+                styled("both", true, true),
+                text("."),
+            ]
+        );
+        assert_eq!(
+            spans("**a *b* c**"),
+            vec![
+                styled("a ", true, false),
+                styled("b", true, true),
+                styled(" c", true, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn asterisks_that_are_not_emphasis_stay() {
+        for s in [
+            "2 * 3 * 4",
+            "a*b*c",
+            "*nothing closes",
+            "**",
+            "trailing *",
+            "* list-like",
+            "****four****",
+        ] {
+            assert_eq!(spans(s), vec![text(s)], "{s}");
+        }
+        assert_eq!(
+            spans("**a *b** c*"),
+            vec![styled("a *b", true, false), text(" c*")]
+        );
+    }
+
+    #[test]
+    fn code_spans_are_raw() {
+        assert_eq!(
+            spans("use `a*b*c` or ``x ` y`` here"),
+            vec![
+                text("use "),
+                Span::Code("a*b*c".into()),
+                text(" or "),
+                Span::Code("x ` y".into()),
+                text(" here"),
+            ]
+        );
+        assert_eq!(spans("` <b> `"), vec![Span::Code("<b>".into())]);
+        assert_eq!(spans("an ` unclosed"), vec![text("an ` unclosed")]);
+        assert_eq!(spans("empty `` code"), vec![text("empty `` code")]);
+    }
+
+    #[test]
+    fn bare_urls() {
+        assert_eq!(
+            spans("See https://example.com/a_(b)?q=1, or (http://x.org/)."),
+            vec![
+                text("See "),
+                Span::Url("https://example.com/a_(b)?q=1".into()),
+                text(", or ("),
+                Span::Url("http://x.org/".into()),
+                text(")."),
+            ]
+        );
+        assert_eq!(
+            spans("*see https://x.org*"),
+            vec![
+                styled("see ", false, true),
+                Span::Url("https://x.org".into())
+            ]
+        );
+        assert_eq!(spans("https://"), vec![text("https://")]);
+        assert_eq!(spans("xhttps://x.org"), vec![text("xhttps://x.org")]);
+        assert_eq!(
+            spans("<https://x.org>"),
+            vec![text("<"), Span::Url("https://x.org".into()), text(">")]
+        );
+    }
+
+    #[test]
+    fn quotes_nest_and_hold_code() {
+        let body = "bob wrote:\n> first\n>\n>> older\n> ```\n> *raw*\n> ```\nmine";
+        assert_eq!(
+            parse(body),
+            vec![
+                para(&[&[text("bob wrote:")]]),
+                Block::Quote(vec![
+                    para(&[&[text("first")]]),
+                    Block::Quote(vec![para(&[&[text("older")]])]),
+                    Block::Code {
+                        lang: None,
+                        text: "*raw*".into()
+                    },
+                ]),
+                para(&[&[text("mine")]]),
+            ]
+        );
+    }
+
+    #[test]
+    fn fenced_code() {
+        assert_eq!(
+            parse("```rust\nfn main() {\n\n    <b>\n}\n```\nafter"),
+            vec![
+                Block::Code {
+                    lang: Some("rust".into()),
+                    text: "fn main() {\n\n    <b>\n}".into()
+                },
+                para(&[&[text("after")]]),
+            ]
+        );
+        // Unclosed: runs to the end. A longer fence needs a longer close.
+        assert_eq!(
+            parse("````\n```\nstill code"),
+            vec![Block::Code {
+                lang: None,
+                text: "```\nstill code".into()
+            }]
+        );
+        // Backticks on one line are inline code, not a fence.
+        assert_eq!(parse("```x```"), vec![para(&[&[Span::Code("x".into())]])]);
+        // A language name with odd characters is ignored.
+        assert_eq!(
+            parse("```<script>\nx\n```"),
+            vec![Block::Code {
+                lang: None,
+                text: "x".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn markdown_escapes_everything_else() {
+        assert_eq!(
+            markdown("# hi <b>x</b> & 1."),
+            "\\# hi \\<b\\>x\\<\\/b\\> \\& 1\\."
+        );
+        assert_eq!(markdown("a\nb\n\nc"), "a\\\nb\n\nc");
+        assert_eq!(markdown("**a** *b*"), "**a** *b*");
+        assert_eq!(markdown("*see https://x.org*"), "*see* <https://x.org>");
+        assert_eq!(markdown("``a`b``"), "``a`b``");
+        assert_eq!(markdown("`` `a ``"), "`` `a ``");
+        assert_eq!(markdown("C:\\"), "C\\:\\\\");
+        assert_eq!(markdown("> q\n>\n> r"), "> q\n>\n> r");
+        assert_eq!(
+            markdown("```\nhas ``` inside\n```"),
+            "````\nhas ``` inside\n````"
+        );
+    }
+
+    #[test]
+    fn markdown_keeps_spacing() {
+        assert_eq!(
+            markdown("  two  spaces\tand tab"),
+            "\u{a0}\u{a0}two \u{a0}spaces\u{a0}\u{a0}\u{a0}\u{a0}and tab"
+        );
+    }
+
+    // --- Checked with the Markdown parser GPUI Kit's text view uses ----------
+
+    use markdown::mdast::Node;
+
+    /// The options GPUI Kit 0.13 parses with (GitHub-flavored Markdown and
+    /// math), with HTML turned off as the GUI does.
+    fn parse_options() -> markdown::ParseOptions {
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.math_text = true;
+        options.constructs.math_flow = true;
+        options.constructs.html_flow = false;
+        options.constructs.html_text = false;
+        options
+    }
+
+    /// What a renderer would show: text with line breaks, the kinds of node
+    /// it met, and the URLs of links.
+    #[derive(Default)]
+    struct Rendered {
+        text: String,
+        kinds: Vec<&'static str>,
+        links: Vec<String>,
+    }
+
+    fn walk(node: &Node, out: &mut Rendered) {
+        let kind = match node {
+            Node::Root(_) => "root",
+            Node::Paragraph(_) => "paragraph",
+            Node::Text(t) => {
+                out.text.push_str(&t.value);
+                "text"
+            }
+            Node::Break(_) => {
+                out.text.push('\n');
+                "break"
+            }
+            Node::Emphasis(_) => "emphasis",
+            Node::Strong(_) => "strong",
+            Node::InlineCode(c) => {
+                out.text.push_str(&c.value);
+                "code"
+            }
+            Node::Code(c) => {
+                out.text.push_str(&c.value);
+                "codeblock"
+            }
+            Node::Blockquote(_) => "quote",
+            Node::Link(l) => {
+                out.links.push(l.url.clone());
+                "link"
+            }
+            Node::Html(_) => "HTML",
+            Node::Heading(_) => "HEADING",
+            Node::List(_) | Node::ListItem(_) => "LIST",
+            Node::Table(_) | Node::TableRow(_) | Node::TableCell(_) => "TABLE",
+            Node::ThematicBreak(_) => "RULE",
+            Node::Image(_) => "IMAGE",
+            Node::InlineMath(_) | Node::Math(_) => "MATH",
+            Node::Delete(_) => "STRIKE",
+            Node::FootnoteReference(_) | Node::FootnoteDefinition(_) => "FOOTNOTE",
+            _ => "OTHER",
+        };
+        out.kinds.push(kind);
+        if let Some(children) = node.children() {
+            for (i, child) in children.iter().enumerate() {
+                if i > 0 && matches!(node, Node::Root(_) | Node::Blockquote(_)) {
+                    out.text.push_str("\n\n");
+                }
+                walk(child, out);
+            }
+        }
+    }
+
+    fn render(body: &str) -> Rendered {
+        let md = markdown(body);
+        let tree = markdown::to_mdast(&md, &parse_options()).expect("parses");
+        let mut out = Rendered::default();
+        walk(&tree, &mut out);
+        out.text = out.text.replace(NBSP, " ");
+        out
+    }
+
+    fn urls_in(blocks: &[Block]) -> Vec<String> {
+        let mut out = Vec::new();
+        for block in blocks {
+            match block {
+                Block::Paragraph(lines) => {
+                    for span in lines.iter().flatten() {
+                        if let Span::Url(u) = span {
+                            out.push(u.clone());
+                        }
+                    }
+                }
+                Block::Quote(inner) => out.extend(urls_in(inner)),
+                Block::Code { .. } => {}
+            }
+        }
+        out
+    }
+
+    /// Bodies with no conventions in them (apart from bare URLs) show
+    /// exactly as typed, whatever Markdown, HTML or math they seem to
+    /// contain.
+    #[test]
+    fn markdown_renders_other_syntax_as_typed() {
+        let bodies = [
+            "<b>bold?</b> <img src=x onerror=alert(1)> <!-- comment -->",
+            "<div>\nblock html\n</div>",
+            "# Heading\n## Another\nSetext\n===",
+            "1. one\n2) two\n- three\n+ four\n* five",
+            "---\n***\n___",
+            "| a | b |\n|---|---|\n| 1 | 2 |",
+            "[link](http://x.org) ![img](http://x.org/a.png) [ref][1]\n[1]: http://y.org",
+            "~~strike~~ ~one~ $x^2$ and $$math$$ \\(paren\\)",
+            "footnote[^1]\n[^1]: note",
+            "_under_ __score__ snake_case_name",
+            "&amp; &lt; &#65; &copy;",
+            "\\* already \\escaped \\\\ backslash",
+            "www.example.com and user@example.com",
+            "- [ ] task\n- [x] done",
+            "    indented four\n\tand a tab",
+            "trailing backslash\\\nnext",
+            "a  b   c",
+            ":smile: @name #tag",
+        ];
+        for body in bodies {
+            let r = render(body);
+            let bad: Vec<_> = r
+                .kinds
+                .iter()
+                .filter(|k| k.chars().all(|c| c.is_ascii_uppercase()))
+                .collect();
+            assert!(bad.is_empty(), "{body:?} became {bad:?}");
+            // The only links are the bare URLs the body holds.
+            assert_eq!(r.links, urls_in(&parse(body)), "{body:?}");
+            let expected = body
+                .lines()
+                .map(|l| l.trim_end().replace('\t', "    "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(r.text, expected, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn markdown_renders_the_conventions() {
+        let r = render(
+            "Hi *you* and **all**, see https://x.org/a_b?c=(d).\n\n> quoted `code`\n\n```sh\necho <hi> *\n```",
+        );
+        let kinds: Vec<&str> = r.kinds.iter().copied().filter(|k| *k != "text").collect();
+        assert_eq!(
+            kinds,
+            [
+                "root",
+                "paragraph",
+                "emphasis",
+                "strong",
+                "link",
+                "quote",
+                "paragraph",
+                "code",
+                "codeblock"
+            ]
+        );
+        assert_eq!(r.links, ["https://x.org/a_b?c=(d)"]);
+        assert_eq!(
+            r.text,
+            "Hi you and all, see https://x.org/a_b?c=(d).\n\nquoted code\n\necho <hi> *"
+        );
+    }
+}

@@ -79,6 +79,36 @@ fn civil(t: Timestamp) -> (i64, u32, u32, u32, u32) {
     (y, m, d, (rem / 3_600) as u32, (rem % 3_600 / 60) as u32)
 }
 
+/// `14:03` for a time earlier the same day as `now` (UTC), otherwise
+/// `2026-12-13`. For lists, where a full date and time is too wide.
+pub fn list_time(t: Timestamp, now: Timestamp) -> String {
+    let (y, m, d, hh, mm) = civil(t);
+    let (ny, nm, nd, _, _) = civil(now);
+    if (y, m, d) == (ny, nm, nd) {
+        format!("{hh:02}:{mm:02}")
+    } else {
+        utc_date(t)
+    }
+}
+
+/// What an event of the user's is, in a few words, such as
+/// `thread in comp.lang.lisp: "Macros"` or `reply: "Functions first…"`.
+/// For lists of posts waiting to be sent.
+pub fn describe_event(event: &Event) -> String {
+    match event.kind {
+        Kind::Comment => match kremvax_core::classify(event) {
+            Some(kremvax_core::Post::Thread { group }) => format!(
+                "thread in {group}: \"{}\"",
+                one_line(&kremvax_core::display_subject(event), 60)
+            ),
+            _ => format!("reply: \"{}\"", one_line(&event.content, 60)),
+        },
+        Kind::Metadata => "profile".to_string(),
+        Kind::EventDeletion => "deletion request".to_string(),
+        other => format!("kind {}", other.as_u16()),
+    }
+}
+
 /// Collapse whitespace and cut to `max` characters.
 fn one_line(text: &str, max: usize) -> String {
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -172,6 +202,35 @@ mod tests {
             utc_datetime(Timestamp::from(1_700_000_000)),
             "2023-11-14 22:13 UTC"
         );
+    }
+
+    #[test]
+    fn list_times() {
+        let now = Timestamp::from(1_700_000_000); // 2023-11-14 22:13 UTC
+        assert_eq!(list_time(Timestamp::from(1_699_999_000), now), "21:56");
+        assert_eq!(list_time(Timestamp::from(1_699_919_999), now), "2023-11-13");
+    }
+
+    #[test]
+    fn describes_events() {
+        let keys = Keys::generate();
+        let group = GroupName::parse("comp.lang.lisp").unwrap();
+        let thread = kremvax_core::thread(&group, "Macros", "Body")
+            .finalize(&keys)
+            .unwrap();
+        assert_eq!(
+            describe_event(&thread),
+            "thread in comp.lang.lisp: \"Macros\""
+        );
+        let reply = kremvax_core::reply(&thread, &thread, "Functions\nfirst.", None, None)
+            .unwrap()
+            .finalize(&keys)
+            .unwrap();
+        assert_eq!(describe_event(&reply), "reply: \"Functions first.\"");
+        let profile = EventBuilder::new(Kind::Metadata, "{}")
+            .finalize(&keys)
+            .unwrap();
+        assert_eq!(describe_event(&profile), "profile");
     }
 
     #[test]

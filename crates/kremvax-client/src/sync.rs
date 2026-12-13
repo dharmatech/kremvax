@@ -134,11 +134,12 @@ impl Kremvax {
     /// Send the outbox to every configured relay, then fetch new posts in
     /// subscribed groups from each of them.
     pub async fn sync_with(&self, opts: &SyncOptions) -> Result<SyncReport> {
-        if self.relays.is_empty() {
+        let relays = self.relays();
+        if relays.is_empty() {
             return Err(Error::NoRelays);
         }
         let client = Client::default();
-        for url in &self.relays {
+        for url in &relays {
             client.add_relay(url.clone()).await?;
         }
         // One attempt per relay: an unreachable relay fails at once
@@ -146,7 +147,7 @@ impl Kremvax {
         let attempt = client.try_connect().timeout(opts.timeout).await;
 
         let mut report = SyncReport::default();
-        for url in &self.relays {
+        for url in &relays {
             let mut relay = RelayReport::new(url.clone(), attempt.success.contains_key(url));
             if !relay.connected {
                 let why = attempt.failed.get(url).map(String::as_str);

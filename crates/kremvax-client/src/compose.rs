@@ -83,7 +83,19 @@ pub fn thread_template(group: Option<&str>) -> String {
 
 /// A template for a reply, quoting the post being answered.
 pub fn reply_template(subject: &str, author: &str, parent_body: &str) -> String {
-    let mut out = format!("Subject: {subject}\n\n{author} wrote:\n");
+    reply_text(subject, &quote(author, parent_body))
+}
+
+/// A reply draft with its `Subject:` header and a body that has been
+/// started already, such as with [`quote`].
+pub fn reply_text(subject: &str, body: &str) -> String {
+    format!("Subject: {subject}\n\n{body}")
+}
+
+/// `AUTHOR wrote:`, then `parent_body` with each line starting with `>`,
+/// then a blank line for the answer.
+pub fn quote(author: &str, parent_body: &str) -> String {
+    let mut out = format!("{author} wrote:\n");
     for line in parent_body.trim_end().lines() {
         if line.is_empty() {
             out.push_str(">\n");

@@ -16,9 +16,11 @@ pub mod paths;
 pub mod state;
 pub mod store;
 mod sync;
+pub mod text;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard};
 
 use kremvax_core::tree::MAX_DEPTH;
 use kremvax_core::{Post, ThreadTree, classify, display_subject, subject_tag};
@@ -65,15 +67,33 @@ pub struct ProfileUpdate {
     pub picture: Option<String>,
 }
 
+/// What a reply starts with: the parent's subject, and the parent quoted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyDefaults {
+    pub subject: String,
+    /// `NAME wrote:` and the parent's body, each line starting with `>`,
+    /// then a blank line.
+    pub body: String,
+}
+
 /// One identity with its config and local stores.
+///
+/// Every method takes `&self`, so one `Kremvax` can be shared between
+/// threads (for example in an `Arc`): a sync can run while screens read.
 #[derive(Debug)]
 pub struct Kremvax {
     paths: Paths,
-    config: Config,
-    relays: Vec<RelayUrl>,
+    settings: Mutex<Settings>,
     keys: Keys,
     pub(crate) store: Store,
     pub(crate) state: State,
+}
+
+/// The config file's contents, with the relays already parsed.
+#[derive(Debug)]
+struct Settings {
+    config: Config,
+    relays: Vec<RelayUrl>,
 }
 
 impl Kremvax {
@@ -120,12 +140,17 @@ impl Kremvax {
         let relays = config.relay_urls()?;
         Ok(Self {
             paths,
-            config,
-            relays,
+            settings: Mutex::new(Settings { config, relays }),
             keys,
             store,
             state,
         })
+    }
+
+    fn settings(&self) -> MutexGuard<'_, Settings> {
+        // The settings are only ever replaced whole, so a panic elsewhere
+        // cannot leave them half changed.
+        self.settings.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn paths(&self) -> &Paths {
@@ -144,34 +169,60 @@ impl Kremvax {
             .unwrap_or_else(|_| self.public_key().to_hex())
     }
 
-    pub fn relays(&self) -> &[RelayUrl] {
-        &self.relays
+    /// The configured relays, in config order.
+    pub fn relays(&self) -> Vec<RelayUrl> {
+        self.settings().relays.clone()
     }
 
     /// Add a relay to the config. Returns false if it was already there.
-    pub fn add_relay(&mut self, url: &RelayUrl) -> Result<bool> {
-        if self.relays.contains(url) {
+    pub fn add_relay(&self, url: &RelayUrl) -> Result<bool> {
+        let mut relays = self.relays();
+        if relays.contains(url) {
             return Ok(false);
         }
-        self.relays.push(url.clone());
-        self.save_relays()?;
+        relays.push(url.clone());
+        self.save_relays(relays)?;
         Ok(true)
     }
 
     /// Remove a relay from the config. Returns false if it was not there.
-    pub fn remove_relay(&mut self, url: &RelayUrl) -> Result<bool> {
-        let before = self.relays.len();
-        self.relays.retain(|r| r != url);
-        if self.relays.len() == before {
+    pub fn remove_relay(&self, url: &RelayUrl) -> Result<bool> {
+        let mut relays = self.relays();
+        let before = relays.len();
+        relays.retain(|r| r != url);
+        if relays.len() == before {
             return Ok(false);
         }
-        self.save_relays()?;
+        self.save_relays(relays)?;
         Ok(true)
     }
 
-    fn save_relays(&mut self) -> Result<()> {
-        self.config.relays = self.relays.iter().map(|r| r.to_string()).collect();
-        self.config.save(&self.paths.config_file)
+    fn save_relays(&self, relays: Vec<RelayUrl>) -> Result<()> {
+        self.update_config(|config| {
+            config.relays = relays.iter().map(|r| r.to_string()).collect();
+        })
+    }
+
+    /// Whether a graphical client should sync on its own every few
+    /// minutes. On unless turned off.
+    pub fn auto_sync(&self) -> bool {
+        self.settings().config.auto_sync.unwrap_or(true)
+    }
+
+    pub fn set_auto_sync(&self, on: bool) -> Result<()> {
+        self.update_config(|config| config.auto_sync = Some(on))
+    }
+
+    /// Change the config, save it, and use it from now on. Nothing changes
+    /// if saving fails.
+    fn update_config(&self, change: impl FnOnce(&mut Config)) -> Result<()> {
+        let mut settings = self.settings();
+        let mut config = settings.config.clone();
+        change(&mut config);
+        let relays = config.relay_urls()?;
+        config.save(&self.paths.config_file)?;
+        *settings = Settings { config, relays };
+        Ok(())
     }
 
     // --- Subscriptions -----------------------------------------------------
@@ -414,6 +465,15 @@ impl Kremvax {
             .collect())
     }
 
+    /// The user, named from their stored profile.
+    pub async fn me(&self) -> Result<Author> {
+        Ok(self
+            .authors([self.public_key()])
+            .await?
+            .remove(&self.public_key())
+            .expect("asked for"))
+    }
+
     /// A stored profile.
     pub async fn profile(&self, pubkey: &PublicKey) -> Result<Option<Metadata>> {
         Ok(self.store.profiles(&[*pubkey]).await?.remove(pubkey))
@@ -455,6 +515,12 @@ impl Kremvax {
 
     /// A draft template for a reply to `parent`, quoting it.
     pub async fn reply_draft(&self, parent: &EventId) -> Result<String> {
+        let start = self.reply_defaults(parent).await?;
+        Ok(compose::reply_text(&start.subject, &start.body))
+    }
+
+    /// The subject and quoted body a reply to `parent` starts with.
+    pub async fn reply_defaults(&self, parent: &EventId) -> Result<ReplyDefaults> {
         let parent_event = self
             .store
             .event(parent)
@@ -465,11 +531,13 @@ impl Kremvax {
             .map(str::to_string)
             .unwrap_or_else(|| display_subject(&root));
         let names = self.authors([parent_event.pubkey]).await?;
-        Ok(compose::reply_template(
-            &subject,
-            &names[&parent_event.pubkey].name,
-            &parent_event.content,
-        ))
+        let deleted = self.deleted_among(&[&parent_event]).await?;
+        let body = if deleted.contains(&parent_event.id) {
+            String::new()
+        } else {
+            compose::quote(&names[&parent_event.pubkey].name, &parent_event.content)
+        };
+        Ok(ReplyDefaults { subject, body })
     }
 
     /// Start a new thread. It is signed, stored locally (so it shows at
@@ -645,9 +713,74 @@ mod tests {
         let paths = Paths::in_dir(dir.path().join("c"));
         let config = Config {
             relays: vec![local.to_string()],
+            ..Config::default()
         };
         config.save(&paths.config_file).unwrap();
         let k = Kremvax::init(paths, &[]).await.unwrap();
         assert_eq!(k.relays(), std::slice::from_ref(&local));
+    }
+
+    #[tokio::test]
+    async fn settings_change_through_a_shared_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(Some(dir.path())).unwrap();
+        assert!(!paths.has_identity());
+        let local = RelayUrl::parse("ws://127.0.0.1:7777").unwrap();
+        let k = std::sync::Arc::new(
+            Kremvax::init(paths.clone(), std::slice::from_ref(&local))
+                .await
+                .unwrap(),
+        );
+        assert!(paths.has_identity());
+        assert!(k.auto_sync());
+        k.set_auto_sync(false).unwrap();
+        let other = RelayUrl::parse("ws://127.0.0.1:7778").unwrap();
+        assert!(k.add_relay(&other).unwrap());
+        assert!(!k.add_relay(&other).unwrap());
+        assert!(k.remove_relay(&local).unwrap());
+        assert!(!k.remove_relay(&local).unwrap());
+
+        let reopened = Kremvax::open(paths).await.unwrap();
+        assert!(!reopened.auto_sync());
+        assert_eq!(reopened.relays(), vec![other]);
+    }
+
+    #[tokio::test]
+    async fn reply_defaults_quote_the_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = Kremvax::init(Paths::in_dir(dir.path()), &[]).await.unwrap();
+        k.set_profile(&ProfileUpdate {
+            name: Some("alice".into()),
+            ..ProfileUpdate::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(k.me().await.unwrap().name, "alice");
+        let group = GroupName::parse("comp.lang.lisp").unwrap();
+        let t = k
+            .post_thread(&group, "Macros", "First line\n\nSecond")
+            .await
+            .unwrap();
+        let start = k.reply_defaults(&t.id).await.unwrap();
+        assert_eq!(start.subject, "Macros");
+        assert_eq!(start.body, "alice wrote:\n> First line\n>\n> Second\n\n");
+        assert_eq!(
+            k.reply_draft(&t.id).await.unwrap(),
+            format!("Subject: Macros\n\n{}", start.body)
+        );
+
+        let r = k
+            .post_reply(&t.id, Some("Macros, again"), "More")
+            .await
+            .unwrap();
+        assert_eq!(
+            k.reply_defaults(&r.id).await.unwrap().subject,
+            "Macros, again"
+        );
+
+        // A deleted post is not quoted.
+        k.delete(&r.id).await.unwrap();
+        let start = k.reply_defaults(&r.id).await.unwrap();
+        assert_eq!(start.body, "");
     }
 }

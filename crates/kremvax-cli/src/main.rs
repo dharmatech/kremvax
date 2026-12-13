@@ -10,7 +10,7 @@ use std::process::{Command, ExitCode};
 
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
-    Event, GroupName, Kremvax, Paths, ProfileUpdate, ThreadView, compose, config, kremvax_core,
+    Event, GroupName, Kremvax, Paths, ProfileUpdate, ThreadView, compose, config,
 };
 
 const USAGE: &str = "\
@@ -149,13 +149,9 @@ fn group(name: &str) -> Res<GroupName> {
 }
 
 fn paths(home: Option<String>) -> Res<Paths> {
-    let home = home.or_else(|| std::env::var("KREMVAX_HOME").ok().filter(|h| !h.is_empty()));
-    match home {
-        Some(dir) => Ok(Paths::in_dir(dir)),
-        None => match Paths::standard() {
-            Some(p) => Ok(p),
-            None => fail("cannot find your home directory; use --home DIR"),
-        },
+    match Paths::resolve(home.as_deref().map(std::path::Path::new)) {
+        Some(p) => Ok(p),
+        None => fail("cannot find your home directory; use --home DIR"),
     }
 }
 
@@ -182,7 +178,7 @@ async fn run(mut args: Vec<String>) -> Res {
         return init(paths, &relays).await;
     }
 
-    let mut k = Kremvax::open(paths).await?;
+    let k = Kremvax::open(paths).await?;
     match command.as_str() {
         "whoami" => {
             positional(args, [])?;
@@ -278,7 +274,7 @@ async fn run(mut args: Vec<String>) -> Res {
             positional(args, [])?;
             outbox(&k)?;
         }
-        "profile" => profile(&mut k, args).await?,
+        "profile" => profile(&k, args).await?,
         other => return usage(format!("unknown command {other:?}")),
     }
     Ok(())
@@ -298,7 +294,7 @@ async fn init(paths: Paths, relays: &[kremvax_client::RelayUrl]) -> Res {
     let list: Vec<String> = k.relays().iter().map(|r| r.to_string()).collect();
     println!("  Relays:      {}", list.join(", "));
     println!();
-    if relays.is_empty() && k.relays() == kremvax_client::default_relays().as_slice() {
+    if relays.is_empty() && k.relays() == kremvax_client::default_relays() {
         println!("These are public relays: anyone can read what you post to them.");
         println!("To use your own relays, edit the list with `kremvax relay add` and");
         println!("`kremvax relay remove`.");
@@ -617,7 +613,7 @@ fn outbox(k: &Kremvax) -> Res {
     Ok(())
 }
 
-async fn profile(k: &mut Kremvax, mut args: Vec<String>) -> Res {
+async fn profile(k: &Kremvax, mut args: Vec<String>) -> Res {
     if args.first().map(String::as_str) == Some("set") {
         args.remove(0);
         let update = ProfileUpdate {
@@ -660,20 +656,7 @@ async fn profile(k: &mut Kremvax, mut args: Vec<String>) -> Res {
 
 /// What an event is, for messages: `thread in comp.lang.lisp: "Subject"`.
 fn describe(event: &Event) -> String {
-    use kremvax_client::nostr_sdk::prelude::Kind;
-    use kremvax_core::Post;
-    match event.kind {
-        Kind::Comment => match kremvax_core::classify(event) {
-            Some(Post::Thread { group }) => format!(
-                "(thread in {group}: \"{}\")",
-                clean(&kremvax_core::display_subject(event))
-            ),
-            _ => "(reply)".to_string(),
-        },
-        Kind::Metadata => "(profile)".to_string(),
-        Kind::EventDeletion => "(deletion request)".to_string(),
-        other => format!("(kind {})", other.as_u16()),
-    }
+    format!("({})", clean(&kremvax_client::view::describe_event(event)))
 }
 
 fn plural(n: usize, word: &str) -> String {

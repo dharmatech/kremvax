@@ -15,12 +15,13 @@ It is inspired by Usenet, [Org Social](https://org-social.org/) and
 
 ## Status
 
-Phase 1 is done: a client library and a command-line tool. Two people
-can hold a threaded discussion through a relay and read it offline. It
-has been tested against rust-nostr's relay, khatru, and the strfry relays
-nos.lol and relay.primal.net
-([docs/relay-testing.md](docs/relay-testing.md)). Nothing here is stable
-yet.
+Phase 2 is done: a graphical client for Linux, built on the Phase 1
+client library and command-line tool. Two people can hold a threaded
+discussion through a relay, one in the graphical client and one in the
+command-line tool, and read it offline. The library has been tested
+against rust-nostr's relay, khatru, and the strfry relays nos.lol and
+relay.primal.net ([docs/relay-testing.md](docs/relay-testing.md)).
+Nothing here is stable yet.
 
 ## Design decisions so far
 
@@ -43,15 +44,17 @@ The protocol is specified in [docs/spec.md](docs/spec.md).
 
 0. Spec, a protocol spike, and a GUI framework spike (done: GPUI Kit chosen)
 1. Core library and command-line tool (done)
-2. Graphical flagship client on Linux
+2. Graphical flagship client on Linux (done)
 3. Group hierarchy, discovery and spam defense
 4. Robustness and scale
 5. Windows and Mac builds, and maybe a web client
 
 ## Trying it
 
-The command-line tool is `kremvax`. It is the testing and scripting tool;
-the graphical client comes in Phase 2.
+There are two programs: `kremvax-gui`, the graphical client, and
+`kremvax`, the command-line tool for testing and scripting. They share
+the library, the files and the identity, so either can pick up where the
+other left off.
 
 Posting to a public relay publishes your post to anyone, so to try
 Kremvax privately, run a relay on your own machine. This one is
@@ -61,7 +64,46 @@ rust-nostr's; it keeps everything in memory until you stop it:
 cargo run -p kremvax-client --example local-relay 7777
 ```
 
-Then, in another terminal:
+### The graphical client
+
+It needs `libxkbcommon-x11-dev` to build on Debian and Ubuntu
+(`sudo apt install libxkbcommon-x11-dev`).
+
+```sh
+cargo run --release -p kremvax-gui
+cargo run --release -p kremvax-gui -- --home /tmp/alice   # a separate identity
+```
+
+The first time, it asks for your name and shows the relays it will use:
+nos.lol and relay.primal.net to start with. They are public, and the
+screen says so; to stay private, remove them and add
+`ws://127.0.0.1:7777`. Then:
+
+- **Groups** (left): subscribe by typing a name such as `comp.lang.lisp`.
+  The count is how many posts you haven't read.
+- **Threads** (middle): newest activity first. A dot marks threads with
+  posts you haven't read.
+- **The thread** (right): the whole discussion as a tree. Posts are
+  marked read as they scroll into view. A reply that changes the subject
+  shows the new one; a deleted post keeps its place as a placeholder;
+  your own posts say "not sent yet" until a relay has them.
+- **New thread** and **Reply** open a form in the right-hand column. A
+  reply starts with the post it answers quoted.
+- **Sync** sends what you wrote and fetches new posts. The client also
+  syncs at startup, every five minutes, and right after you post;
+  Settings turns that off. The line at the bottom says how the last sync
+  went, and **Details** shows each relay's result and anything not sent
+  yet.
+
+Post bodies follow the plain-text conventions of the spec (section 4.4):
+`*emphasis*`, `**strong**`, `` `code` ``, `>` quotes, fenced code blocks
+and bare links. Nothing else is interpreted: HTML, headings and lists
+show as typed. Image links are not loaded, because loading an image
+tells its host who is reading.
+
+### The command-line tool
+
+With the local relay running, in another terminal:
 
 ```sh
 cargo install --path crates/kremvax-cli    # or use cargo run -p kremvax-cli --
@@ -132,18 +174,25 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 - `crates/kremvax-core`: protocol rules (groups, threads, replies, trees),
   with no storage or networking
 - `crates/kremvax-client`: the client library shared by the command-line
-  tool and the coming GUI: identity, the local stores, reading, writing,
+  tool and the graphical client: identity, the local stores, reading, writing,
   the outbox, and sync. Events are kept in a `nostr-sqlite` file;
   subscriptions, read marks, the outbox and sync positions in a separate
   SQLite file. Its tests run two people through rust-nostr's in-process
   relay.
 - `crates/kremvax-cli`: the `kremvax` command, a thin layer over the
   library
+- `crates/kremvax-gui`: the graphical client, `kremvax-gui`, built with
+  GPUI Kit. It only draws state and sends commands; see
+  [docs/gui.md](docs/gui.md). It bundles the Noto Sans fonts (SIL Open
+  Font License, `crates/kremvax-gui/assets/fonts/OFL.txt`).
 - `tools/khatru-relay`: a khatru relay for testing (Go)
 - `spikes/protocol`: the protocol spike program
 - `docs/spike-gui.md`: results of the Phase 0 GUI framework spike
 - `spikes/sample-thread`, `spikes/gui-egui`, `spikes/gui-gpui`: the GUI
   spike (the same thread screen in egui and in GPUI Kit)
+- `spikes/capture-x11.py`, `spikes/drive-x11.py`: capture an X11 window
+  to a PNG, and click and type into one, for checking the graphical
+  client in screenshots (see [docs/gui.md](docs/gui.md))
 
 Building needs Rust 1.100.1, pinned in `rust-toolchain.toml` (rustup
 installs it automatically). The GPUI Kit crates also need
@@ -153,6 +202,8 @@ installs it automatically). The GPUI Kit crates also need
 ```sh
 cargo test
 cargo run -p kremvax-cli -- help
+cargo run --release -p kremvax-gui
+cargo clippy -p kremvax-gui
 cargo run -p protocol-spike -- /path/to/spike.db
 cargo run --release -p gui-gpui
 ```

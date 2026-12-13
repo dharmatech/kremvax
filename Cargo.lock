@@ -4734,6 +4734,7 @@ dependencies = [
  "dirs 6.0.0",
  "futures",
  "kremvax-core",
+ "markdown",
  "nostr",
  "nostr-database",
  "nostr-sdk",
@@ -4750,6 +4751,15 @@ name = "kremvax-core"
 version = "0.1.0"
 dependencies = [
  "nostr",
+]
+
+[[package]]
+name = "kremvax-gui"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "kremvax-client",
+ "tokio",
 ]
 
 [[package]]

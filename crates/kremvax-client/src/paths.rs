@@ -22,6 +22,19 @@ impl Paths {
         })
     }
 
+    /// The paths a program should use: everything under `home` if given,
+    /// otherwise under `$KREMVAX_HOME` if set, otherwise
+    /// [`Paths::standard`]. `None` if there is no home directory to use.
+    pub fn resolve(home: Option<&Path>) -> Option<Self> {
+        if let Some(dir) = home {
+            return Some(Self::in_dir(dir));
+        }
+        match std::env::var_os("KREMVAX_HOME") {
+            Some(dir) if !dir.is_empty() => Some(Self::in_dir(dir)),
+            _ => Self::standard(),
+        }
+    }
+
     /// Everything under one directory: `DIR/config.toml` and `DIR/data/`.
     /// Useful for tests and for keeping several identities apart.
     pub fn in_dir(dir: impl AsRef<Path>) -> Self {
@@ -30,6 +43,11 @@ impl Paths {
             config_file: dir.join("config.toml"),
             data_dir: dir.join("data"),
         }
+    }
+
+    /// Whether an identity has been created here.
+    pub fn has_identity(&self) -> bool {
+        self.secret_key_file().exists()
     }
 
     /// The secret key, readable only by its owner.

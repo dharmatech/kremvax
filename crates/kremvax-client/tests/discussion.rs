@@ -168,7 +168,7 @@ async fn outbox_keeps_posts_until_a_relay_accepts_them() {
     let gone_url = closed_port_url();
 
     let dir = tempfile::tempdir().unwrap();
-    let mut alice = person(&dir, "alice", &[refusing_url, gone_url]).await;
+    let alice = person(&dir, "alice", &[refusing_url, gone_url]).await;
     let t = alice
         .post_thread(&lisp(), "Anyone here?", "Hello.")
         .await

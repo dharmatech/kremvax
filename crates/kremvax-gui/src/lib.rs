@@ -1,0 +1,107 @@
+//! The Kremvax graphical client.
+//!
+//! The screens only draw state and send commands. Everything they show
+//! comes from `kremvax-client`, and every change goes through it, so this
+//! client and the `kremvax` command-line tool stay in step. Commands run
+//! on a tokio runtime in the background ([`backend`]).
+//!
+//! - [`app`]: chooses between the first-run screen and the main screen.
+//! - [`welcome`]: creates an identity.
+//! - [`workspace`]: groups, threads and the open thread, side by side, with
+//!   the sync status underneath.
+//! - [`compose`]: writes a new thread or a reply.
+//! - [`settings`]: name, relays and background sync.
+
+pub mod app;
+pub mod backend;
+pub mod compose;
+mod fonts;
+pub mod settings;
+mod ui;
+pub mod welcome;
+pub mod workspace;
+
+use std::path::PathBuf;
+
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::*;
+use kremvax_client::Paths;
+
+const USAGE: &str = "\
+Usage: kremvax-gui [--home DIR] [--dark | --light]
+
+The Kremvax graphical client.
+
+  --home DIR   Keep the identity, config and stores under DIR instead of
+               the usual places (~/.config/kremvax, ~/.local/share/kremvax).
+               KREMVAX_HOME=DIR does the same.
+  --dark       Use the dark theme.
+  --light      Use the light theme. Without either, follow the system.
+";
+
+struct Args {
+    home: Option<PathBuf>,
+    mode: Option<ThemeMode>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut args = Args {
+        home: None,
+        mode: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--home" => args.home = Some(it.next().ok_or("--home needs a directory")?.into()),
+            "--dark" => args.mode = Some(ThemeMode::Dark),
+            "--light" => args.mode = Some(ThemeMode::Light),
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                std::process::exit(0);
+            }
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    Ok(args)
+}
+
+/// Run the client.
+pub fn main() {
+    let args = match parse_args() {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("kremvax-gui: {e}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let Some(paths) = Paths::resolve(args.home.as_deref()) else {
+        eprintln!("kremvax-gui: cannot find your home directory; use --home DIR");
+        std::process::exit(1);
+    };
+
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            fonts::load(cx);
+            match args.mode {
+                Some(mode) => Theme::change(mode, None, cx),
+                None => Theme::sync_system_appearance(None, cx),
+            }
+            let bounds = Bounds::centered(None, size(px(1400.), px(900.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(900.), px(560.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Kremvax".into()),
+                    ..Default::default()
+                }),
+                app_id: Some("kremvax".into()),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| app::KremvaxApp::new(paths, window, cx))
+            })
+            .detach_and_log_err(cx);
+        });
+}

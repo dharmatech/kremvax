@@ -18,6 +18,8 @@ toml = { workspace = true }
 
 [dev-dependencies]
 futures = "0.3"
+# The Markdown parser GPUI Kit's text view uses, to check text::markdown.
+markdown = "1"
 nostr-sdk = { workspace = true, features = ["local-relay"] }
 tempfile = { workspace = true }
 tokio = { workspace = true }
