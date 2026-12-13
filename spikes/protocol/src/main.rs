@@ -12,7 +12,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use kremvax_core::{GroupName, Post, ThreadTree, classify, display_subject, reply, subject_tag, thread};
+use kremvax_core::{
+    GroupName, Post, ThreadTree, classify, display_subject, reply, subject_tag, thread,
+};
 use nostr_sdk::prelude::*;
 use nostr_sqlite::store::NostrSqlite;
 
@@ -26,7 +28,9 @@ impl Clock {
     /// Stamp events one second apart so sibling order is predictable.
     fn sign(&mut self, builder: EventBuilder, keys: &Keys) -> Res<Event> {
         self.0 += 1;
-        Ok(builder.custom_created_at(Timestamp::from(self.0)).finalize(keys)?)
+        Ok(builder
+            .custom_created_at(Timestamp::from(self.0))
+            .finalize(keys)?)
     }
 }
 
@@ -41,9 +45,10 @@ fn thread_filter(g: &GroupName) -> Filter {
 }
 
 fn replies_filter(threads: &[EventId]) -> Filter {
-    Filter::new()
-        .kind(Kind::Comment)
-        .custom_tags(SingleLetterTag::UPPERCASE_E, threads.iter().map(|id| id.to_hex()))
+    Filter::new().kind(Kind::Comment).custom_tags(
+        SingleLetterTag::UPPERCASE_E,
+        threads.iter().map(|id| id.to_hex()),
+    )
 }
 
 fn subtree_filter(g: &GroupName) -> Filter {
@@ -89,31 +94,94 @@ async fn main() -> Res<()> {
 
     let mut clock = Clock(Timestamp::now().as_secs() - 1000);
     let t1 = clock.sign(
-        thread(&lisp, "Macros vs. functions for DSLs", "Do you reach for macros or plain functions?"),
+        thread(
+            &lisp,
+            "Macros vs. functions for DSLs",
+            "Do you reach for macros or plain functions?",
+        ),
         &alice,
     )?;
-    let r1 = clock.sign(reply(&t1, &t1, "Functions first, macros when evaluation order matters.", None, Some(hint))?, &bob)?;
-    let r2 = clock.sign(reply(&t1, &r1, "Agreed. Do you test macros by expanding them?", None, Some(hint))?, &alice)?;
+    let r1 = clock.sign(
+        reply(
+            &t1,
+            &t1,
+            "Functions first, macros when evaluation order matters.",
+            None,
+            Some(hint),
+        )?,
+        &bob,
+    )?;
+    let r2 = clock.sign(
+        reply(
+            &t1,
+            &r1,
+            "Agreed. Do you test macros by expanding them?",
+            None,
+            Some(hint),
+        )?,
+        &alice,
+    )?;
     let r3 = clock.sign(
-        reply(&t1, &t1, "Hygiene is the real question here.", Some("Hygiene (was: Macros vs. functions)"), Some(hint))?,
+        reply(
+            &t1,
+            &t1,
+            "Hygiene is the real question here.",
+            Some("Hygiene (was: Macros vs. functions)"),
+            Some(hint),
+        )?,
         &carol,
     )?;
-    let r4 = clock.sign(reply(&t1, &r2, "Yes, with macroexpand-1 in the REPL.", None, Some(hint))?, &bob)?;
+    let r4 = clock.sign(
+        reply(
+            &t1,
+            &r2,
+            "Yes, with macroexpand-1 in the REPL.",
+            None,
+            Some(hint),
+        )?,
+        &bob,
+    )?;
     // A reply written by a strict NIP-22 client: the group stays the root
     // scope and only the parent is named (spec section 5.2, rule 3).
     let loose = clock.sign(
         EventBuilder::new(Kind::Comment, "Written by a strict NIP-22 client.").tags([
             Tag::parse(["I", lisp.identifier().as_str()])?,
             Tag::parse(["K", "#"])?,
-            Tag::parse(["e", r3.id.to_hex().as_str(), hint, carol.public_key().to_hex().as_str()])?,
+            Tag::parse([
+                "e",
+                r3.id.to_hex().as_str(),
+                hint,
+                carol.public_key().to_hex().as_str(),
+            ])?,
             Tag::parse(["k", "1111"])?,
             Tag::parse(["p", carol.public_key().to_hex().as_str()])?,
         ]),
         &bob,
     )?;
-    let t2 = clock.sign(thread(&scheme, "call/cc in practice", "Where have you actually used call/cc?"), &bob)?;
-    let t3 = clock.sign(thread(&lang, "Which Lisp to learn first?", "Posted at the comp.lang level itself."), &carol)?;
-    let t4 = clock.sign(thread(&lean, "Tactics for beginners", "Outside the comp hierarchy."), &alice)?;
+    let t2 = clock.sign(
+        thread(
+            &scheme,
+            "call/cc in practice",
+            "Where have you actually used call/cc?",
+        ),
+        &bob,
+    )?;
+    let t3 = clock.sign(
+        thread(
+            &lang,
+            "Which Lisp to learn first?",
+            "Posted at the comp.lang level itself.",
+        ),
+        &carol,
+    )?;
+    let t4 = clock.sign(
+        thread(
+            &lean,
+            "Tactics for beginners",
+            "Outside the comp hierarchy.",
+        ),
+        &alice,
+    )?;
     // Noise: a NIP-22 comment on a web page that happens to use the same
     // hashtag. `t` tags are only an index, so this must be ignored.
     let noise = clock.sign(
@@ -130,7 +198,10 @@ async fn main() -> Res<()> {
         client.send_event(event).await?;
     }
     println!("2. Published {} events by alice, bob and carol", all.len());
-    println!("   Example reply as sent on the wire:\n{}", indent(&r2.as_pretty_json(), 6));
+    println!(
+        "   Example reply as sent on the wire:\n{}",
+        indent(&r2.as_pretty_json(), 6)
+    );
 
     // --- 3. Fetch with the spec's queries and store locally --------------
     let store = NostrSqlite::builder().in_file(&db_path).build().await?;
@@ -147,7 +218,11 @@ async fn main() -> Res<()> {
         ("everything under comp.lang", &q_subtree),
     ] {
         let events = client.fetch_events(filter.clone()).timeout(TIMEOUT).await?;
-        println!("   {label:<30} {}  ->  {} events", filter.as_json(), events.len());
+        println!(
+            "   {label:<30} {}  ->  {} events",
+            filter.as_json(),
+            events.len()
+        );
         describe(&events, &names);
         fetched.extend(events);
     }
@@ -155,7 +230,11 @@ async fn main() -> Res<()> {
         event.verify()?;
         store.save_event(event).await?;
     }
-    println!("   Verified signatures and saved {} distinct events to {}", fetched.len(), db_path.display());
+    println!(
+        "   Verified signatures and saved {} distinct events to {}",
+        fetched.len(),
+        db_path.display()
+    );
 
     // --- 4. Go offline and answer the same queries from SQLite -----------
     client.shutdown().await;
@@ -186,7 +265,10 @@ async fn main() -> Res<()> {
     }
 
     // --- 6. Rebuild the thread tree from the offline store ---------------
-    let root = store.event_by_id(&t1.id).await?.ok_or("thread missing from store")?;
+    let root = store
+        .event_by_id(&t1.id)
+        .await?
+        .ok_or("thread missing from store")?;
     let tree = ThreadTree::build(&root, offline.iter());
     println!("6. Thread tree rebuilt offline ({} posts):", tree.len());
     for line in tree.lines() {
@@ -196,7 +278,11 @@ async fn main() -> Res<()> {
             Some(s) if line.depth > 0 && Some(s) != subject_tag(&root) => format!("  [{s}]"),
             _ => String::new(),
         };
-        let text = if line.depth == 0 { display_subject(event) } else { event.content.clone() };
+        let text = if line.depth == 0 {
+            display_subject(event)
+        } else {
+            event.content.clone()
+        };
         println!("   {}{who}: {text}{subject}", line.prefix);
     }
 
@@ -221,5 +307,8 @@ fn describe(events: &BTreeSet<Event>, names: &HashMap<PublicKey, &str>) {
 
 fn indent(text: &str, spaces: usize) -> String {
     let pad = " ".repeat(spaces);
-    text.lines().map(|l| format!("{pad}{l}")).collect::<Vec<_>>().join("\n")
+    text.lines()
+        .map(|l| format!("{pad}{l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

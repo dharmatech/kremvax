@@ -1,0 +1,10 @@
+[package]
+name = "sample-thread"
+description = "A large, deterministic sample thread for the GUI framework spike"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+kremvax-core = { path = "../../crates/kremvax-core" }
+nostr = { workspace = true }

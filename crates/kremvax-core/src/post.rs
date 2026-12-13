@@ -155,7 +155,10 @@ pub fn classify(event: &Event) -> Option<Post> {
         }),
         (None, Some(parent)) => first_group(event).map(|group| Post::LooseReply { group, parent }),
         (None, None) => {
-            let has_event_root = event.tags.iter().any(|t| t.kind() == "E" || t.kind() == "e");
+            let has_event_root = event
+                .tags
+                .iter()
+                .any(|t| t.kind() == "E" || t.kind() == "e");
             if has_event_root {
                 // Malformed ids in E or e tags.
                 return None;
@@ -236,7 +239,11 @@ mod tests {
             .finalize(&alice)
             .unwrap();
 
-        let (r, a, b) = (root.id.to_hex(), alice.public_key().to_hex(), bob.public_key().to_hex());
+        let (r, a, b) = (
+            root.id.to_hex(),
+            alice.public_key().to_hex(),
+            bob.public_key().to_hex(),
+        );
         let f = first.id.to_hex();
         let hint = "wss://relay.example";
         assert_eq!(
@@ -256,11 +263,17 @@ mod tests {
         );
         assert_eq!(
             classify(&first),
-            Some(Post::Reply { thread: root.id, parent: root.id })
+            Some(Post::Reply {
+                thread: root.id,
+                parent: root.id
+            })
         );
         assert_eq!(
             classify(&second),
-            Some(Post::Reply { thread: root.id, parent: first.id })
+            Some(Post::Reply {
+                thread: root.id,
+                parent: first.id
+            })
         );
     }
 
@@ -272,7 +285,10 @@ mod tests {
             .unwrap()
             .finalize(&keys)
             .unwrap();
-        let next = reply(&root, &drift, "y", None, None).unwrap().finalize(&keys).unwrap();
+        let next = reply(&root, &drift, "y", None, None)
+            .unwrap()
+            .finalize(&keys)
+            .unwrap();
         assert_eq!(subject_tag(&next), Some("Hygiene (was: Macros)"));
     }
 
@@ -288,15 +304,25 @@ mod tests {
             .unwrap()
             .finalize(&keys)
             .unwrap();
-        let t: Vec<_> = r.tags.iter().filter(|t| t.kind() == "t").filter_map(|t| t.content()).collect();
+        let t: Vec<_> = r
+            .tags
+            .iter()
+            .filter(|t| t.kind() == "t")
+            .filter_map(|t| t.content())
+            .collect();
         assert_eq!(t, ["comp", "comp.lang", "comp.lang.lisp"]);
     }
 
     #[test]
     fn reply_requires_a_thread() {
         let keys = Keys::generate();
-        let note = EventBuilder::new(Kind::TextNote, "hi").finalize(&keys).unwrap();
-        assert_eq!(reply(&note, &note, "x", None, None).err(), Some(ReplyError::NotAThread));
+        let note = EventBuilder::new(Kind::TextNote, "hi")
+            .finalize(&keys)
+            .unwrap();
+        assert_eq!(
+            reply(&note, &note, "x", None, None).err(),
+            Some(ReplyError::NotAThread)
+        );
     }
 
     #[test]
@@ -314,14 +340,19 @@ mod tests {
             .unwrap();
         assert_eq!(
             classify(&loose),
-            Some(Post::LooseReply { group: lisp(), parent: root.id })
+            Some(Post::LooseReply {
+                group: lisp(),
+                parent: root.id
+            })
         );
     }
 
     #[test]
     fn ignores_other_events() {
         let keys = Keys::generate();
-        let note = EventBuilder::new(Kind::TextNote, "hi").finalize(&keys).unwrap();
+        let note = EventBuilder::new(Kind::TextNote, "hi")
+            .finalize(&keys)
+            .unwrap();
         assert_eq!(classify(&note), None);
         let blog_comment = EventBuilder::new(Kind::Comment, "nice")
             .tag(Tag::parse(["I", "https://example.com/post"]).unwrap())
@@ -345,7 +376,9 @@ mod tests {
             .finalize(&keys)
             .unwrap();
         assert_eq!(display_subject(&ev), "First line here");
-        let long = EventBuilder::new(Kind::Comment, "x".repeat(100)).finalize(&keys).unwrap();
+        let long = EventBuilder::new(Kind::Comment, "x".repeat(100))
+            .finalize(&keys)
+            .unwrap();
         assert_eq!(display_subject(&long).chars().count(), 81);
     }
 }

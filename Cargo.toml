@@ -1,6 +1,20 @@
 [workspace]
 resolver = "3"
-members = ["crates/kremvax-core", "spikes/protocol"]
+members = [
+    "crates/kremvax-core",
+    "spikes/protocol",
+    "spikes/sample-thread",
+    "spikes/gui-egui",
+    "spikes/gui-gpui",
+]
+# gui-gpui needs libxkbcommon-x11-dev to link, so plain `cargo build` and
+# `cargo test` leave it out. Build it with `cargo build -p gui-gpui`.
+default-members = [
+    "crates/kremvax-core",
+    "spikes/protocol",
+    "spikes/sample-thread",
+    "spikes/gui-egui",
+]
 
 [workspace.package]
 edition = "2024"

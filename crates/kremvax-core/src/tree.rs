@@ -80,7 +80,12 @@ impl ThreadTree {
         let mut nodes: HashMap<EventId, Node> = HashMap::new();
         nodes.insert(
             root.id,
-            Node { event: root.clone(), parent: None, children: Vec::new(), missing_parent: false },
+            Node {
+                event: root.clone(),
+                parent: None,
+                children: Vec::new(),
+                missing_parent: false,
+            },
         );
         for id in &members {
             let (parent, _, event) = &stated[id];
@@ -112,7 +117,11 @@ impl ThreadTree {
             .filter_map(|n| n.parent.map(|p| (p, n.event.id)))
             .collect();
         for (parent, child) in links {
-            nodes.get_mut(&parent).expect("parent node exists").children.push(child);
+            nodes
+                .get_mut(&parent)
+                .expect("parent node exists")
+                .children
+                .push(child);
         }
         let order: HashMap<EventId, (Timestamp, EventId)> = nodes
             .values()
@@ -122,7 +131,10 @@ impl ThreadTree {
             node.children.sort_by_key(|c| order[c]);
         }
 
-        Self { root: root.id, nodes }
+        Self {
+            root: root.id,
+            nodes,
+        }
     }
 
     pub fn get(&self, id: &EventId) -> Option<&Node> {
@@ -142,7 +154,11 @@ impl ThreadTree {
     pub fn lines(&self) -> Vec<Line<'_>> {
         let mut out = Vec::new();
         let root = &self.nodes[&self.root];
-        out.push(Line { node: root, depth: 0, prefix: String::new() });
+        out.push(Line {
+            node: root,
+            depth: 0,
+            prefix: String::new(),
+        });
         self.walk(root, 1, "", &mut out);
         out
     }
@@ -201,7 +217,10 @@ mod tests {
     use crate::post::{reply, thread};
 
     fn at(builder: EventBuilder, keys: &Keys, secs: u64) -> Event {
-        builder.custom_created_at(Timestamp::from(secs)).finalize(keys).unwrap()
+        builder
+            .custom_created_at(Timestamp::from(secs))
+            .finalize(keys)
+            .unwrap()
     }
 
     struct Fixture {
@@ -225,14 +244,24 @@ mod tests {
         let b = at(reply(&root, &root, "b", None, None).unwrap(), &k, 25);
         let a1 = at(reply(&root, &a, "a1", None, None).unwrap(), &k, 30);
         let a1x = at(reply(&root, &a1, "a1x", None, None).unwrap(), &k, 40);
-        Fixture { root, a, b, a1, a1x }
+        Fixture {
+            root,
+            a,
+            b,
+            a1,
+            a1x,
+        }
     }
 
     fn shape(tree: &ThreadTree) -> Vec<String> {
         tree.lines()
             .iter()
             .map(|l| {
-                let mark = if l.node.missing_parent { " (missing parent)" } else { "" };
+                let mark = if l.node.missing_parent {
+                    " (missing parent)"
+                } else {
+                    ""
+                };
                 format!("{}{}{}", l.prefix, l.node.event.content, mark)
             })
             .collect()
@@ -242,21 +271,34 @@ mod tests {
     fn builds_nested_tree_in_order() {
         let f = fixture();
         // Out of order, with duplicates and an unrelated event.
-        let other = at(EventBuilder::new(Kind::TextNote, "noise"), &Keys::generate(), 5);
+        let other = at(
+            EventBuilder::new(Kind::TextNote, "noise"),
+            &Keys::generate(),
+            5,
+        );
         let events = [&f.a1x, &f.b, &f.a1, &f.a, &f.b, &other, &f.root];
         let tree = ThreadTree::build(&f.root, events);
         assert_eq!(tree.len(), 5);
-        assert_eq!(shape(&tree), ["root", "├─ a", "│  └─ a1", "│     └─ a1x", "└─ b"]);
+        assert_eq!(
+            shape(&tree),
+            ["root", "├─ a", "│  └─ a1", "│     └─ a1x", "└─ b"]
+        );
     }
 
     #[test]
     fn missing_parent_goes_under_root_until_it_arrives() {
         let f = fixture();
         let tree = ThreadTree::build(&f.root, [&f.a, &f.a1x, &f.b]);
-        assert_eq!(shape(&tree), ["root", "├─ a", "├─ b", "└─ a1x (missing parent)"]);
+        assert_eq!(
+            shape(&tree),
+            ["root", "├─ a", "├─ b", "└─ a1x (missing parent)"]
+        );
 
         let tree = ThreadTree::build(&f.root, [&f.a, &f.a1x, &f.b, &f.a1]);
-        assert_eq!(shape(&tree), ["root", "├─ a", "│  └─ a1", "│     └─ a1x", "└─ b"]);
+        assert_eq!(
+            shape(&tree),
+            ["root", "├─ a", "│  └─ a1", "│     └─ a1x", "└─ b"]
+        );
     }
 
     #[test]
@@ -265,7 +307,11 @@ mod tests {
         let k = Keys::generate();
         let g = GroupName::parse("comp.lang.lisp").unwrap();
         let other_root = at(thread(&g, "Other", "other"), &k, 11);
-        let stray = at(reply(&other_root, &other_root, "stray", None, None).unwrap(), &k, 50);
+        let stray = at(
+            reply(&other_root, &other_root, "stray", None, None).unwrap(),
+            &k,
+            50,
+        );
         let tree = ThreadTree::build(&f.root, [&f.a, &stray]);
         assert_eq!(shape(&tree), ["root", "└─ a"]);
     }
@@ -292,7 +338,13 @@ mod tests {
         let tree = ThreadTree::build(&f.root, [&f.a, &f.b, &l2, &l1, &orphan]);
         assert_eq!(
             shape(&tree),
-            ["root", "├─ a", "└─ b", "   └─ loose under b", "      └─ loose under loose"]
+            [
+                "root",
+                "├─ a",
+                "└─ b",
+                "   └─ loose under b",
+                "      └─ loose under loose"
+            ]
         );
     }
 }

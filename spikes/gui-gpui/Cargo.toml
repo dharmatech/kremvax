@@ -1,0 +1,11 @@
+[package]
+name = "gui-gpui"
+description = "GUI spike: the sample thread rendered with GPUI Kit"
+rust-version = "1.100"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sample-thread = { path = "../sample-thread" }
+gpui-kit = "0.13"

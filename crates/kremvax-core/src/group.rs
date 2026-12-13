@@ -83,7 +83,9 @@ impl GroupName {
 
     /// The parent group, if any: `comp.lang` for `comp.lang.lisp`.
     pub fn parent(&self) -> Option<Self> {
-        self.0.rsplit_once('.').map(|(parent, _)| Self(parent.to_string()))
+        self.0
+            .rsplit_once('.')
+            .map(|(parent, _)| Self(parent.to_string()))
     }
 
     /// This group and all its ancestors, outermost first:
@@ -133,13 +135,34 @@ mod tests {
     #[test]
     fn rejects_invalid_names() {
         assert_eq!(GroupName::parse("  "), Err(GroupNameError::Empty));
-        assert_eq!(GroupName::parse("comp..lisp"), Err(GroupNameError::EmptyComponent));
-        assert_eq!(GroupName::parse(".comp"), Err(GroupNameError::EmptyComponent));
-        assert_eq!(GroupName::parse("comp."), Err(GroupNameError::EmptyComponent));
-        assert!(matches!(GroupName::parse("comp.-x"), Err(GroupNameError::BadStart(_))));
-        assert_eq!(GroupName::parse("comp lang"), Err(GroupNameError::BadCharacter(' ')));
-        assert_eq!(GroupName::parse("café"), Err(GroupNameError::BadCharacter('é')));
-        assert_eq!(GroupName::parse(&"a".repeat(129)), Err(GroupNameError::TooLong));
+        assert_eq!(
+            GroupName::parse("comp..lisp"),
+            Err(GroupNameError::EmptyComponent)
+        );
+        assert_eq!(
+            GroupName::parse(".comp"),
+            Err(GroupNameError::EmptyComponent)
+        );
+        assert_eq!(
+            GroupName::parse("comp."),
+            Err(GroupNameError::EmptyComponent)
+        );
+        assert!(matches!(
+            GroupName::parse("comp.-x"),
+            Err(GroupNameError::BadStart(_))
+        ));
+        assert_eq!(
+            GroupName::parse("comp lang"),
+            Err(GroupNameError::BadCharacter(' '))
+        );
+        assert_eq!(
+            GroupName::parse("café"),
+            Err(GroupNameError::BadCharacter('é'))
+        );
+        assert_eq!(
+            GroupName::parse(&"a".repeat(129)),
+            Err(GroupNameError::TooLong)
+        );
     }
 
     #[test]

@@ -1,0 +1,5 @@
+# GPUI Kit needs standard-library features stabilized in Rust 1.99 and 1.100.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

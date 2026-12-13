@@ -31,11 +31,12 @@ The protocol is specified in [docs/spec.md](docs/spec.md).
 - **Relays:** existing public relays. Running our own is optional.
 - **Language:** Rust, using rust-nostr.
 - **Clients:** a command-line tool for testing and scripting, and one
-  graphical flagship client, starting on Linux.
+  graphical flagship client built with [GPUI Kit](https://gpui-kit.com),
+  starting on Linux.
 
 ## Plan
 
-0. Spec, a protocol spike, and a GUI framework spike (GPUI Kit vs. egui)
+0. Spec, a protocol spike, and a GUI framework spike (done: GPUI Kit chosen)
 1. Core library and command-line tool
 2. Graphical flagship client on Linux
 3. Group hierarchy, discovery and spam defense
@@ -48,10 +49,19 @@ The protocol is specified in [docs/spec.md](docs/spec.md).
 - `docs/spike-protocol.md`: results of the Phase 0 protocol spike
 - `crates/kremvax-core`: protocol rules (groups, threads, replies, trees)
 - `spikes/protocol`: the protocol spike program
+- `docs/spike-gui.md`: results of the Phase 0 GUI framework spike
+- `spikes/sample-thread`, `spikes/gui-egui`, `spikes/gui-gpui`: the GUI
+  spike (the same thread screen in egui and in GPUI Kit)
+
+Building needs Rust 1.100.1, pinned in `rust-toolchain.toml` (rustup
+installs it automatically). The GPUI Kit crates also need
+`libxkbcommon-x11-dev` on Debian and Ubuntu, so plain `cargo build` and
+`cargo test` leave them out; build them with `-p`.
 
 ```sh
-cargo test -p kremvax-core
+cargo test
 cargo run -p protocol-spike -- /path/to/spike.db
+cargo run --release -p gui-gpui
 ```
 
 ## The name
