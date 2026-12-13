@@ -1,0 +1,12 @@
+[package]
+name = "protocol-spike"
+description = "Phase 0 spike: round trip Kremvax events through a local relay and a SQLite store"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+kremvax-core = { path = "../../crates/kremvax-core" }
+nostr-sdk = { workspace = true, features = ["local-relay"] }
+nostr-sqlite = { workspace = true }
+tokio = { workspace = true }

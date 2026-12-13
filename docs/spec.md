@@ -1,0 +1,382 @@
+# Kremvax protocol spec
+
+Version 0.1, draft. Everything here may change.
+
+This document says exactly which Nostr events Kremvax creates, and how
+Kremvax reads events created by other clients. It covers the protocol only:
+how the client stores data and draws its screens is described elsewhere.
+
+The key words MUST, SHOULD and MAY are used as in RFC 2119.
+
+## 1. Goals
+
+- Threaded discussion in named groups, shown as nested trees.
+- Groups arranged in a hierarchy that people can explore.
+- Readable by other Nostr clients: every event Kremvax creates is a valid
+  NIP-22 comment, following the open topical communities draft from the
+  Damus project.
+- Local first: everything fetched is kept locally and can be read and
+  answered offline.
+- As few event types and rules as possible.
+
+## 2. Overview
+
+Kremvax uses three ideas:
+
+| Idea | What it is |
+|---|---|
+| Group | A dotted name such as `comp.lang.lisp`. It exists as soon as someone posts to it. Nobody owns it. |
+| Thread | A post that starts a discussion in a group. |
+| Reply | A post that answers a thread, or answers another reply. |
+
+Threads and replies are both kind 1111 events (NIP-22 comments). They
+differ only in their tags.
+
+Kremvax also uses these standard events:
+
+| Kind | Purpose | Spec |
+|---|---|---|
+| 0 | Profile (name, about, picture) | NIP-01, NIP-24 |
+| 5 | Deletion request | NIP-09 |
+
+## 3. Groups
+
+### 3.1 Names
+
+A group name is one or more components joined by dots.
+
+```text
+name      = component *( "." component )
+component = ( lower / digit ) *( lower / digit / "+" / "-" / "_" )
+lower     = "a" .. "z"
+digit     = "0" .. "9"
+```
+
+- A name MUST NOT be longer than 128 bytes.
+- Names are ASCII only in this version.
+- Clients normalize input by trimming whitespace and lowercasing, then
+  reject anything that does not match the grammar.
+
+Examples: `comp.lang.lisp`, `comp.lang.c++`, `sci.math.lean`,
+`comp.os.linux.nixos`, `rec.music`.
+
+### 3.2 Identifiers
+
+On the wire, a group is a NIP-73 hashtag identifier: `#` followed by the
+name.
+
+```text
+comp.lang.lisp  ->  #comp.lang.lisp
+```
+
+### 3.3 Hierarchy
+
+The hierarchy comes from the names alone. The parent of `comp.lang.lisp`
+is `comp.lang`, whose parent is `comp`.
+
+- There is no event that creates a group. A group exists when it is used,
+  as in Usenet's `alt.*` hierarchy.
+- Posting is allowed at any level, so `comp.lang` can have threads of its
+  own as well as subgroups.
+- Who curates the hierarchy (directories of recommended groups) is left for
+  a later version. See section 10.
+
+## 4. Events Kremvax creates
+
+### 4.1 Thread
+
+A thread is a top-level NIP-22 comment whose root scope is the group.
+
+```json
+{
+  "kind": 1111,
+  "content": "Do you reach for macros or plain functions when building a DSL?",
+  "tags": [
+    ["I", "#comp.lang.lisp"],
+    ["K", "#"],
+    ["i", "#comp.lang.lisp"],
+    ["k", "#"],
+    ["subject", "Macros vs. functions for DSLs"],
+    ["t", "comp"],
+    ["t", "comp.lang"],
+    ["t", "comp.lang.lisp"]
+  ]
+}
+```
+
+| Tag | Required | Meaning |
+|---|---|---|
+| `I` | MUST | Root scope: the group identifier. Exactly one. |
+| `K` | MUST | Root kind: `#` (a NIP-73 hashtag). |
+| `i` | MUST | Parent: the same group identifier (a top-level comment's parent is its root). |
+| `k` | MUST | Parent kind: `#`. |
+| `subject` | SHOULD | The thread's subject line (NIP-14). Under 80 characters. |
+| `t` | MUST | Group index tags. See section 4.3. |
+
+A thread has no `E`, `e`, `P` or `p` tags for its root or parent, because
+a group has no author.
+
+### 4.2 Reply
+
+A reply points to the thread's first post as its root, and to the post it
+answers as its parent. This follows the open topical communities draft.
+
+```json
+{
+  "kind": 1111,
+  "content": "Functions first. I only reach for a macro when evaluation order matters.",
+  "tags": [
+    ["E", "<thread-id>", "<relay-hint>", "<thread-author>"],
+    ["K", "1111"],
+    ["P", "<thread-author>", "<relay-hint>"],
+    ["e", "<parent-id>", "<relay-hint>", "<parent-author>"],
+    ["k", "1111"],
+    ["p", "<parent-author>", "<relay-hint>"],
+    ["subject", "Macros vs. functions for DSLs"],
+    ["t", "comp"],
+    ["t", "comp.lang"],
+    ["t", "comp.lang.lisp"]
+  ]
+}
+```
+
+| Tag | Required | Meaning |
+|---|---|---|
+| `E` | MUST | Root: the id of the thread's first post. |
+| `K` | MUST | Root kind: `1111`. |
+| `P` | MUST | Author of the thread's first post. |
+| `e` | MUST | Parent: the id of the post being answered. For a direct answer to the thread, this is the same id as `E`. |
+| `k` | MUST | Parent kind: `1111`. |
+| `p` | MUST | Author of the post being answered. |
+| `subject` | SHOULD | Copied from the parent. The author MAY change it when the topic drifts. |
+| `t` | MUST | Copied exactly from the thread's first post. If that post has none (it came from another client), derived from its group as in section 4.3. |
+
+Relay hints SHOULD name a relay where the referenced event was seen. When
+no hint is known, use an empty string.
+
+A reply MUST NOT carry an `I` tag: the group is known from the thread's
+first post, and a second root scope would be ambiguous under NIP-22.
+
+### 4.3 Group index tags
+
+Every thread and reply carries a `t` tag for its group and one for each
+ancestor of its group:
+
+```text
+comp.lang.lisp  ->  ["t", "comp"], ["t", "comp.lang"], ["t", "comp.lang.lisp"]
+```
+
+Why: relays index single-letter tags but cannot match prefixes. With these
+tags, one relay query (`"#t": ["comp.lang"]`) finds every thread and reply
+anywhere under `comp.lang`. That makes the hierarchy explorable. It also
+lets a client find new replies by group even when it has never seen the
+thread they belong to.
+
+The `t` tags are only an index. Which group a post belongs to is decided
+by the `I` tag of the thread's first post (section 5.4), never by `t`
+tags. Other clients may use the same hashtags for unrelated posts.
+
+This is the only rule in this spec that goes beyond NIP-22 and the open
+topical communities draft. Other clients ignore it.
+
+### 4.4 Body text
+
+NIP-22 defines comment bodies as plain text with no formatting. Kremvax
+writes plain text that follows a few long-standing conventions, so it reads
+naturally in any client:
+
+- Blank lines separate paragraphs.
+- Lines starting with `>` quote earlier text.
+- `*emphasis*`, `**strong**` and `` `code` ``.
+- Code blocks fenced with three backticks.
+- Bare URLs. A URL ending in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`
+  MAY be shown as an inline image.
+
+Clients MUST NOT interpret HTML.
+
+Mentions and references use NIP-21 `nostr:` URIs:
+
+- To mention someone, write `nostr:npub1...` in the text and add a `p`
+  tag for that pubkey.
+- To cite another post, write `nostr:nevent1...` in the text and add a `q`
+  tag, as NIP-22 describes.
+
+### 4.5 Deletion
+
+To retract a post, its author publishes a NIP-09 deletion request:
+
+```json
+{
+  "kind": 5,
+  "content": "",
+  "tags": [
+    ["e", "<post-id>"],
+    ["k", "1111"]
+  ]
+}
+```
+
+Deletion is a request. Relays and clients may honor it, but copies may
+survive elsewhere.
+
+### 4.6 Profile
+
+Kremvax reads kind 0 profiles to show names and pictures. It may publish a
+kind 0 profile with `name`, `display_name`, `about` and `picture` fields.
+
+## 5. Reading events
+
+Kremvax reads liberally: it accepts events from other clients whenever
+their meaning is clear.
+
+### 5.1 Validation
+
+- Check every event's id and signature (NIP-01). Drop events that fail.
+- Drop duplicates by id. The same event often arrives from several relays.
+- Events dated more than 15 minutes in the future MAY be ignored.
+
+### 5.2 Telling threads and replies apart
+
+For a kind 1111 event:
+
+1. **Thread:** it has an `I` tag holding a valid group identifier, and no
+   `E` or `e` tag.
+2. **Reply:** it has an `E` tag. Its thread is the `E` id. Its parent is
+   the first `e` tag if present, otherwise the `E` id.
+3. **Reply written in strict NIP-22 style:** some clients keep the group as
+   the root of every reply, writing an `I` tag for the group and an `e`
+   tag for the parent, with no `E` tag. Kremvax treats such an event as a
+   reply to its `e` parent, and finds its thread by following parents
+   upward until it reaches a thread.
+4. **Anything else** is not part of a Kremvax discussion and is ignored.
+
+The `K`, `k`, `i`, `P` and `p` tags are written by Kremvax but not required
+when reading, since some clients omit them.
+
+### 5.3 Building a thread tree
+
+- A thread's tree holds its first post and every reply whose thread is
+  that post.
+- Each reply hangs under its parent.
+- If a reply's parent is not available locally, show the reply under the
+  thread's first post, marked as having a missing parent. Move it to the
+  right place if the parent arrives later.
+- If a reply's thread is not available locally, keep the reply aside and
+  try to fetch the thread by id.
+- Replies under the same parent are ordered by `created_at`, oldest first,
+  with ties broken by id.
+- If following parents upward ever loops or passes 1,000 steps, attach the
+  reply directly under the thread's first post.
+
+### 5.4 Group membership
+
+- A thread belongs to the group in its `I` tag.
+- A reply belongs to the group of its thread.
+- `t` tags never decide membership.
+- If a thread carries more than one valid group `I` tag, the first one
+  counts in this version. See section 10.
+
+### 5.5 Subjects
+
+- A thread's subject is its `subject` tag. If it has none, use the first
+  line of its body, cut to 80 characters.
+- A reply's `subject` is shown only where it differs from its thread's
+  subject.
+
+### 5.6 Deleted posts
+
+When a kind 5 deletion request names a post, and its pubkey matches the
+post's author, hide the post's body. Keep its place in the tree as a
+"deleted" placeholder so the replies under it stay where they are.
+
+## 6. Relay queries
+
+Relays index single-letter tags, so each of these is one filter. Lists of
+ids SHOULD be split into chunks (for example 200 ids per filter), since
+relays limit filter sizes.
+
+| Purpose | Filter |
+|---|---|
+| New threads in a group | `{"kinds": [1111], "#I": ["#comp.lang.lisp"], "since": T}` |
+| New replies to known threads | `{"kinds": [1111], "#E": ["<thread-id>", ...], "since": T}` |
+| Everything under part of the hierarchy | `{"kinds": [1111], "#t": ["comp.lang"], "since": T}` |
+| Fetch posts by id | `{"ids": ["<id>", ...]}` |
+| Profiles | `{"kinds": [0], "authors": ["<pubkey>", ...]}` |
+| Deletion requests | `{"kinds": [5], "#e": ["<post-id>", ...]}` |
+
+Syncing a subscribed group uses the first two filters. The third is for
+exploring the hierarchy, and for catching replies to threads the client
+has never seen.
+
+The "new threads" filter also returns replies written in strict NIP-22
+style (section 5.2, rule 3), because they carry the group's `I` tag. The
+"everything under" filter can return unrelated posts that use the same
+hashtag. Every result must therefore be classified as in section 5.2.
+
+## 7. Local-first behavior
+
+- Every valid event received is stored locally. All reading happens from
+  the local store, so reading works offline.
+- A new post is signed when its author finishes writing it, stored locally
+  at once (so it appears in the tree immediately), and placed in an outbox.
+- The outbox is sent to every configured relay at the next sync. A post
+  counts as sent once at least one relay accepts it with an `OK` message.
+  Until then it is retried.
+- For each relay and filter, the client remembers the newest `created_at`
+  it has seen. The next sync asks for events since that time minus 10
+  minutes, because authors set `created_at` themselves and clocks drift.
+  Duplicates are dropped by id.
+- The first sync of a group asks for a limited recent window, for example
+  the last 30 days.
+- The client never discards its user's own posts, or threads its user took
+  part in. A retention policy for everything else comes in a later phase.
+
+## 8. Identity and keys
+
+- An identity is one Nostr keypair, shown as an `npub` (NIP-19).
+- In this version the private key is kept in a local file that only its
+  owner can read (mode 0600).
+- Encrypted key storage (NIP-49) and separate signing apps (NIP-46) come in
+  a later phase.
+
+## 9. Not in this version
+
+- Reactions, zaps and direct messages
+- Media uploads
+- Editing posts (Nostr events cannot be changed; edits would need a new
+  convention)
+- Publishing subscriptions as a kind 10073 event, as the open topical
+  communities draft proposes
+- Per-user relay lists (NIP-65) and efficient set-based sync (NIP-77)
+- Relay-based and location-based communities from the open topical
+  communities draft
+- Moderation, spam filtering and curated group directories
+
+## 10. Open questions
+
+1. **Kind 1 replies.** TUIstr writes replies as kind 1 events with `E`,
+   `e` and `I` tags. Should Kremvax read them when their `E` points at a
+   known thread?
+2. **Cross-posting.** Usenet allowed one post in several groups. NIP-22
+   gives a post a single root scope. Multiple `I` tags would be ambiguous.
+3. **Edits.** Is there a clean way to supersede a post?
+4. **Subscriptions across devices.** Publish them as kind 10073, publicly
+   or encrypted to oneself?
+5. **Group names beyond ASCII.**
+6. **Curated directories.** What event lists groups as a recommended
+   hierarchy, and how does a user choose which directories to trust?
+7. **Richer formatting.** If plain-text conventions are not enough, define
+   an extension for full Markdown.
+8. **Client tag.** Add a NIP-89 `client` tag, or leave it out for privacy?
+
+## References
+
+- [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md): events, signatures, filters, tag indexing
+- [NIP-09](https://github.com/nostr-protocol/nips/blob/master/09.md): deletion requests
+- [NIP-14](https://github.com/nostr-protocol/nips/blob/master/14.md): subject tag
+- [NIP-19](https://github.com/nostr-protocol/nips/blob/master/19.md): npub, nevent encodings
+- [NIP-21](https://github.com/nostr-protocol/nips/blob/master/21.md): `nostr:` URIs
+- [NIP-22](https://github.com/nostr-protocol/nips/blob/master/22.md): comments (kind 1111)
+- [NIP-24](https://github.com/nostr-protocol/nips/blob/master/24.md): extra profile fields
+- [NIP-73](https://github.com/nostr-protocol/nips/blob/master/73.md): external content ids, including hashtags
+- [Open topical communities draft](https://github.com/damus-io/dips/pull/4) (Damus DIP, pull request 4)
