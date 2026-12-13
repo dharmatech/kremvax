@@ -1,0 +1,147 @@
+//! The local event store: Nostr events in a `nostr-sqlite` file.
+//!
+//! All reading happens here, so it works offline. The same filters used
+//! with relays (spec section 6) work against the store.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use kremvax_core::GroupName;
+use nostr_sdk::prelude::*;
+use nostr_sqlite::store::NostrSqlite;
+
+use crate::error::Result;
+
+/// Ids per filter when a filter lists ids (spec section 6).
+pub const CHUNK: usize = 200;
+
+/// Large enough to mean "everything" for a local query.
+const LOCAL_LIMIT: usize = 1_000_000;
+
+#[derive(Debug, Clone)]
+pub struct Store {
+    db: NostrSqlite,
+}
+
+/// A `#I` filter: threads in a group, and replies written in strict
+/// NIP-22 style.
+pub fn group_filter(group: &GroupName) -> Filter {
+    Filter::new()
+        .kind(Kind::Comment)
+        .custom_tag(SingleLetterTag::UPPERCASE_I, group.identifier())
+}
+
+/// An `#E` filter: replies to the given threads.
+pub fn replies_filter(threads: &[EventId]) -> Filter {
+    Filter::new().kind(Kind::Comment).custom_tags(
+        SingleLetterTag::UPPERCASE_E,
+        threads.iter().map(|id| id.to_hex()),
+    )
+}
+
+/// Deletion requests that name any of the given posts.
+pub fn deletions_filter(ids: &[EventId]) -> Filter {
+    Filter::new()
+        .kind(Kind::EventDeletion)
+        .events(ids.iter().copied())
+}
+
+/// Profiles of the given people.
+pub fn profiles_filter(authors: &[PublicKey]) -> Filter {
+    Filter::new()
+        .kind(Kind::Metadata)
+        .authors(authors.iter().copied())
+}
+
+impl Store {
+    pub async fn open(path: &Path) -> Result<Self> {
+        let db = NostrSqlite::builder()
+            .in_file(path)
+            // Kremvax applies deletion requests itself, keeping a deleted
+            // post's place in the tree (spec section 5.6), so the store must
+            // keep both the post and the request.
+            .process_nip09(false)
+            .process_nip62(false)
+            .build()
+            .await?;
+        Ok(Self { db })
+    }
+
+    /// Save an event the caller has already verified. Returns true when it
+    /// was new, false for a duplicate.
+    pub async fn save(&self, event: &Event) -> Result<bool> {
+        Ok(matches!(
+            self.db.save_event(event).await?,
+            SaveEventStatus::Success
+        ))
+    }
+
+    pub async fn event(&self, id: &EventId) -> Result<Option<Event>> {
+        Ok(self.db.event_by_id(id).await?)
+    }
+
+    pub async fn has(&self, id: &EventId) -> Result<bool> {
+        Ok(matches!(
+            self.db.check_id(id).await?,
+            DatabaseEventStatus::Saved
+        ))
+    }
+
+    /// Run a filter against the store. Without a limit, returns everything.
+    pub async fn query(&self, filter: Filter) -> Result<Vec<Event>> {
+        let filter = if filter.limit.is_some() {
+            filter
+        } else {
+            filter.limit(LOCAL_LIMIT)
+        };
+        Ok(self.db.query(filter).await?.into_iter().collect())
+    }
+
+    /// Run an id-list filter in chunks.
+    async fn query_chunked<T: Copy>(
+        &self,
+        items: &[T],
+        make: impl Fn(&[T]) -> Filter,
+    ) -> Result<Vec<Event>> {
+        let mut out = Vec::new();
+        for chunk in items.chunks(CHUNK) {
+            out.extend(self.query(make(chunk)).await?);
+        }
+        Ok(out)
+    }
+
+    /// Everything carrying the group's `I` tag.
+    pub async fn group_events(&self, group: &GroupName) -> Result<Vec<Event>> {
+        self.query(group_filter(group)).await
+    }
+
+    pub async fn replies_to(&self, threads: &[EventId]) -> Result<Vec<Event>> {
+        self.query_chunked(threads, replies_filter).await
+    }
+
+    pub async fn deletions_for(&self, ids: &[EventId]) -> Result<Vec<Event>> {
+        self.query_chunked(ids, deletions_filter).await
+    }
+
+    /// The newest stored profile of each person, where one is stored.
+    pub async fn profiles(&self, authors: &[PublicKey]) -> Result<HashMap<PublicKey, Metadata>> {
+        let mut newest: HashMap<PublicKey, Event> = HashMap::new();
+        for event in self.query_chunked(authors, profiles_filter).await? {
+            match newest.get(&event.pubkey) {
+                Some(old) if old.created_at >= event.created_at => {}
+                _ => {
+                    newest.insert(event.pubkey, event);
+                }
+            }
+        }
+        Ok(newest
+            .into_iter()
+            .filter_map(|(pk, e)| Metadata::from_json(&e.content).ok().map(|m| (pk, m)))
+            .collect())
+    }
+
+    /// Every stored comment (kind 1111). Used to look up short ids.
+    pub async fn comments(&self) -> Result<Vec<Event>> {
+        self.query(Filter::new().kind(Kind::Comment)).await
+    }
+}

@@ -1,0 +1,560 @@
+//! Sync: send the outbox, then fetch what is new (spec sections 6 and 7).
+//!
+//! For each configured relay and each subscribed group, sync asks for:
+//!
+//! 1. new threads: `{"kinds":[1111], "#I":["#group"], "since": T}`;
+//! 2. replies to every known thread in the group:
+//!    `{"kinds":[1111], "#E":[...], "since": T}`, 200 ids per filter;
+//! 3. deletion requests for the group's posts:
+//!    `{"kinds":[5], "#e":[...], "since": T}`, 200 ids per filter.
+//!
+//! `T` is the newest `created_at` seen from that relay for that filter,
+//! minus 10 minutes for clock drift. The first sync of a group looks back
+//! 30 days. A thread the relay has never been asked about (for example, one
+//! first seen on another relay) is asked about from its own `created_at`,
+//! so older replies on this relay are not missed.
+//!
+//! Positions only move when the relay answered completely (sent EOSE before
+//! the timeout), so a slow relay is asked again next time.
+//!
+//! Afterwards, sync fetches threads and parents that new replies point to
+//! but that are not stored, and the profiles of people who wrote new posts.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use kremvax_core::{GroupName, Post, classify};
+use nostr_sdk::prelude::*;
+
+use crate::Kremvax;
+use crate::error::{Error, Result};
+use crate::store::{CHUNK, deletions_filter, group_filter, profiles_filter, replies_filter};
+
+/// Margin for authors' clocks (spec section 7).
+pub const DRIFT_SECS: u64 = 10 * 60;
+/// Events dated further ahead than this are ignored (spec section 5.1).
+pub const MAX_FUTURE_SECS: u64 = 15 * 60;
+/// How many times to follow missing threads and parents.
+const MISSING_ROUNDS: usize = 5;
+
+/// How sync behaves.
+#[derive(Debug, Clone)]
+pub struct SyncOptions {
+    /// How long to wait for relays to connect, answer a query, or accept
+    /// a post.
+    pub timeout: Duration,
+    /// How far back the first sync of a group looks.
+    pub first_window: Duration,
+}
+
+impl Default for SyncOptions {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(10),
+            first_window: Duration::from_secs(30 * 24 * 60 * 60),
+        }
+    }
+}
+
+/// What a sync did.
+#[derive(Debug, Clone, Default)]
+pub struct SyncReport {
+    /// Outbox posts accepted by at least one relay.
+    pub sent: Vec<EventId>,
+    /// Outbox posts no relay accepted, with the reason. They stay queued.
+    pub unsent: Vec<(EventId, String)>,
+    /// One entry per configured relay, in config order.
+    pub relays: Vec<RelayReport>,
+}
+
+impl SyncReport {
+    /// Events stored for the first time.
+    pub fn new_events(&self) -> usize {
+        self.relays.iter().map(|r| r.new).sum()
+    }
+}
+
+/// What a sync did with one relay.
+#[derive(Debug, Clone)]
+pub struct RelayReport {
+    pub url: RelayUrl,
+    pub connected: bool,
+    /// Outbox posts this relay accepted.
+    pub accepted: usize,
+    /// Valid events received (signature checked, not dated in the future).
+    pub received: usize,
+    /// Events stored for the first time.
+    pub new: usize,
+    /// Kremvax events already stored (from an earlier sync or another relay).
+    pub duplicates: usize,
+    /// Events dropped: a bad signature, a date too far ahead, or not what
+    /// was asked for.
+    pub invalid: usize,
+    /// Queries that failed or did not finish in time.
+    pub problems: Vec<String>,
+}
+
+impl RelayReport {
+    fn new(url: RelayUrl, connected: bool) -> Self {
+        Self {
+            url,
+            connected,
+            accepted: 0,
+            received: 0,
+            new: 0,
+            duplicates: 0,
+            invalid: 0,
+            problems: Vec::new(),
+        }
+    }
+}
+
+impl Kremvax {
+    /// Sync with the default options.
+    pub async fn sync(&self) -> Result<SyncReport> {
+        self.sync_with(&SyncOptions::default()).await
+    }
+
+    /// Send the outbox to every configured relay, then fetch new posts in
+    /// subscribed groups from each of them.
+    pub async fn sync_with(&self, opts: &SyncOptions) -> Result<SyncReport> {
+        if self.relays.is_empty() {
+            return Err(Error::NoRelays);
+        }
+        let client = Client::default();
+        for url in &self.relays {
+            client.add_relay(url.clone()).await?;
+        }
+        // One attempt per relay: an unreachable relay fails at once
+        // instead of holding up the sync.
+        let attempt = client.try_connect().timeout(opts.timeout).await;
+
+        let mut report = SyncReport::default();
+        for url in &self.relays {
+            let mut relay = RelayReport::new(url.clone(), attempt.success.contains_key(url));
+            if !relay.connected {
+                let why = attempt.failed.get(url).map(String::as_str);
+                relay.problems.push(format!(
+                    "could not connect: {}",
+                    why.unwrap_or("no answer in time")
+                ));
+            }
+            report.relays.push(relay);
+        }
+
+        let result = self.sync_inner(&client, opts, &mut report).await;
+        client.shutdown().await;
+        result.map(|()| report)
+    }
+
+    async fn sync_inner(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        self.send_outbox(client, opts, report).await?;
+
+        let mut new_authors = HashSet::new();
+        for relay_report in report.relays.iter_mut().filter(|r| r.connected) {
+            let url = relay_report.url.clone();
+            let mut pass = RelayPass {
+                kremvax: self,
+                client,
+                url: &url,
+                opts,
+                report: relay_report,
+                new_authors: &mut new_authors,
+            };
+            pass.fetch_groups().await?;
+        }
+
+        let authors: Vec<PublicKey> = new_authors.into_iter().collect();
+        if !authors.is_empty() {
+            let mut ignored = HashSet::new();
+            for relay_report in report.relays.iter_mut().filter(|r| r.connected) {
+                let url = relay_report.url.clone();
+                let mut pass = RelayPass {
+                    kremvax: self,
+                    client,
+                    url: &url,
+                    opts,
+                    report: relay_report,
+                    new_authors: &mut ignored,
+                };
+                for chunk in authors.chunks(CHUNK) {
+                    let (events, _) = pass.fetch(profiles_filter(chunk)).await;
+                    pass.accept(events).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Send every queued post to every configured relay. A post counts as
+    /// sent once one relay accepts it; otherwise it stays queued.
+    async fn send_outbox(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        let connected: Vec<RelayUrl> = report
+            .relays
+            .iter()
+            .filter(|r| r.connected)
+            .map(|r| r.url.clone())
+            .collect();
+        for entry in self.state.outbox()? {
+            let id = entry.event.id;
+            let outcome = if connected.is_empty() {
+                Ok(Output::new(id))
+            } else {
+                client
+                    .send_event(&entry.event)
+                    .to(connected.iter())
+                    .ok_timeout(opts.timeout)
+                    .await
+            };
+            let failure = match outcome {
+                Ok(output) if !output.success.is_empty() => {
+                    for url in output.success.keys() {
+                        if let Some(r) = report.relays.iter_mut().find(|r| &r.url == url) {
+                            r.accepted += 1;
+                        }
+                    }
+                    None
+                }
+                Ok(output) => Some(describe_failures(&output.failed)),
+                Err(e) => Some(e.to_string()),
+            };
+            match failure {
+                None => {
+                    self.state.sent(&id)?;
+                    report.sent.push(id);
+                }
+                Some(reason) => {
+                    self.state.send_failed(&id, &reason)?;
+                    report.unsent.push((id, reason));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn describe_failures(failed: &HashMap<RelayUrl, String>) -> String {
+    if failed.is_empty() {
+        return "no relay is connected".to_string();
+    }
+    let mut parts: Vec<String> = failed
+        .iter()
+        .map(|(url, why)| format!("{url}: {why}"))
+        .collect();
+    parts.sort();
+    parts.join("; ")
+}
+
+/// `t` minus `secs`, not going below zero.
+fn back(t: Timestamp, secs: u64) -> Timestamp {
+    Timestamp::from(t.as_secs().saturating_sub(secs))
+}
+
+/// Split `(id, since)` pairs into filters of at most `size` ids. Ids with
+/// similar `since` values go together, and each chunk asks from the
+/// earliest `since` in it. An id listed twice keeps its earliest `since`.
+pub(crate) fn plan_chunks(
+    items: impl IntoIterator<Item = (EventId, Timestamp)>,
+    size: usize,
+) -> Vec<(Vec<EventId>, Timestamp)> {
+    let mut earliest: HashMap<EventId, Timestamp> = HashMap::new();
+    for (id, since) in items {
+        earliest
+            .entry(id)
+            .and_modify(|s| *s = (*s).min(since))
+            .or_insert(since);
+    }
+    let mut sorted: Vec<(EventId, Timestamp)> = earliest.into_iter().collect();
+    sorted.sort_by_key(|(id, since)| (*since, *id));
+    sorted
+        .chunks(size.max(1))
+        .map(|chunk| (chunk.iter().map(|(id, _)| *id).collect(), chunk[0].1))
+        .collect()
+}
+
+/// What [`RelayPass::accept`] kept.
+#[derive(Default)]
+struct Accepted {
+    /// Newest `created_at` among valid events.
+    newest: Option<Timestamp>,
+    /// Events stored for the first time.
+    new_events: Vec<Event>,
+}
+
+/// Fetching from one relay.
+struct RelayPass<'a> {
+    kremvax: &'a Kremvax,
+    client: &'a Client,
+    url: &'a RelayUrl,
+    opts: &'a SyncOptions,
+    report: &'a mut RelayReport,
+    new_authors: &'a mut HashSet<PublicKey>,
+}
+
+impl RelayPass<'_> {
+    async fn fetch_groups(&mut self) -> Result<()> {
+        let groups = self.kremvax.state.subscriptions()?;
+        // Threads this relay had been asked about before this sync.
+        let asked = self.kremvax.state.relay_threads(self.url)?;
+        for group in groups {
+            self.sync_group(&group, &asked).await?;
+        }
+        Ok(())
+    }
+
+    async fn sync_group(&mut self, group: &GroupName, asked: &HashSet<EventId>) -> Result<()> {
+        let state = &self.kremvax.state;
+        let store = &self.kremvax.store;
+        let id = group.identifier();
+
+        // 1. New threads.
+        let key = format!("threads {id}");
+        let since = match state.position(self.url, &key)? {
+            Some(newest) => back(newest, DRIFT_SECS),
+            None => back(Timestamp::now(), self.opts.first_window.as_secs()),
+        };
+        let (events, complete) = self.fetch(group_filter(group).since(since)).await;
+        let got = self.accept(events).await?;
+        if let (true, Some(newest)) = (complete, got.newest) {
+            state.advance_position(self.url, &key, newest)?;
+        }
+        self.fetch_missing(got.new_events).await?;
+
+        // 2. Replies to every thread in the group stored locally.
+        let threads: Vec<Event> = store
+            .group_events(group)
+            .await?
+            .into_iter()
+            .filter(|e| matches!(classify(e), Some(Post::Thread { group: g }) if &g == group))
+            .collect();
+        let thread_ids: Vec<EventId> = threads.iter().map(|t| t.id).collect();
+        let key = format!("replies {id}");
+        let position = state.position(self.url, &key)?;
+        let since_for = |thread: &EventId, created_at: Timestamp| match position {
+            Some(newest) if asked.contains(thread) => back(newest, DRIFT_SECS),
+            _ => back(created_at, DRIFT_SECS),
+        };
+        let items = threads
+            .iter()
+            .map(|t| (t.id, since_for(&t.id, t.created_at)));
+        let (complete, newest, new_events) = self.fetch_chunks(items, replies_filter).await?;
+        if complete {
+            if let Some(newest) = newest {
+                state.advance_position(self.url, &key, newest)?;
+            }
+            state.add_relay_threads(self.url, &thread_ids)?;
+        }
+        self.fetch_missing(new_events).await?;
+
+        // 3. Deletion requests for the group's posts.
+        let mut posts = threads;
+        posts.extend(store.replies_to(&thread_ids).await?);
+        posts.extend(
+            store
+                .group_events(group)
+                .await?
+                .into_iter()
+                .filter(|e| matches!(classify(e), Some(Post::LooseReply { .. }))),
+        );
+        let key = format!("deletions {id}");
+        let position = state.position(self.url, &key)?;
+        let items = posts.iter().map(|p| {
+            let thread = match classify(p) {
+                Some(Post::Thread { .. }) => Some(p.id),
+                Some(Post::Reply { thread, .. }) => Some(thread),
+                _ => None,
+            };
+            let since = match (position, thread) {
+                (Some(newest), Some(t)) if asked.contains(&t) => back(newest, DRIFT_SECS),
+                _ => back(p.created_at, DRIFT_SECS),
+            };
+            (p.id, since)
+        });
+        let (complete, newest, _) = self.fetch_chunks(items, deletions_filter).await?;
+        if let (true, Some(newest)) = (complete, newest) {
+            state.advance_position(self.url, &key, newest)?;
+        }
+        Ok(())
+    }
+
+    /// Run an id-list filter in chunks. Returns whether every chunk
+    /// finished, the newest `created_at` seen, and the new events.
+    async fn fetch_chunks(
+        &mut self,
+        items: impl IntoIterator<Item = (EventId, Timestamp)>,
+        make: fn(&[EventId]) -> Filter,
+    ) -> Result<(bool, Option<Timestamp>, Vec<Event>)> {
+        let mut complete = true;
+        let mut newest: Option<Timestamp> = None;
+        let mut new_events = Vec::new();
+        for (ids, since) in plan_chunks(items, CHUNK) {
+            let (events, done) = self.fetch(make(&ids).since(since)).await;
+            complete &= done;
+            let got = self.accept(events).await?;
+            newest = newest.max(got.newest);
+            new_events.extend(got.new_events);
+        }
+        Ok((complete, newest, new_events))
+    }
+
+    /// Fetch threads and parents that new posts point to but that are not
+    /// stored (spec section 5.3).
+    async fn fetch_missing(&mut self, mut pending: Vec<Event>) -> Result<()> {
+        for _ in 0..MISSING_ROUNDS {
+            let mut want: Vec<EventId> = Vec::new();
+            for event in &pending {
+                let target = match classify(event) {
+                    Some(Post::Reply { thread, .. }) => thread,
+                    Some(Post::LooseReply { parent, .. }) => parent,
+                    _ => continue,
+                };
+                if !want.contains(&target) && !self.kremvax.store.has(&target).await? {
+                    want.push(target);
+                }
+            }
+            if want.is_empty() {
+                break;
+            }
+            pending.clear();
+            for chunk in want.chunks(CHUNK) {
+                let (events, _) = self.fetch(Filter::new().ids(chunk.iter().copied())).await;
+                pending.extend(self.accept(events).await?.new_events);
+            }
+        }
+        Ok(())
+    }
+
+    /// Ask this relay for one filter. Returns the events and whether the
+    /// relay finished answering. A timeout ends the request without an
+    /// error, so a request that took the whole timeout counts as unfinished.
+    /// Events that do not match the filter are dropped, so a relay cannot
+    /// push sync positions with events nobody asked for.
+    async fn fetch(&mut self, filter: Filter) -> (Vec<Event>, bool) {
+        let started = Instant::now();
+        let request = self
+            .client
+            .fetch_events(ReqTarget::single(self.url, [filter.clone()]))
+            .timeout(self.opts.timeout);
+        match request.await {
+            Ok(events) => {
+                let complete = started.elapsed() < self.opts.timeout;
+                if !complete {
+                    self.report
+                        .problems
+                        .push("a query did not finish in time; it will be asked again".into());
+                }
+                let (matching, other): (Vec<Event>, Vec<Event>) = events
+                    .into_iter()
+                    .partition(|e| filter.match_event(e, MatchEventOptions::new()));
+                self.report.invalid += other.len();
+                (matching, complete)
+            }
+            Err(e) => {
+                self.report.problems.push(e.to_string());
+                (Vec::new(), false)
+            }
+        }
+    }
+
+    /// Check, classify and store fetched events (spec sections 5.1, 5.2).
+    async fn accept(&mut self, events: Vec<Event>) -> Result<Accepted> {
+        let now = Timestamp::now();
+        let latest_allowed = Timestamp::from(now.as_secs() + MAX_FUTURE_SECS);
+        let mut got = Accepted::default();
+        for event in events {
+            if event.verify().is_err() || event.created_at > latest_allowed {
+                self.report.invalid += 1;
+                continue;
+            }
+            self.report.received += 1;
+            // A position never moves past the time of this sync.
+            got.newest = got.newest.max(Some(event.created_at.min(now)));
+            let useful = match event.kind {
+                Kind::Comment => classify(&event).is_some(),
+                Kind::EventDeletion | Kind::Metadata => true,
+                _ => false,
+            };
+            if !useful {
+                continue;
+            }
+            if self.kremvax.store.save(&event).await? {
+                self.report.new += 1;
+                if event.kind == Kind::Comment {
+                    self.new_authors.insert(event.pubkey);
+                }
+                got.new_events.push(event);
+            } else {
+                self.report.duplicates += 1;
+            }
+        }
+        Ok(got)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(n: usize) -> Vec<EventId> {
+        let keys = Keys::generate();
+        (0..n)
+            .map(|i| {
+                EventBuilder::new(Kind::TextNote, i.to_string())
+                    .finalize(&keys)
+                    .unwrap()
+                    .id
+            })
+            .collect()
+    }
+
+    #[test]
+    fn chunks_group_similar_since_values() {
+        let ids = ids(450);
+        let items = ids.iter().enumerate().map(|(i, id)| {
+            // The first 50 are new to the relay and old; the rest are known.
+            let since = if i < 50 { 1_000 + i as u64 } else { 9_000 };
+            (*id, Timestamp::from(since))
+        });
+        let chunks = plan_chunks(items, 200);
+        let sizes: Vec<usize> = chunks.iter().map(|(c, _)| c.len()).collect();
+        assert_eq!(sizes, [200, 200, 50]);
+        assert_eq!(chunks[0].1, Timestamp::from(1_000));
+        assert_eq!(chunks[1].1, Timestamp::from(9_000));
+        assert_eq!(chunks[2].1, Timestamp::from(9_000));
+        let all: HashSet<EventId> = chunks.iter().flat_map(|(c, _)| c.clone()).collect();
+        assert_eq!(all.len(), 450);
+    }
+
+    #[test]
+    fn chunks_drop_repeated_ids_keeping_earliest_since() {
+        let ids = ids(2);
+        let chunks = plan_chunks(
+            [
+                (ids[0], Timestamp::from(50)),
+                (ids[1], Timestamp::from(70)),
+                (ids[0], Timestamp::from(30)),
+            ],
+            200,
+        );
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].0, vec![ids[0], ids[1]]);
+        assert_eq!(chunks[0].1, Timestamp::from(30));
+        assert!(plan_chunks([], 200).is_empty());
+    }
+
+    #[test]
+    fn back_saturates() {
+        assert_eq!(back(Timestamp::from(5), 10), Timestamp::from(0));
+        assert_eq!(back(Timestamp::from(700), 600), Timestamp::from(100));
+    }
+}

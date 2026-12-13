@@ -1,6 +1,6 @@
 # Kremvax protocol spec
 
-Version 0.1, draft. Everything here may change.
+Version 0.2, draft. Everything here may change.
 
 This document says exactly which Nostr events Kremvax creates, and how
 Kremvax reads events created by other clients. It covers the protocol only:
@@ -232,8 +232,10 @@ their meaning is clear.
 ### 5.1 Validation
 
 - Check every event's id and signature (NIP-01). Drop events that fail.
+- Drop events that do not match the filter they were requested with.
 - Drop duplicates by id. The same event often arrives from several relays.
 - Events dated more than 15 minutes in the future MAY be ignored.
+  Kremvax ignores them.
 
 ### 5.2 Telling threads and replies apart
 
@@ -287,7 +289,12 @@ when reading, since some clients omit them.
 
 When a kind 5 deletion request names a post, and its pubkey matches the
 post's author, hide the post's body. Keep its place in the tree as a
-"deleted" placeholder so the replies under it stay where they are.
+"deleted" placeholder so the replies under it stay where they are. If
+the post starts a thread, hide its subject too.
+
+A client therefore keeps both the post and the deletion request. (Stores
+that apply NIP-09 by removing the post, as `nostr-sqlite` does by
+default, must have that turned off.)
 
 ## 6. Relay queries
 
@@ -304,9 +311,12 @@ relays limit filter sizes.
 | Profiles | `{"kinds": [0], "authors": ["<pubkey>", ...]}` |
 | Deletion requests | `{"kinds": [5], "#e": ["<post-id>", ...]}` |
 
-Syncing a subscribed group uses the first two filters. The third is for
-exploring the hierarchy, and for catching replies to threads the client
-has never seen.
+Syncing a subscribed group uses the first two filters, then asks for
+deletion requests naming the group's posts. Afterwards it fetches by id
+any thread or parent that a new reply points to but that is not stored
+(section 5.3), and the profiles of people who wrote new posts. The third
+filter is for exploring the hierarchy, and for catching replies to
+threads the client has never seen.
 
 The "new threads" filter also returns replies written in strict NIP-22
 style (section 5.2, rule 3), because they carry the group's `I` tag. The
@@ -315,8 +325,10 @@ hashtag. Every result must therefore be classified as in section 5.2.
 
 ## 7. Local-first behavior
 
-- Every valid event received is stored locally. All reading happens from
-  the local store, so reading works offline.
+- Every valid event received that Kremvax uses (threads, replies,
+  profiles and deletion requests) is stored locally. Anything else is
+  dropped. All reading happens from the local store, so reading works
+  offline.
 - A new post is signed when its author finishes writing it, stored locally
   at once (so it appears in the tree immediately), and placed in an outbox.
 - The outbox is sent to every configured relay at the next sync. A post
@@ -326,7 +338,14 @@ hashtag. Every result must therefore be classified as in section 5.2.
   it has seen. The next sync asks for events since that time minus 10
   minutes, because authors set `created_at` themselves and clocks drift.
   Duplicates are dropped by id.
-- The first sync of a group asks for a limited recent window, for example
+  - Kremvax keeps one position per relay, group and query: new threads
+    (`#I`), replies (`#E`) and deletion requests (`#e`).
+  - A position moves only when the relay finished answering (sent EOSE)
+    in time, and never past the time of the sync.
+  - A thread the relay has not been asked about before, such as one first
+    seen on another relay, is asked about from its own `created_at`
+    minus 10 minutes, so older replies held by that relay are not missed.
+- The first sync of a group asks for a limited recent window: Kremvax uses
   the last 30 days.
 - The client never discards its user's own posts, or threads its user took
   part in. A retention policy for everything else comes in a later phase.

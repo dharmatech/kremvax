@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "crates/kremvax-core",
+    "crates/kremvax-client",
+    "crates/kremvax-cli",
     "spikes/protocol",
     "spikes/sample-thread",
     "spikes/gui-egui",
@@ -11,6 +13,8 @@ members = [
 # `cargo test` leave it out. Build it with `cargo build -p gui-gpui`.
 default-members = [
     "crates/kremvax-core",
+    "crates/kremvax-client",
+    "crates/kremvax-cli",
     "spikes/protocol",
     "spikes/sample-thread",
     "spikes/gui-egui",
@@ -22,7 +26,15 @@ version = "0.1.0"
 publish = false
 
 [workspace.dependencies]
+dirs = "6"
 nostr = { version = "0.45", features = ["os-rng"] }
+nostr-database = "0.45"
 nostr-sdk = "0.45"
 nostr-sqlite = "0.45"
+# Must match the rusqlite version nostr-sqlite uses, so both share one
+# bundled SQLite.
+rusqlite = { version = "0.38", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
 tokio = { version = "1", features = ["full"] }
+toml = "1"

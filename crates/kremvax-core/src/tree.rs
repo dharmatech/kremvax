@@ -35,6 +35,10 @@ pub struct Line<'a> {
     pub depth: usize,
     /// Box-drawing prefix such as `│  ├─ `, empty for the first post.
     pub prefix: String,
+    /// Prefix for lines drawn under this post, such as its body. It keeps
+    /// the tree's vertical lines going, including the one down to this
+    /// post's own replies, and indents three columns past the post's line.
+    pub continuation: String,
 }
 
 impl ThreadTree {
@@ -158,6 +162,7 @@ impl ThreadTree {
             node: root,
             depth: 0,
             prefix: String::new(),
+            continuation: continuation("", root),
         });
         self.walk(root, 1, "", &mut out);
         out
@@ -168,15 +173,26 @@ impl ThreadTree {
         for (i, child_id) in node.children.iter().enumerate() {
             let last = i + 1 == count;
             let child = &self.nodes[child_id];
+            let next = format!("{indent}{}", if last { "   " } else { "│  " });
             out.push(Line {
                 node: child,
                 depth,
                 prefix: format!("{indent}{}", if last { "└─ " } else { "├─ " }),
+                continuation: continuation(&next, child),
             });
-            let next = format!("{indent}{}", if last { "   " } else { "│  " });
             self.walk(child, depth + 1, &next, out);
         }
     }
+}
+
+/// The prefix for lines under a post whose replies are indented by `indent`.
+fn continuation(indent: &str, node: &Node) -> String {
+    let down = if node.children.is_empty() {
+        "   "
+    } else {
+        "│  "
+    };
+    format!("{indent}{down}")
 }
 
 fn reaches_root(
@@ -283,6 +299,29 @@ mod tests {
             shape(&tree),
             ["root", "├─ a", "│  └─ a1", "│     └─ a1x", "└─ b"]
         );
+    }
+
+    #[test]
+    fn continuation_keeps_vertical_lines_going() {
+        let f = fixture();
+        let tree = ThreadTree::build(&f.root, [&f.a, &f.b, &f.a1, &f.a1x]);
+        let rows: Vec<(String, String)> = tree
+            .lines()
+            .iter()
+            .map(|l| (l.prefix.clone(), l.continuation.clone()))
+            .collect();
+        let expected = [
+            ("", "│  "),
+            ("├─ ", "│  │  "),
+            ("│  └─ ", "│     │  "),
+            ("│     └─ ", "│           "),
+            ("└─ ", "      "),
+        ];
+        let expected: Vec<(String, String)> = expected
+            .iter()
+            .map(|(p, c)| (p.to_string(), c.to_string()))
+            .collect();
+        assert_eq!(rows, expected);
     }
 
     #[test]

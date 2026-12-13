@@ -1,0 +1,194 @@
+//! Plain data for screens: what the CLI prints and the GUI will draw.
+
+use kremvax_core::GroupName;
+use nostr_sdk::prelude::*;
+
+/// Longest profile name shown.
+const MAX_NAME_CHARS: usize = 40;
+
+/// Who wrote a post.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Author {
+    pub pubkey: PublicKey,
+    /// The profile name (kind 0) when known, otherwise a short npub.
+    pub name: String,
+}
+
+impl Author {
+    pub fn new(pubkey: PublicKey, profile: Option<&Metadata>) -> Self {
+        let name = profile
+            .and_then(profile_name)
+            .unwrap_or_else(|| short_npub(&pubkey));
+        Self { pubkey, name }
+    }
+}
+
+/// A profile's display name, then its name, cleaned for showing on one
+/// line. `None` if it has neither.
+pub fn profile_name(profile: &Metadata) -> Option<String> {
+    [&profile.display_name, &profile.name]
+        .into_iter()
+        .flatten()
+        .map(|n| one_line(n, MAX_NAME_CHARS))
+        .find(|n| !n.is_empty())
+}
+
+/// `npub1abcdefg…wxyz`: enough to tell people apart at a glance.
+pub fn short_npub(pubkey: &PublicKey) -> String {
+    let npub = pubkey.to_bech32().unwrap_or_else(|_| pubkey.to_hex());
+    let chars: Vec<char> = npub.chars().collect();
+    if chars.len() <= 16 {
+        return npub;
+    }
+    let head: String = chars[..11].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+/// The first 8 hex digits of an event id, as shown in lists.
+pub fn short_id(id: &EventId) -> String {
+    id.to_hex()[..8].to_string()
+}
+
+/// `2026-12-13`, in UTC.
+pub fn utc_date(t: Timestamp) -> String {
+    let (y, m, d, _, _) = civil(t);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// `2026-12-13 03:14 UTC`.
+pub fn utc_datetime(t: Timestamp) -> String {
+    let (y, m, d, hh, mm) = civil(t);
+    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC")
+}
+
+/// Year, month, day, hour and minute of a timestamp, in UTC.
+fn civil(t: Timestamp) -> (i64, u32, u32, u32, u32) {
+    let secs = t.as_secs() as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d, (rem / 3_600) as u32, (rem % 3_600 / 60) as u32)
+}
+
+/// Collapse whitespace and cut to `max` characters.
+fn one_line(text: &str, max: usize) -> String {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = joined.chars().take(max).collect();
+    if joined.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// A subscribed group and how much is in it locally.
+#[derive(Debug, Clone)]
+pub struct GroupSummary {
+    pub group: GroupName,
+    pub threads: usize,
+    pub posts: usize,
+    pub unread: usize,
+}
+
+/// One line of a newsreader-style thread list.
+#[derive(Debug, Clone)]
+pub struct ThreadSummary {
+    pub id: EventId,
+    pub group: GroupName,
+    pub author: Author,
+    pub created_at: Timestamp,
+    /// Newest post in the thread.
+    pub last_post_at: Timestamp,
+    /// The thread's subject (spec section 5.5).
+    pub subject: String,
+    pub replies: usize,
+    /// Posts in the thread not yet read, the first post included.
+    pub unread: usize,
+}
+
+/// A whole thread, ready to draw.
+#[derive(Debug, Clone)]
+pub struct ThreadView {
+    pub id: EventId,
+    pub group: GroupName,
+    pub subject: String,
+    /// Depth-first, in display order.
+    pub posts: Vec<PostView>,
+}
+
+impl ThreadView {
+    pub fn unread(&self) -> usize {
+        self.posts.iter().filter(|p| p.unread).count()
+    }
+}
+
+/// One post in a [`ThreadView`].
+#[derive(Debug, Clone)]
+pub struct PostView {
+    pub id: EventId,
+    pub author: Author,
+    pub created_at: Timestamp,
+    pub depth: usize,
+    /// Box-drawing prefix for the post's own line, such as `│  ├─ `.
+    pub prefix: String,
+    /// Box-drawing prefix for lines under it, such as its body.
+    pub continuation: String,
+    /// The reply's subject where it differs from the thread's (spec 5.5).
+    pub changed_subject: Option<String>,
+    /// The body, or `None` when its author deleted it (spec 5.6).
+    pub body: Option<String>,
+    /// The reply's parent is not available, so it hangs under the first post.
+    pub missing_parent: bool,
+    pub unread: bool,
+    /// Written by the user.
+    pub mine: bool,
+    /// Still in the outbox: no relay has accepted it yet.
+    pub pending: bool,
+}
+
+impl PostView {
+    pub fn deleted(&self) -> bool {
+        self.body.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_dates_in_utc() {
+        assert_eq!(utc_datetime(Timestamp::from(0)), "1970-01-01 00:00 UTC");
+        assert_eq!(utc_date(Timestamp::from(951_782_400)), "2000-02-29");
+        assert_eq!(
+            utc_datetime(Timestamp::from(1_700_000_000)),
+            "2023-11-14 22:13 UTC"
+        );
+    }
+
+    #[test]
+    fn names_fall_back_to_short_npub() {
+        let pk = Keys::generate().public_key();
+        let short = short_npub(&pk);
+        assert!(short.starts_with("npub1"));
+        assert_eq!(short.chars().count(), 16);
+        assert_eq!(Author::new(pk, None).name, short);
+
+        let blank = Metadata::new().name("  \n ");
+        assert_eq!(Author::new(pk, Some(&blank)).name, short);
+
+        let named = Metadata::new().name("alice").display_name("Alice\nLiddell");
+        assert_eq!(Author::new(pk, Some(&named)).name, "Alice Liddell");
+
+        let long = Metadata::new().name("x".repeat(60));
+        assert_eq!(Author::new(pk, Some(&long)).name.chars().count(), 41);
+    }
+}

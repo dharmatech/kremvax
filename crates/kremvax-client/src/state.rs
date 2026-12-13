@@ -1,0 +1,412 @@
+//! Kremvax's own state, in a SQLite file separate from the event store
+//! (see `docs/spike-protocol.md`, "Storage decision").
+//!
+//! - `subscriptions`: groups the user follows.
+//! - `read_marks`: posts the user has read.
+//! - `outbox`: signed posts not yet accepted by any relay.
+//! - `sync_positions`: per relay and filter, the newest `created_at` seen.
+//! - `relay_threads`: threads whose whole history has been asked of a
+//!   relay, so later syncs can ask only for what is new.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use kremvax_core::GroupName;
+use nostr_sdk::prelude::*;
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::error::{Error, Result};
+
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE subscriptions (
+    group_name TEXT PRIMARY KEY,
+    subscribed_at INTEGER NOT NULL
+);
+CREATE TABLE read_marks (
+    event_id TEXT PRIMARY KEY,
+    read_at INTEGER NOT NULL
+);
+CREATE TABLE outbox (
+    event_id TEXT PRIMARY KEY,
+    event_json TEXT NOT NULL,
+    queued_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
+CREATE TABLE sync_positions (
+    relay TEXT NOT NULL,
+    filter TEXT NOT NULL,
+    newest INTEGER NOT NULL,
+    PRIMARY KEY (relay, filter)
+);
+CREATE TABLE relay_threads (
+    relay TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    PRIMARY KEY (relay, thread_id)
+);
+";
+
+/// A signed post waiting to be accepted by a relay.
+#[derive(Debug, Clone)]
+pub struct OutboxEntry {
+    pub event: Event,
+    pub queued_at: Timestamp,
+    /// Syncs that tried to send it.
+    pub attempts: u32,
+    /// Why the last attempt failed.
+    pub last_error: Option<String>,
+}
+
+/// One remembered sync position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncPosition {
+    pub relay: String,
+    /// Which filter, such as `threads #comp.lang.lisp`.
+    pub filter: String,
+    /// The newest `created_at` seen from that relay for that filter.
+    pub newest: Timestamp,
+}
+
+/// The state database.
+#[derive(Debug)]
+pub struct State {
+    conn: Mutex<Connection>,
+}
+
+impl State {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::setup(Connection::open(path)?)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::setup(Connection::open_in_memory()?)
+    }
+
+    fn setup(mut conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version == 0 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        } else if version > SCHEMA_VERSION {
+            return Err(Error::Store(format!(
+                "the state database was written by a newer Kremvax (schema {version})"
+            )));
+        }
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        // A panic while holding the lock leaves SQLite consistent, so keep going.
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // --- Subscriptions -----------------------------------------------------
+
+    /// Returns false if already subscribed.
+    pub fn subscribe(&self, group: &GroupName) -> Result<bool> {
+        let n = self.conn().execute(
+            "INSERT OR IGNORE INTO subscriptions (group_name, subscribed_at) VALUES (?1, ?2)",
+            params![group.as_str(), now()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Returns false if not subscribed.
+    pub fn unsubscribe(&self, group: &GroupName) -> Result<bool> {
+        let n = self.conn().execute(
+            "DELETE FROM subscriptions WHERE group_name = ?1",
+            params![group.as_str()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Subscribed groups, in name order.
+    pub fn subscriptions(&self) -> Result<Vec<GroupName>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT group_name FROM subscriptions ORDER BY group_name")?;
+        let names = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        // Names were validated when stored; skip any that no longer parse.
+        Ok(names
+            .iter()
+            .filter_map(|n| GroupName::parse(n).ok())
+            .collect())
+    }
+
+    // --- Read marks --------------------------------------------------------
+
+    pub fn mark_read(&self, ids: &[EventId]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt =
+                tx.prepare("INSERT OR IGNORE INTO read_marks (event_id, read_at) VALUES (?1, ?2)")?;
+            let at = now();
+            for id in ids {
+                stmt.execute(params![id.to_hex(), at])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Which of `ids` have been read.
+    pub fn read_among(&self, ids: &[EventId]) -> Result<HashSet<EventId>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT 1 FROM read_marks WHERE event_id = ?1")?;
+        let mut out = HashSet::new();
+        for id in ids {
+            if stmt.exists(params![id.to_hex()])? {
+                out.insert(*id);
+            }
+        }
+        Ok(out)
+    }
+
+    // --- Outbox ------------------------------------------------------------
+
+    pub fn queue(&self, event: &Event) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO outbox (event_id, event_json, queued_at) VALUES (?1, ?2, ?3)",
+            params![event.id.to_hex(), event.as_json(), now()],
+        )?;
+        Ok(())
+    }
+
+    /// Waiting posts, oldest first.
+    pub fn outbox(&self) -> Result<Vec<OutboxEntry>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT event_json, queued_at, attempts, last_error FROM outbox ORDER BY queued_at, event_id",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(json, queued_at, attempts, last_error)| {
+                let event = Event::from_json(&json).map_err(|e| Error::Nostr(e.to_string()))?;
+                Ok(OutboxEntry {
+                    event,
+                    queued_at: Timestamp::from(queued_at.max(0) as u64),
+                    attempts: attempts.max(0) as u32,
+                    last_error,
+                })
+            })
+            .collect()
+    }
+
+    pub fn outbox_ids(&self) -> Result<HashSet<EventId>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT event_id FROM outbox")?;
+        let ids = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids
+            .iter()
+            .filter_map(|h| EventId::from_hex(h).ok())
+            .collect())
+    }
+
+    /// A relay accepted the post: take it out of the outbox.
+    pub fn sent(&self, id: &EventId) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM outbox WHERE event_id = ?1",
+            params![id.to_hex()],
+        )?;
+        Ok(())
+    }
+
+    /// No relay accepted the post: keep it for the next sync.
+    pub fn send_failed(&self, id: &EventId, error: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE outbox SET attempts = attempts + 1, last_error = ?2 WHERE event_id = ?1",
+            params![id.to_hex(), error],
+        )?;
+        Ok(())
+    }
+
+    // --- Sync positions ----------------------------------------------------
+
+    pub fn position(&self, relay: &RelayUrl, filter: &str) -> Result<Option<Timestamp>> {
+        let newest: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT newest FROM sync_positions WHERE relay = ?1 AND filter = ?2",
+                params![relay.as_str(), filter],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(newest.map(|n| Timestamp::from(n.max(0) as u64)))
+    }
+
+    /// Remember `newest`, unless a newer position is already stored.
+    pub fn advance_position(
+        &self,
+        relay: &RelayUrl,
+        filter: &str,
+        newest: Timestamp,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO sync_positions (relay, filter, newest) VALUES (?1, ?2, ?3)
+             ON CONFLICT (relay, filter) DO UPDATE SET newest = max(newest, excluded.newest)",
+            params![relay.as_str(), filter, newest.as_secs() as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn positions(&self) -> Result<Vec<SyncPosition>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare("SELECT relay, filter, newest FROM sync_positions ORDER BY relay, filter")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SyncPosition {
+                    relay: r.get(0)?,
+                    filter: r.get(1)?,
+                    newest: Timestamp::from(r.get::<_, i64>(2)?.max(0) as u64),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Threads whose whole history has been asked of `relay`.
+    pub fn relay_threads(&self, relay: &RelayUrl) -> Result<HashSet<EventId>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT thread_id FROM relay_threads WHERE relay = ?1")?;
+        let ids = stmt
+            .query_map(params![relay.as_str()], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(ids
+            .iter()
+            .filter_map(|h| EventId::from_hex(h).ok())
+            .collect())
+    }
+
+    pub fn add_relay_threads(&self, relay: &RelayUrl, ids: &[EventId]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO relay_threads (relay, thread_id) VALUES (?1, ?2)",
+            )?;
+            for id in ids {
+                stmt.execute(params![relay.as_str(), id.to_hex()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn now() -> i64 {
+    Timestamp::now().as_secs() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(keys: &Keys, text: &str) -> Event {
+        EventBuilder::new(Kind::TextNote, text)
+            .finalize(keys)
+            .unwrap()
+    }
+
+    #[test]
+    fn subscriptions() {
+        let s = State::open_in_memory().unwrap();
+        let lisp = GroupName::parse("comp.lang.lisp").unwrap();
+        let rec = GroupName::parse("rec.music").unwrap();
+        assert!(s.subscribe(&rec).unwrap());
+        assert!(s.subscribe(&lisp).unwrap());
+        assert!(!s.subscribe(&lisp).unwrap());
+        assert_eq!(s.subscriptions().unwrap(), vec![lisp.clone(), rec.clone()]);
+        assert!(s.unsubscribe(&rec).unwrap());
+        assert!(!s.unsubscribe(&rec).unwrap());
+        assert_eq!(s.subscriptions().unwrap(), vec![lisp]);
+    }
+
+    #[test]
+    fn read_marks() {
+        let s = State::open_in_memory().unwrap();
+        let k = Keys::generate();
+        let (a, b) = (event(&k, "a"), event(&k, "b"));
+        s.mark_read(&[a.id]).unwrap();
+        s.mark_read(&[a.id]).unwrap();
+        let read = s.read_among(&[a.id, b.id]).unwrap();
+        assert!(read.contains(&a.id));
+        assert!(!read.contains(&b.id));
+    }
+
+    #[test]
+    fn outbox_keeps_failed_posts_until_sent() {
+        let s = State::open_in_memory().unwrap();
+        let k = Keys::generate();
+        let e = event(&k, "hello");
+        s.queue(&e).unwrap();
+        s.queue(&e).unwrap();
+        s.send_failed(&e.id, "relay said no").unwrap();
+        let out = s.outbox().unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].event, e);
+        assert_eq!(out[0].attempts, 1);
+        assert_eq!(out[0].last_error.as_deref(), Some("relay said no"));
+        assert!(s.outbox_ids().unwrap().contains(&e.id));
+        s.sent(&e.id).unwrap();
+        assert!(s.outbox().unwrap().is_empty());
+    }
+
+    #[test]
+    fn positions_only_move_forward() {
+        let s = State::open_in_memory().unwrap();
+        let r = RelayUrl::parse("wss://relay.example").unwrap();
+        let f = "threads #comp";
+        assert_eq!(s.position(&r, f).unwrap(), None);
+        s.advance_position(&r, f, Timestamp::from(100)).unwrap();
+        s.advance_position(&r, f, Timestamp::from(50)).unwrap();
+        assert_eq!(s.position(&r, f).unwrap(), Some(Timestamp::from(100)));
+        s.advance_position(&r, f, Timestamp::from(150)).unwrap();
+        assert_eq!(s.position(&r, f).unwrap(), Some(Timestamp::from(150)));
+        assert_eq!(s.positions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn relay_threads_are_per_relay() {
+        let s = State::open_in_memory().unwrap();
+        let a = RelayUrl::parse("wss://a.example").unwrap();
+        let b = RelayUrl::parse("wss://b.example").unwrap();
+        let e = event(&Keys::generate(), "t");
+        s.add_relay_threads(&a, &[e.id]).unwrap();
+        assert!(s.relay_threads(&a).unwrap().contains(&e.id));
+        assert!(s.relay_threads(&b).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reopening_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let g = GroupName::parse("comp").unwrap();
+        State::open(&path).unwrap().subscribe(&g).unwrap();
+        assert_eq!(
+            State::open(&path).unwrap().subscriptions().unwrap(),
+            vec![g]
+        );
+    }
+}

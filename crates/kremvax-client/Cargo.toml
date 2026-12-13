@@ -1,0 +1,22 @@
+[package]
+name = "kremvax-client"
+description = "Kremvax client library: identity, local store, sync and outbox, shared by the CLI and the GUI"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dirs = { workspace = true }
+kremvax-core = { path = "../kremvax-core" }
+nostr = { workspace = true }
+nostr-database = { workspace = true }
+nostr-sdk = { workspace = true }
+nostr-sqlite = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+nostr-sdk = { workspace = true, features = ["local-relay"] }
+tempfile = { workspace = true }
+tokio = { workspace = true }
