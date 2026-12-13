@@ -2,8 +2,10 @@
 
 use std::fmt;
 
-/// Longest allowed group name, in bytes.
-pub const MAX_NAME_LEN: usize = 128;
+/// Longest allowed group name, in bytes. With the `#` in front, the
+/// identifier fits in 100 characters, the longest tag value some relays
+/// index (khatru's LMDB and Badger stores).
+pub const MAX_NAME_LEN: usize = 99;
 
 /// A valid, normalized group name such as `comp.lang.lisp`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -159,8 +161,9 @@ mod tests {
             GroupName::parse("café"),
             Err(GroupNameError::BadCharacter('é'))
         );
+        assert!(GroupName::parse(&"a".repeat(99)).is_ok());
         assert_eq!(
-            GroupName::parse(&"a".repeat(129)),
+            GroupName::parse(&"a".repeat(100)),
             Err(GroupNameError::TooLong)
         );
     }

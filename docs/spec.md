@@ -1,6 +1,6 @@
 # Kremvax protocol spec
 
-Version 0.2, draft. Everything here may change.
+Version 0.3, draft. Everything here may change.
 
 This document says exactly which Nostr events Kremvax creates, and how
 Kremvax reads events created by other clients. It covers the protocol only:
@@ -52,7 +52,9 @@ lower     = "a" .. "z"
 digit     = "0" .. "9"
 ```
 
-- A name MUST NOT be longer than 128 bytes.
+- A name MUST NOT be longer than 99 bytes, so that its identifier
+  (section 3.2) fits in 100 characters. Some relays do not index longer
+  tag values, which would make the group impossible to query.
 - Names are ASCII only in this version.
 - Clients normalize input by trimming whitespace and lowercasing, then
   reject anything that does not match the grammar.
@@ -300,7 +302,7 @@ default, must have that turned off.)
 
 Relays index single-letter tags, so each of these is one filter. Lists of
 ids SHOULD be split into chunks (for example 200 ids per filter), since
-relays limit filter sizes.
+relays limit filter sizes. Long results come in pages (section 7).
 
 | Purpose | Filter |
 |---|---|
@@ -345,6 +347,14 @@ hashtag. Every result must therefore be classified as in section 5.2.
   - A thread the relay has not been asked about before, such as one first
     seen on another relay, is asked about from its own `created_at`
     minus 10 minutes, so older replies held by that relay are not missed.
+- Relays cap how many events one request returns, and do not always say
+  how many; some answer a `limit` above their cap with far fewer events.
+  Kremvax asks for at most 500 events per request. When a response holds
+  20 or more, it may have been cut short, so Kremvax asks again with
+  `until` set to the oldest `created_at` received (inclusive, since a
+  page can end in the middle of a second), until a response holds fewer
+  than 20. If a page brings nothing new, every event in that second has
+  been seen; step past it with `until` one second earlier.
 - The first sync of a group asks for a limited recent window: Kremvax uses
   the last 30 days.
 - The client never discards its user's own posts, or threads its user took

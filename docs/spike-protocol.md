@@ -106,6 +106,8 @@ LMDB was not tried. SQLite meets the needs and is easier to inspect.
 
 ## Not yet tested
 
+Since tested: khatru, an independent relay. See `docs/relay-testing.md`.
+
 - **A real relay implementation** such as strfry or nostr-rs-relay.
   `MockRelay` is rust-nostr's own, so a real relay may differ, for example
   in how it indexes uppercase tags or in how many ids it accepts per filter.

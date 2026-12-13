@@ -3,70 +3,17 @@
 //! Each person is a separate identity with its own directory, as two
 //! users on one machine would be.
 
+mod common;
+
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::time::Duration;
 
+use common::*;
 use kremvax_client::kremvax_core::{reply, thread};
-use kremvax_client::{
-    GroupName, Kremvax, Paths, PostView, ProfileUpdate, SyncOptions, SyncReport, compose,
-};
+use kremvax_client::{Kremvax, Paths, compose};
 use nostr_sdk::prelude::*;
-use tempfile::TempDir;
-
-fn opts() -> SyncOptions {
-    SyncOptions {
-        timeout: Duration::from_secs(3),
-        ..SyncOptions::default()
-    }
-}
-
-fn lisp() -> GroupName {
-    GroupName::parse("comp.lang.lisp").unwrap()
-}
-
-/// A new identity named `name`, subscribed to comp.lang.lisp.
-async fn person(dir: &TempDir, name: &str, relays: &[RelayUrl]) -> Kremvax {
-    let k = Kremvax::init(Paths::in_dir(dir.path().join(name)), relays)
-        .await
-        .unwrap();
-    k.set_profile(&ProfileUpdate {
-        name: Some(name.to_string()),
-        ..ProfileUpdate::default()
-    })
-    .await
-    .unwrap();
-    k.subscribe(&lisp()).unwrap();
-    k
-}
-
-async fn sync(k: &Kremvax) -> SyncReport {
-    k.sync_with(&opts()).await.unwrap()
-}
-
-/// Sign an event with a chosen `created_at`, `secs_ago` seconds in the past.
-fn aged(builder: EventBuilder, keys: &Keys, secs_ago: u64) -> Event {
-    builder
-        .custom_created_at(Timestamp::from(Timestamp::now().as_secs() - secs_ago))
-        .finalize(keys)
-        .unwrap()
-}
-
-/// `depth author: first line of body` for each post, in display order.
-fn shape(posts: &[PostView]) -> Vec<String> {
-    posts
-        .iter()
-        .map(|p| {
-            let body = p.body.as_deref().unwrap_or("(deleted)");
-            let first = body.lines().next().unwrap_or("");
-            format!("{}{}: {first}", p.prefix, p.author.name)
-        })
-        .collect()
-}
-
-const HOUR: u64 = 60 * 60;
-const DAY: u64 = 24 * HOUR;
 
 #[tokio::test]
 async fn two_people_hold_a_threaded_discussion_and_read_it_offline() {
@@ -454,4 +401,128 @@ async fn deleted_post_keeps_its_place() {
         ]
     );
     assert_eq!(view.posts[2].id, r2.id);
+}
+
+#[tokio::test]
+async fn paging_gets_everything_from_a_relay_that_caps_results() {
+    // A relay that returns at most 150 events per request, whatever limit
+    // it is asked for.
+    let relay = LocalRelay::builder()
+        .max_filter_limit(150)
+        .max_query_results(150)
+        .build();
+    relay.run().await.unwrap();
+    let url = relay.url().await;
+    let carol = Keys::generate();
+
+    // 160 threads, and 400 replies to one of them with three replies to a
+    // second, so pages are cut in the middle of a second.
+    let mut threads = Vec::new();
+    for i in 0..160u64 {
+        let t = aged(
+            thread(&lisp(), &format!("Thread {i}"), "x"),
+            &carol,
+            DAY + i * 60,
+        );
+        relay.add_event(t.clone()).await.unwrap();
+        threads.push(t);
+    }
+    let busy = &threads[0];
+    let mut newest = busy.created_at;
+    for i in 0..400u64 {
+        let r = aged(
+            reply(busy, busy, &format!("reply {i}"), None, None).unwrap(),
+            &carol,
+            1000 - i / 3,
+        );
+        newest = newest.max(r.created_at);
+        relay.add_event(r).await.unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let alice = person(&dir, "alice", std::slice::from_ref(&url)).await;
+    let report = sync(&alice).await;
+    assert!(
+        report.relays[0].problems.is_empty(),
+        "{:?}",
+        report.relays[0].problems
+    );
+    assert_eq!(report.relays[0].new, 560);
+
+    let listed = alice.threads(&lisp()).await.unwrap();
+    assert_eq!(listed.len(), 160);
+    assert_eq!(alice.thread(&busy.id).await.unwrap().posts.len(), 401);
+    let replies = alice
+        .sync_positions()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.filter == "replies #comp.lang.lisp")
+        .map(|p| p.newest);
+    assert_eq!(replies, Some(newest));
+}
+
+/// A relay holding `n` replies to one thread, all dated the same second,
+/// that returns at most `cap` events per request.
+async fn crowded_relay(n: usize, cap: usize) -> (LocalRelay, Event, Timestamp) {
+    let relay = LocalRelay::builder()
+        .max_filter_limit(cap)
+        .max_query_results(cap)
+        .build();
+    relay.run().await.unwrap();
+    let carol = Keys::generate();
+    let t = aged(thread(&lisp(), "Crowded", "x"), &carol, DAY);
+    relay.add_event(t.clone()).await.unwrap();
+    let second = Timestamp::from(Timestamp::now().as_secs() - HOUR);
+    for i in 0..n {
+        let r = reply(&t, &t, &format!("reply {i}"), None, None)
+            .unwrap()
+            .custom_created_at(second)
+            .finalize(&carol)
+            .unwrap();
+        relay.add_event(r).await.unwrap();
+    }
+    (relay, t, second)
+}
+
+fn replies_position(k: &Kremvax) -> Option<Timestamp> {
+    k.sync_positions()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.filter == "replies #comp.lang.lisp")
+        .map(|p| p.newest)
+}
+
+#[tokio::test]
+async fn many_replies_in_one_second_all_arrive() {
+    // 25 replies in one second fit in one page, but are enough to make
+    // sync check for more.
+    let (relay, t, second) = crowded_relay(25, 150).await;
+    let dir = tempfile::tempdir().unwrap();
+    let alice = person(&dir, "alice", &[relay.url().await]).await;
+    let report = sync(&alice).await;
+    assert!(
+        report.relays[0].problems.is_empty(),
+        "{:?}",
+        report.relays[0].problems
+    );
+    assert_eq!(alice.thread(&t.id).await.unwrap().posts.len(), 26);
+    assert_eq!(replies_position(&alice), Some(second));
+}
+
+#[tokio::test]
+async fn a_second_holding_more_than_a_page_does_not_stall_sync() {
+    // 45 replies in one second, and a relay that sends 30 per request: sync
+    // cannot get them all, but it finishes and moves on.
+    let (relay, t, second) = crowded_relay(45, 30).await;
+    let dir = tempfile::tempdir().unwrap();
+    let alice = person(&dir, "alice", &[relay.url().await]).await;
+    let report = sync(&alice).await;
+    assert!(
+        report.relays[0].problems.is_empty(),
+        "{:?}",
+        report.relays[0].problems
+    );
+    let posts = alice.thread(&t.id).await.unwrap().posts.len();
+    assert!((31..=46).contains(&posts), "{posts}");
+    assert_eq!(replies_position(&alice), Some(second));
 }

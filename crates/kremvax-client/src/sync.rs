@@ -17,6 +17,13 @@
 //! Positions only move when the relay answered completely (sent EOSE before
 //! the timeout), so a slow relay is asked again next time.
 //!
+//! Relays cap how many events one request returns, at sizes they choose
+//! and do not always announce; some answer a `limit` above their cap with
+//! far fewer events (khatru's stores send a quarter of their cap). Each
+//! request asks for at most 500 events. A response of 20 or more may have
+//! been cut short, so sync asks again for events at or before the oldest
+//! one received, until a response comes back smaller.
+//!
 //! Afterwards, sync fetches threads and parents that new replies point to
 //! but that are not stored, and the profiles of people who wrote new posts.
 
@@ -36,6 +43,15 @@ pub const DRIFT_SECS: u64 = 10 * 60;
 pub const MAX_FUTURE_SECS: u64 = 15 * 60;
 /// How many times to follow missing threads and parents.
 const MISSING_ROUNDS: usize = 5;
+/// The `limit` Kremvax puts on every request.
+pub const PAGE_LIMIT: usize = 500;
+/// A response this large may have been cut short by the relay's own cap,
+/// so sync asks for the events before it. Small enough to catch the caps
+/// relays use in practice; large enough that an ordinary sync, which gets
+/// a few new events per filter, needs no extra request.
+pub const PAGE_CHECK: usize = 20;
+/// Most pages fetched for one filter in one sync.
+const MAX_PAGES: usize = 200;
 
 /// How sync behaves.
 #[derive(Debug, Clone)]
@@ -434,12 +450,50 @@ impl RelayPass<'_> {
         Ok(())
     }
 
-    /// Ask this relay for one filter. Returns the events and whether the
-    /// relay finished answering. A timeout ends the request without an
-    /// error, so a request that took the whole timeout counts as unfinished.
-    /// Events that do not match the filter are dropped, so a relay cannot
-    /// push sync positions with events nobody asked for.
+    /// Ask this relay for everything matching one filter, a page at a
+    /// time. Returns the events and whether the relay answered completely.
     async fn fetch(&mut self, filter: Filter) -> (Vec<Event>, bool) {
+        let mut seen: HashSet<EventId> = HashSet::new();
+        let mut out: Vec<Event> = Vec::new();
+        let mut page = filter.limit(PAGE_LIMIT);
+        for _ in 0..MAX_PAGES {
+            let (returned, events, finished) = self.request(&page).await;
+            let oldest = events.iter().map(|e| e.created_at).min();
+            let before = out.len();
+            out.extend(events.into_iter().filter(|e| seen.insert(e.id)));
+            if !finished {
+                return (out, false);
+            }
+            if returned < PAGE_CHECK {
+                return (out, true);
+            }
+            let until = match (oldest, page.until) {
+                // `until` includes its second, since the page may have been
+                // cut in the middle of it.
+                (Some(t), _) if out.len() > before => t,
+                // Nothing new: the page held only events from the second at
+                // `until`, already seen. Step past that second. (If a single
+                // second holds more events than the relay sends per page,
+                // the rest of that second is skipped.)
+                (_, Some(t)) if t.as_secs() > 0 => Timestamp::from(t.as_secs() - 1),
+                _ => return (out, true),
+            };
+            page = page.until(until);
+        }
+        self.report.problems.push(format!(
+            "stopped after {MAX_PAGES} pages; the rest will be asked for next time"
+        ));
+        (out, false)
+    }
+
+    /// Send one request. Returns how many events the relay sent, those
+    /// that match the filter, and whether the relay finished answering.
+    ///
+    /// A timeout ends the request without an error, so a request that took
+    /// the whole timeout counts as unfinished. Events that do not match the
+    /// filter are dropped, so a relay cannot push sync positions with
+    /// events nobody asked for.
+    async fn request(&mut self, filter: &Filter) -> (usize, Vec<Event>, bool) {
         let started = Instant::now();
         let request = self
             .client
@@ -447,21 +501,22 @@ impl RelayPass<'_> {
             .timeout(self.opts.timeout);
         match request.await {
             Ok(events) => {
-                let complete = started.elapsed() < self.opts.timeout;
-                if !complete {
+                let finished = started.elapsed() < self.opts.timeout;
+                if !finished {
                     self.report
                         .problems
                         .push("a query did not finish in time; it will be asked again".into());
                 }
+                let returned = events.len();
                 let (matching, other): (Vec<Event>, Vec<Event>) = events
                     .into_iter()
                     .partition(|e| filter.match_event(e, MatchEventOptions::new()));
                 self.report.invalid += other.len();
-                (matching, complete)
+                (returned, matching, finished)
             }
             Err(e) => {
                 self.report.problems.push(e.to_string());
-                (Vec::new(), false)
+                (0, Vec::new(), false)
             }
         }
     }

@@ -16,8 +16,10 @@ It is inspired by Usenet, [Org Social](https://org-social.org/) and
 ## Status
 
 Phase 1 is done: a client library and a command-line tool. Two people
-can hold a threaded discussion through a relay and read it offline.
-Nothing here is stable yet, and it has not been tried on public relays.
+can hold a threaded discussion through a relay and read it offline. It
+has been tested against rust-nostr's relay and against khatru, an
+independent relay ([docs/relay-testing.md](docs/relay-testing.md)), but
+not yet on public relays. Nothing here is stable yet.
 
 ## Design decisions so far
 
@@ -51,8 +53,8 @@ The command-line tool is `kremvax`. It is the testing and scripting tool;
 the graphical client comes in Phase 2.
 
 Posting to a public relay publishes your post to anyone, so to try
-Kremvax privately, run a relay on your own machine. It keeps everything
-in memory until you stop it:
+Kremvax privately, run a relay on your own machine. This one is
+rust-nostr's; it keeps everything in memory until you stop it:
 
 ```sh
 cargo run -p kremvax-client --example local-relay 7777
@@ -98,10 +100,27 @@ example to talk to yourself while testing, set `KREMVAX_HOME`:
 KREMVAX_HOME=/tmp/bob kremvax init --relay ws://127.0.0.1:7777
 ```
 
+### Testing against another relay
+
+The tests in `crates/kremvax-client/tests/real_relay.rs` run against any
+relay you name, and are skipped otherwise. Each run posts to a new group
+under `test.kremvax`:
+
+```sh
+KREMVAX_TEST_RELAY=ws://127.0.0.1:7778 cargo test -p kremvax-client --test real_relay
+```
+
+`tools/khatru-relay` is a small khatru relay for this (it needs Go):
+
+```sh
+cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
+```
+
 ## Layout
 
 - `docs/spec.md`: the protocol spec
 - `docs/spike-protocol.md`: results of the Phase 0 protocol spike
+- `docs/relay-testing.md`: what testing against khatru found
 - `crates/kremvax-core`: protocol rules (groups, threads, replies, trees),
   with no storage or networking
 - `crates/kremvax-client`: the client library shared by the command-line
@@ -112,6 +131,7 @@ KREMVAX_HOME=/tmp/bob kremvax init --relay ws://127.0.0.1:7777
   relay.
 - `crates/kremvax-cli`: the `kremvax` command, a thin layer over the
   library
+- `tools/khatru-relay`: a khatru relay for testing (Go)
 - `spikes/protocol`: the protocol spike program
 - `docs/spike-gui.md`: results of the Phase 0 GUI framework spike
 - `spikes/sample-thread`, `spikes/gui-egui`, `spikes/gui-gpui`: the GUI
