@@ -42,6 +42,19 @@ use crate::store::Store;
 /// Shortest id prefix accepted when looking up a post.
 pub const MIN_ID_PREFIX: usize = 4;
 
+/// The relays a new identity starts with when none are given. Both passed
+/// every test in `docs/relay-testing.md`. They are public: anyone can read
+/// what is posted to them.
+pub const DEFAULT_RELAYS: [&str; 2] = ["wss://nos.lol", "wss://relay.primal.net"];
+
+/// [`DEFAULT_RELAYS`], parsed.
+pub fn default_relays() -> Vec<RelayUrl> {
+    DEFAULT_RELAYS
+        .iter()
+        .map(|r| RelayUrl::parse(r).expect("default relay URLs are valid"))
+        .collect()
+}
+
 /// Changes to the user's profile. `None` leaves a field as it is; an empty
 /// string removes it.
 #[derive(Debug, Clone, Default)]
@@ -67,7 +80,9 @@ impl Kremvax {
     // --- Opening -----------------------------------------------------------
 
     /// Create a new identity: a keypair, the config file (adding `relays`
-    /// to any already listed there), and empty stores.
+    /// to any already listed there), and empty stores. When `relays` is
+    /// empty and the config lists none, the identity starts with
+    /// [`DEFAULT_RELAYS`].
     pub async fn init(paths: Paths, relays: &[RelayUrl]) -> Result<Self> {
         let key_file = paths.secret_key_file();
         if key_file.exists() {
@@ -75,6 +90,12 @@ impl Kremvax {
         }
         identity::create_private_dir(&paths.data_dir)?;
         let mut config = Config::load(&paths.config_file)?;
+        let defaults = default_relays();
+        let relays = if relays.is_empty() && config.relays.is_empty() {
+            &defaults
+        } else {
+            relays
+        };
         for url in relays {
             if !config.relay_urls()?.contains(url) {
                 config.relays.push(url.to_string());
@@ -597,4 +618,36 @@ fn check_body(body: &str) -> Result<&str> {
 
 fn tag<const N: usize>(values: [&str; N]) -> Result<Tag> {
     Tag::parse(values).map_err(|e| Error::Nostr(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn init_uses_default_relays_only_when_none_are_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = Kremvax::init(Paths::in_dir(dir.path().join("a")), &[])
+            .await
+            .unwrap();
+        assert_eq!(k.relays(), default_relays().as_slice());
+
+        let local = RelayUrl::parse("ws://127.0.0.1:7777").unwrap();
+        let k = Kremvax::init(
+            Paths::in_dir(dir.path().join("b")),
+            std::slice::from_ref(&local),
+        )
+        .await
+        .unwrap();
+        assert_eq!(k.relays(), std::slice::from_ref(&local));
+
+        // A config that already lists relays is kept as it is.
+        let paths = Paths::in_dir(dir.path().join("c"));
+        let config = Config {
+            relays: vec![local.to_string()],
+        };
+        config.save(&paths.config_file).unwrap();
+        let k = Kremvax::init(paths, &[]).await.unwrap();
+        assert_eq!(k.relays(), std::slice::from_ref(&local));
+    }
 }

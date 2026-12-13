@@ -4732,6 +4732,7 @@ name = "kremvax-client"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "futures",
  "kremvax-core",
  "nostr",
  "nostr-database",

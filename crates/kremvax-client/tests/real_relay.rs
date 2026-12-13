@@ -8,18 +8,26 @@
 //! KREMVAX_TEST_RELAY=ws://127.0.0.1:7777 cargo test -p kremvax-client --test real_relay
 //! ```
 //!
-//! Each run posts to a new group under `test.kremvax`, so runs do not see
-//! each other's posts. Do not point this at a public relay unless you mean
-//! to publish test posts there.
+//! Each run posts to a new group under `test.kremvax`, from throwaway
+//! identities, so runs do not see each other's posts. When a test ends,
+//! pass or fail, it asks the relay to delete everything those identities
+//! posted (run with `--nocapture` to see how much the relay still serves).
+//! Do not point this at a public relay unless you mean to publish test
+//! posts there.
 
 mod common;
 
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 use common::*;
+use futures::FutureExt;
 use kremvax_client::kremvax_core::{reply, thread};
-use kremvax_client::{GroupName, Kremvax};
+use kremvax_client::{GroupName, Kremvax, Paths, identity};
 use nostr_sdk::prelude::*;
+use tempfile::TempDir;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -47,12 +55,29 @@ fn fresh_group() -> GroupName {
     GroupName::parse(&format!("test.kremvax.run{tag}")).unwrap()
 }
 
+/// A client connected to `url`, trying a few times: busy public relays
+/// sometimes refuse a connection and accept the next one.
+async fn connected(url: &RelayUrl) -> Client {
+    let client = Client::default();
+    client.add_relay(url).await.unwrap();
+    for attempt in 1..=5 {
+        let out = client.try_connect().timeout(TIMEOUT).await;
+        if out.success.contains_key(url) {
+            return client;
+        }
+        eprintln!(
+            "could not connect to {url} (attempt {attempt}): {:?}",
+            out.failed.get(url)
+        );
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    panic!("could not connect to {url}");
+}
+
 /// Publish events directly, the way another client would. Waits and
 /// tries again when the relay says to slow down.
 async fn publish(url: &RelayUrl, events: &[Event]) {
-    let client = Client::default();
-    client.add_relay(url).await.unwrap();
-    client.connect().and_wait(TIMEOUT).await;
+    let client = connected(url).await;
     for event in events {
         let mut tries = 0;
         loop {
@@ -73,24 +98,98 @@ async fn publish(url: &RelayUrl, events: &[Event]) {
     client.shutdown().await;
 }
 
-async fn query(url: &RelayUrl, filter: Filter) -> Vec<EventId> {
-    let client = Client::default();
-    client.add_relay(url).await.unwrap();
-    client.connect().and_wait(TIMEOUT).await;
+async fn fetch(url: &RelayUrl, filter: Filter) -> Vec<Event> {
+    let client = connected(url).await;
     let events = client.fetch_events(filter).timeout(TIMEOUT).await.unwrap();
     client.shutdown().await;
-    events.into_iter().map(|e| e.id).collect()
+    events.into_iter().collect()
+}
+
+async fn query(url: &RelayUrl, filter: Filter) -> Vec<EventId> {
+    fetch(url, filter).await.into_iter().map(|e| e.id).collect()
+}
+
+/// Run a test body, then ask the relay to delete everything the test's
+/// identities posted, even if the body failed. `raw` are keys the body
+/// signs with directly; the people it creates in `dir` are found by name.
+async fn with_cleanup(url: &RelayUrl, dir: &TempDir, raw: &[Keys], body: impl Future<Output = ()>) {
+    let outcome = AssertUnwindSafe(body).catch_unwind().await;
+    let mut keys = raw.to_vec();
+    for name in ["alice", "bob", "carol"] {
+        let paths = Paths::in_dir(dir.path().join(name));
+        if let Ok(k) = identity::load(&paths.secret_key_file()) {
+            keys.push(k);
+        }
+    }
+    cleanup(url, &keys).await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// Ask the relay to delete every event (other than deletion requests)
+/// that `keys` posted, one deletion request per author, and report how
+/// many of those events the relay still serves afterwards.
+async fn cleanup(url: &RelayUrl, keys: &[Keys]) {
+    let mut asked: Vec<EventId> = Vec::new();
+    for k in keys {
+        let mine: Vec<Event> = fetch(url, Filter::new().author(k.public_key()))
+            .await
+            .into_iter()
+            .filter(|e| e.kind != Kind::EventDeletion)
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let kinds: BTreeSet<u16> = mine.iter().map(|e| e.kind.as_u16()).collect();
+        let mut tags: Vec<Tag> = mine
+            .iter()
+            .map(|e| Tag::parse(["e", &e.id.to_hex()]).unwrap())
+            .collect();
+        tags.extend(
+            kinds
+                .iter()
+                .map(|k| Tag::parse(["k", &k.to_string()]).unwrap()),
+        );
+        let request = EventBuilder::new(Kind::EventDeletion, "")
+            .tags(tags)
+            .finalize(k)
+            .unwrap();
+        publish(url, &[request]).await;
+        asked.extend(mine.iter().map(|e| e.id));
+    }
+    if asked.is_empty() {
+        return;
+    }
+    let left = query(url, Filter::new().ids(asked.iter().copied())).await;
+    eprintln!(
+        "cleanup on {url}: asked to delete {} test events; {} still served",
+        asked.len(),
+        left.len()
+    );
 }
 
 #[tokio::test]
 async fn real_relay_indexes_the_tags_kremvax_queries() {
     let url = relay_or_skip!();
-    let group = fresh_group();
+    let dir = tempfile::tempdir().unwrap();
     let carol = Keys::generate();
-    let t = thread(&group, "Tag check", "x").finalize(&carol).unwrap();
+    with_cleanup(
+        &url,
+        &dir,
+        std::slice::from_ref(&carol),
+        tags_body(&url, &carol),
+    )
+    .await;
+}
+
+async fn tags_body(url: &RelayUrl, carol: &Keys) {
+    let url = url.clone();
+    let group = fresh_group();
+    let t = thread(&group, "Tag check", "x").finalize(carol).unwrap();
     let r = reply(&t, &t, "y", None, None)
         .unwrap()
-        .finalize(&carol)
+        .finalize(carol)
         .unwrap();
     publish(&url, &[t.clone(), r.clone()]).await;
 
@@ -113,10 +212,15 @@ async fn real_relay_indexes_the_tags_kremvax_queries() {
 #[tokio::test]
 async fn real_relay_carries_a_threaded_discussion() {
     let url = relay_or_skip!();
-    let group = fresh_group();
     let dir = tempfile::tempdir().unwrap();
-    let alice = person_in(&dir, "alice", std::slice::from_ref(&url), &group).await;
-    let bob = person_in(&dir, "bob", std::slice::from_ref(&url), &group).await;
+    with_cleanup(&url, &dir, &[], discussion_body(&url, &dir)).await;
+}
+
+async fn discussion_body(url: &RelayUrl, dir: &TempDir) {
+    let url = url.clone();
+    let group = fresh_group();
+    let alice = person_in(dir, "alice", std::slice::from_ref(&url), &group).await;
+    let bob = person_in(dir, "bob", std::slice::from_ref(&url), &group).await;
 
     let t = alice
         .post_thread(&group, "Macros vs. functions", "Macros or functions?")
@@ -166,7 +270,7 @@ async fn real_relay_carries_a_threaded_discussion() {
 
     // A newcomer gets the discussion from the relay. A relay that honors
     // deletion requests no longer has the deleted post at all.
-    let carol = person_in(&dir, "carol", std::slice::from_ref(&url), &group).await;
+    let carol = person_in(dir, "carol", std::slice::from_ref(&url), &group).await;
     sync(&carol).await;
     let seen = shape(&carol.thread(&t.id).await.unwrap().posts);
     let without_deleted = [
@@ -187,24 +291,31 @@ async fn real_relay_carries_a_threaded_discussion() {
 #[tokio::test]
 async fn real_relay_history_paging_and_positions() {
     let url = relay_or_skip!();
-    let group = fresh_group();
+    let dir = tempfile::tempdir().unwrap();
     let carol = Keys::generate();
     let dave = Keys::generate();
+    let raw = [carol.clone(), dave.clone()];
+    with_cleanup(&url, &dir, &raw, history_body(&url, &dir, &carol, &dave)).await;
+}
+
+async fn history_body(url: &RelayUrl, dir: &TempDir, carol: &Keys, dave: &Keys) {
+    let url = url.clone();
+    let group = fresh_group();
 
     // A thread from two days ago with 300 replies, several per second, so
     // a relay that caps results at 300 or fewer needs paging.
-    let busy = aged(thread(&group, "Busy", "x"), &carol, 2 * DAY);
+    let busy = aged(thread(&group, "Busy", "x"), carol, 2 * DAY);
     let mut events = vec![busy.clone()];
     for i in 0..300u64 {
         let r = reply(&busy, &busy, &format!("reply {i}"), None, None).unwrap();
-        events.push(aged(r, &carol, DAY - i / 3));
+        events.push(aged(r, carol, DAY - i / 3));
     }
     // A thread from 40 days ago (outside the first window), a reply to it,
     // and a recent reply in strict NIP-22 style that names only its parent.
-    let old = aged(thread(&group, "Old", "x"), &carol, 40 * DAY);
+    let old = aged(thread(&group, "Old", "x"), carol, 40 * DAY);
     let mid = aged(
         reply(&old, &old, "a reply", None, None).unwrap(),
-        &carol,
+        carol,
         39 * DAY,
     );
     let loose = aged(
@@ -214,14 +325,13 @@ async fn real_relay_history_paging_and_positions() {
             Tag::parse(["e", &mid.id.to_hex()]).unwrap(),
             Tag::parse(["k", "1111"]).unwrap(),
         ]),
-        &dave,
+        dave,
         HOUR,
     );
     events.extend([old.clone(), mid.clone(), loose.clone()]);
     publish(&url, &events).await;
 
-    let dir = tempfile::tempdir().unwrap();
-    let alice: Kremvax = person_in(&dir, "alice", std::slice::from_ref(&url), &group).await;
+    let alice: Kremvax = person_in(dir, "alice", std::slice::from_ref(&url), &group).await;
     let report = sync(&alice).await;
     assert!(
         report.relays[0].problems.is_empty(),
@@ -246,15 +356,27 @@ async fn real_relay_history_paging_and_positions() {
 
 #[tokio::test]
 async fn real_relay_indexes_the_longest_group_names() {
-    use kremvax_client::kremvax_core::group::MAX_NAME_LEN;
     let url = relay_or_skip!();
+    let dir = tempfile::tempdir().unwrap();
+    let carol = Keys::generate();
+    with_cleanup(
+        &url,
+        &dir,
+        std::slice::from_ref(&carol),
+        longest_body(&url, &carol),
+    )
+    .await;
+}
+
+async fn longest_body(url: &RelayUrl, carol: &Keys) {
+    use kremvax_client::kremvax_core::group::MAX_NAME_LEN;
+    let url = url.clone();
     let prefix = format!("{}.", fresh_group());
     let name = format!("{prefix}{}", "a".repeat(MAX_NAME_LEN - prefix.len()));
     let group = GroupName::parse(&name).unwrap();
     assert_eq!(group.as_str().len(), MAX_NAME_LEN);
 
-    let carol = Keys::generate();
-    let t = thread(&group, "Long name", "x").finalize(&carol).unwrap();
+    let t = thread(&group, "Long name", "x").finalize(carol).unwrap();
     publish(&url, std::slice::from_ref(&t)).await;
 
     let comment = || Filter::new().kind(Kind::Comment);

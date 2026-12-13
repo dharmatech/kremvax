@@ -52,6 +52,40 @@ All four pass on every configuration above.
    longer serves the post. People who already had it see a "deleted"
    placeholder; a newcomer never sees the post at all. Both fit the spec.
 
+## Public relays
+
+Tested the same day, with the user's OK, on three public relays. All
+three run strfry. Only the small tests ran (1, 2 and 4 above, about ten
+events per relay), from throwaway keys, in fresh `test.kremvax` groups;
+the 300-reply test would look like spam. After each test, its
+identities sent deletion requests for everything they had posted.
+
+| Relay | Software | Result | After deletion requests |
+|---|---|---|---|
+| `nos.lol` | strfry 1.1.3 | all three tests pass | 0 test events served |
+| `relay.primal.net` | strfry 1.1.3 | all three tests pass | 0 test events served |
+| `relay.damus.io` | strfry 1.1.0 | longest-name test passes; the others could not connect | 0 test events served |
+
+Findings:
+
+1. **strfry indexes every tag Kremvax queries**, uppercase included, and
+   99-byte group names. Threads, nested replies, changed subjects and
+   deletion work end to end through public strfry relays.
+2. **Public relays honor deletion requests.** Every test event they had
+   received was gone afterwards.
+3. **Busy relays refuse connections.** `relay.damus.io` answered most
+   websocket connections with "503 Service Unavailable" (through
+   Cloudflare), while its info document loaded normally, and accepted
+   some. Kremvax treats such a relay as not reached for that sync: its
+   posts stay in the outbox if no other relay accepts them.
+4. **Limits differ.** All three cap requests at 500 events. `nos.lol`
+   accepts messages up to 128 KiB, `relay.primal.net` allows only 20
+   open subscriptions per connection (Kremvax uses one at a time).
+
+Decision: `nos.lol` and `relay.primal.net` became the relays `kremvax
+init` starts with when no relays are given (`DEFAULT_RELAYS` in
+`kremvax-client`).
+
 ## Reproducing
 
 ```sh
@@ -63,10 +97,14 @@ KREMVAX_TEST_RELAY=ws://127.0.0.1:7778 cargo test -p kremvax-client --test real_
 `-store badger` selects the Badger backend, and `-max-limit N` sets the
 cap. Building needs Go 1.24 or newer and a C compiler (for LMDB).
 
+To run against a public relay (this publishes test posts there):
+
+```sh
+KREMVAX_TEST_RELAY=wss://nos.lol KREMVAX_TEST_TIMEOUT=10 \
+  cargo test -p kremvax-client --test real_relay -- --nocapture --test-threads=1 --skip history
+```
+
 ## Not yet tested
 
-- **strfry**, which several large public relays run. Building it needs a
-  C++ compiler and a few development packages.
 - **nostr-rs-relay**, which needs `protoc` to build.
-- **Public relays.** That means publishing test posts publicly, so it
-  waits for an explicit decision.
+- **Paging on a public relay.** The 300-reply test ran only locally.

@@ -17,6 +17,7 @@ serde = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+futures = "0.3"
 nostr-sdk = { workspace = true, features = ["local-relay"] }
 tempfile = { workspace = true }
 tokio = { workspace = true }

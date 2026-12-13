@@ -17,7 +17,9 @@ const USAGE: &str = "\
 Usage: kremvax [--home DIR] COMMAND [ARGUMENTS]
 
 Getting started:
-  init [--relay URL]...       Create your identity and config
+  init [--relay URL]...       Create your identity and config. Without
+                              --relay, it uses public relays (nos.lol,
+                              relay.primal.net)
   whoami                      Show your public key (npub)
   relays                      List your relays
   relay add URL               Add a relay
@@ -293,7 +295,15 @@ async fn init(paths: Paths, relays: &[kremvax_client::RelayUrl]) -> Res {
         p.secret_key_file().display()
     );
     println!("  Config:      {}", p.config_file.display());
+    let list: Vec<String> = k.relays().iter().map(|r| r.to_string()).collect();
+    println!("  Relays:      {}", list.join(", "));
     println!();
+    if relays.is_empty() && k.relays() == kremvax_client::default_relays().as_slice() {
+        println!("These are public relays: anyone can read what you post to them.");
+        println!("To use your own relays, edit the list with `kremvax relay add` and");
+        println!("`kremvax relay remove`.");
+        println!();
+    }
     if k.relays().is_empty() {
         println!("Next, add a relay and subscribe to a group:");
         println!("  kremvax relay add wss://relay.example");

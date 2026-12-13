@@ -12,9 +12,15 @@ use tempfile::TempDir;
 pub const HOUR: u64 = 60 * 60;
 pub const DAY: u64 = 24 * HOUR;
 
+/// Sync options for tests. `KREMVAX_TEST_TIMEOUT` (seconds, default 3)
+/// gives slower relays more time.
 pub fn opts() -> SyncOptions {
+    let secs = std::env::var("KREMVAX_TEST_TIMEOUT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3);
     SyncOptions {
-        timeout: Duration::from_secs(3),
+        timeout: Duration::from_secs(secs),
         ..SyncOptions::default()
     }
 }

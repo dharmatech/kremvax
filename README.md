@@ -17,9 +17,10 @@ It is inspired by Usenet, [Org Social](https://org-social.org/) and
 
 Phase 1 is done: a client library and a command-line tool. Two people
 can hold a threaded discussion through a relay and read it offline. It
-has been tested against rust-nostr's relay and against khatru, an
-independent relay ([docs/relay-testing.md](docs/relay-testing.md)), but
-not yet on public relays. Nothing here is stable yet.
+has been tested against rust-nostr's relay, khatru, and the strfry relays
+nos.lol and relay.primal.net
+([docs/relay-testing.md](docs/relay-testing.md)). Nothing here is stable
+yet.
 
 ## Design decisions so far
 
@@ -74,6 +75,12 @@ kremvax show 3fa9c1d2                      # an id from the list
 kremvax reply 3fa9c1d2
 ```
 
+Without `--relay`, `kremvax init` starts you on two public relays,
+`wss://nos.lol` and `wss://relay.primal.net`, which passed every test in
+[docs/relay-testing.md](docs/relay-testing.md). Anything you post there
+can be read by anyone. Change the list with `kremvax relay add` and
+`kremvax relay remove`.
+
 `kremvax help` lists every command. Reading never needs the network:
 `threads` and `show` read the local store, and `post` and `reply` queue
 posts in an outbox that `sync` sends.
@@ -120,7 +127,8 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 
 - `docs/spec.md`: the protocol spec
 - `docs/spike-protocol.md`: results of the Phase 0 protocol spike
-- `docs/relay-testing.md`: what testing against khatru found
+- `docs/relay-testing.md`: what testing against khatru and public relays
+  found
 - `crates/kremvax-core`: protocol rules (groups, threads, replies, trees),
   with no storage or networking
 - `crates/kremvax-client`: the client library shared by the command-line
