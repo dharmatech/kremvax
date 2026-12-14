@@ -60,9 +60,9 @@ Good to know before you start:
 
 Please report bugs, rough edges and ideas as
 [GitHub issues](https://github.com/dharmatech/kremvax/issues), or post
-them in the `kremvax` group. Say which version you're running
-(`git describe --tags`). Fixes are welcome as pull requests; for
-anything bigger, open an issue first so we can talk it over.
+them in the `kremvax` group. Say which commit you're running
+(`git describe --tags --always`). Fixes are welcome as pull requests;
+for anything bigger, open an issue first so we can talk it over.
 
 Features are added one at a time, each tried out for a while before the
 next, so feedback on the newest one is especially useful.
