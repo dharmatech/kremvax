@@ -271,9 +271,3 @@ Unless you explicitly state otherwise, any contribution intentionally
 submitted for inclusion in Kremvax by you, as defined in the Apache-2.0
 license, shall be dual licensed as above, without any additional terms
 or conditions.
-
-## The name
-
-In 1984, an April Fools' post on Usenet announced that the Soviet Union
-had joined the network. It claimed to come from a machine called
-`kremvax`.
