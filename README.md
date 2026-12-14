@@ -215,6 +215,10 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 - `docs/spike-protocol.md`: results of the Phase 0 protocol spike
 - `docs/relay-testing.md`: what testing against khatru and public relays
   found
+- `docs/phase-3-design.md`: the proposed Phase 3 design (exploring the
+  hierarchy, curated directories, subscriptions across devices, spam
+  defense), the survey of public relays behind it, and the decisions
+  still open
 - `crates/kremvax-core`: protocol rules (groups, threads, replies, trees),
   with no storage or networking
 - `crates/kremvax-client`: the client library shared by the command-line
@@ -234,6 +238,9 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 - `docs/spike-gui.md`: results of the Phase 0 GUI framework spike
 - `spikes/sample-thread`, `spikes/gui-egui`, `spikes/gui-gpui`: the GUI
   spike (the same thread screen in egui and in GPUI Kit)
+- `spikes/discovery`: the Phase 3 survey program, which only reads from
+  relays. It is its own Cargo workspace: run it from its directory with
+  `cargo run --release -- survey wss://nos.lol`
 - `spikes/capture-x11.py`, `spikes/drive-x11.py`: capture an X11 window
   to a PNG, and click and type into one, for checking the graphical
   client in screenshots (see [docs/gui.md](docs/gui.md))
