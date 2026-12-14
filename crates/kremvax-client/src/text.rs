@@ -351,6 +351,15 @@ pub fn markdown(body: &str) -> String {
     to_markdown(&parse(body))
 }
 
+/// One line of plain text as CommonMark that shows exactly as written,
+/// with nothing in it interpreted, not even the conventions: for keys,
+/// paths and names shown in a text view the mouse can select.
+pub fn literal(line: &str) -> String {
+    let mut out = String::new();
+    push_escaped(&mut out, line);
+    out
+}
+
 /// Parsed blocks as CommonMark. See [`markdown`].
 pub fn to_markdown(blocks: &[Block]) -> String {
     blocks
@@ -814,6 +823,35 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             assert_eq!(r.text, expected, "{body:?}");
+        }
+    }
+
+    /// Keys, paths and names show as written, conventions included.
+    #[test]
+    fn literal_renders_as_typed() {
+        let lines = [
+            "npub1mwhxgcftadkv5zjc9eh9pgzffu5t3cg50am2tsw2c3jxqwjqj0fs8gk5rh",
+            "/home/a_b/.local/share/kremvax/secret.key",
+            "*em* **strong** `code` > quote <b>x</b> [l](http://x.org)",
+            "https://x.org www.example.com user@example.com $x$ ~~s~~",
+            "  two  spaces\tand a tab",
+        ];
+        for line in lines {
+            let tree = markdown::to_mdast(&literal(line), &parse_options()).expect("parses");
+            let mut r = Rendered::default();
+            walk(&tree, &mut r);
+            assert!(
+                r.kinds
+                    .iter()
+                    .all(|k| ["root", "paragraph", "text"].contains(k)),
+                "{line:?} became {:?}",
+                r.kinds
+            );
+            assert_eq!(
+                r.text.replace(NBSP, " "),
+                line.replace('\t', "    "),
+                "{line:?}"
+            );
         }
     }
 

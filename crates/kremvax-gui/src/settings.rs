@@ -2,6 +2,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -142,6 +143,7 @@ impl Render for Settings {
                 )
         });
         let paths = k.paths();
+        let npub = k.npub();
 
         v_flex()
             .id("settings")
@@ -214,18 +216,33 @@ impl Render for Settings {
                 Err(text) => ui::error_text(text, cx),
             }))
             .child(ui::section("Your identity", cx))
-            .child(ui::field("Public key", div().text_sm().child(k.npub())))
+            .child(ui::field(
+                "Public key",
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .child(ui::selectable("npub", &npub)),
+                    )
+                    .child(Clipboard::new("copy-npub").label("Copy").value(npub)),
+            ))
             .child(ui::field(
                 "Secret key",
-                div()
-                    .text_sm()
-                    .child(paths.secret_key_file().display().to_string()),
+                div().text_sm().child(ui::selectable(
+                    "secret-key-path",
+                    &paths.secret_key_file().display().to_string(),
+                )),
             ))
             .child(ui::field(
                 "Config",
-                div()
-                    .text_sm()
-                    .child(paths.config_file.display().to_string()),
+                div().text_sm().child(ui::selectable(
+                    "config-path",
+                    &paths.config_file.display().to_string(),
+                )),
             ))
             .child(ui::hint(
                 format!(

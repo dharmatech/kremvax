@@ -1,8 +1,9 @@
 //! Small drawing helpers shared by the screens.
 
+use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::*;
-use kremvax_client::PublicKey;
+use kremvax_client::{PublicKey, text};
 
 /// A color for a person, the same every time.
 pub fn person_color(pubkey: &PublicKey) -> Hsla {
@@ -66,6 +67,13 @@ pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
+}
+
+/// One line of text the mouse can select, shown exactly as written.
+pub fn selectable(id: impl Into<ElementId>, line: &str) -> TextView {
+    TextView::markdown(id, text::literal(line))
+        .markdown_extensions(MarkdownExtensions::default().raw_html(false))
+        .selectable(true)
 }
 
 /// An error message.

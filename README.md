@@ -52,15 +52,16 @@ Good to know before you start:
   relays to drop a post, but copies may survive.
 - **No spam filtering or muting yet.** The groups are quiet today; spam
   defense comes when it's needed.
-- **Where to post.** Talk about Kremvax itself in the `kremvax` group.
-  Put test posts in `test.kremvax` or a group under it, so they don't
-  clutter real discussions.
+- **Where to post.** Talk about Kremvax itself in `nostr.apps.kremvax`:
+  groups about Nostr go under `nostr`, and the systems built on it under
+  `nostr.apps`. Put test posts in `test.kremvax` or a group under it, so
+  they don't clutter real discussions.
 
 ### Feedback
 
 Please report bugs, rough edges and ideas as
 [GitHub issues](https://github.com/dharmatech/kremvax/issues), or post
-them in the `kremvax` group. Say which commit you're running
+them in `nostr.apps.kremvax`. Say which commit you're running
 (`git describe --tags --always`). Fixes are welcome as pull requests;
 for anything bigger, open an issue first so we can talk it over.
 

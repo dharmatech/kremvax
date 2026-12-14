@@ -83,10 +83,12 @@ remote-control permission. A private rootful Xwayland avoids both:
 
 ```sh
 Xwayland :7 -hidpi -geometry 1450x950 -decorate -noreset &
-DISPLAY=:7 GPUI_X11_SCALE_FACTOR=2 cargo run -p kremvax-gui -- --home /tmp/k-test &
+env -u WAYLAND_DISPLAY DISPLAY=:7 GPUI_X11_SCALE_FACTOR=2 cargo run -p kremvax-gui -- --home /tmp/k-test &
 DISPLAY=:7 python3 spikes/drive-x11.py Kremvax click 240 1643 type comp.lang.lisp key Return wait 2 shot out.png
 ```
 
+`env -u WAYLAND_DISPLAY` matters in a Wayland session: without it GPUI
+opens the window on your desktop instead of the private X server.
 `-hidpi` matters on a scaled display: without it the X screen gets the
 logical size (1920×940 here) and the window is cut down. Coordinates for
 `drive-x11.py` are window pixels, the same as in its screenshots.

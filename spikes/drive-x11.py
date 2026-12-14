@@ -6,7 +6,7 @@ moves that server's pointer, and on GNOME the desktop's XWayland may ask
 for remote-control permission. A rootful Xwayland works:
 
     Xwayland :7 -geometry 2900x1900 -decorate -noreset &
-    DISPLAY=:7 GPUI_X11_SCALE_FACTOR=2 kremvax-gui --home /tmp/k-alice &
+    env -u WAYLAND_DISPLAY DISPLAY=:7 GPUI_X11_SCALE_FACTOR=2 kremvax-gui --home /tmp/k-alice &
     DISPLAY=:7 python3 spikes/drive-x11.py Kremvax click 600 330 wait 1 shot out.png
 
 Commands run in order. Coordinates are pixels within the window:
