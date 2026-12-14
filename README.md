@@ -13,15 +13,59 @@ It is inspired by Usenet, [Org Social](https://org-social.org/) and
 - local first: everything you have fetched can be read and answered offline
 - no central server: signed events are carried by many independent relays
 
-## Status
+## Status: alpha
 
-Phase 2 is done: a graphical client for Linux, built on the Phase 1
-client library and command-line tool. Two people can hold a threaded
-discussion through a relay, one in the graphical client and one in the
-command-line tool, and read it offline. The library has been tested
-against rust-nostr's relay, khatru, and the strfry relays nos.lol and
-relay.primal.net ([docs/relay-testing.md](docs/relay-testing.md)).
-Nothing here is stable yet.
+Kremvax is an experimental alpha. It works well enough for real
+discussions. It's shared this early so that people can try it and say
+what works and what doesn't, rather than have the whole system designed
+in advance. Expect rough edges, and expect things to change.
+
+What works today (Phase 2): subscribe to groups, read and write threaded
+discussions in the graphical client or the command-line tool, read
+offline, and sync through public relays or your own. The library has
+been tested against rust-nostr's relay, khatru, and the strfry relays
+nos.lol and relay.primal.net
+([docs/relay-testing.md](docs/relay-testing.md)).
+
+**What may change:** anything in the programs: commands, screens, the
+config file and the local stores. A new version may ask you to delete
+the local stores in `~/.local/share/kremvax/` (`events.db` and
+`state.db`, never `secret.key`) and sync again. Posts come back from the
+relays; your subscriptions, read marks and anything not sent yet would
+not.
+
+**What we'll try hard to keep:** the post format
+([docs/spec.md](docs/spec.md), section 4). Posts are signed Nostr events
+that stay on public relays, so later versions will keep reading the
+posts you write now.
+
+Good to know before you start:
+
+- **Linux only for now,** built from source (see [Trying it](#trying-it)).
+- **A new identity.** Kremvax makes a new Nostr key for you and can't
+  use an existing one yet. That keeps any bug in this alpha away from
+  the identity you use elsewhere. The key is a plain file readable only
+  by you, `~/.local/share/kremvax/secret.key`. Back it up if you want to
+  keep the identity.
+- **Posts are public.** On the default relays, nos.lol and
+  relay.primal.net, anyone can read what you post. `kremvax delete` asks
+  relays to drop a post, but copies may survive.
+- **No spam filtering or muting yet.** The groups are quiet today; spam
+  defense comes when it's needed.
+- **Where to post.** Talk about Kremvax itself in the `kremvax` group.
+  Put test posts in `test.kremvax` or a group under it, so they don't
+  clutter real discussions.
+
+### Feedback
+
+Please report bugs, rough edges and ideas as
+[GitHub issues](https://github.com/dharmatech/kremvax/issues), or post
+them in the `kremvax` group. Say which version you're running
+(`git describe --tags`). Fixes are welcome as pull requests; for
+anything bigger, open an issue first so we can talk it over.
+
+Features are added one at a time, each tried out for a while before the
+next, so feedback on the newest one is especially useful.
 
 ## Design decisions so far
 
@@ -45,7 +89,7 @@ The protocol is specified in [docs/spec.md](docs/spec.md).
 0. Spec, a protocol spike, and a GUI framework spike (done: GPUI Kit chosen)
 1. Core library and command-line tool (done)
 2. Graphical flagship client on Linux (done)
-3. Group hierarchy, discovery and spam defense
+3. Group hierarchy, discovery and spam defense, one feature at a time
 4. Robustness and scale
 5. Windows and Mac builds, and maybe a web client
 
@@ -207,6 +251,19 @@ cargo clippy -p kremvax-gui
 cargo run -p protocol-spike -- /path/to/spike.db
 cargo run --release -p gui-gpui
 ```
+
+## License
+
+Kremvax is licensed under either the
+[Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option. The bundled Noto Sans fonts
+are under the SIL Open Font License
+(`crates/kremvax-gui/assets/fonts/OFL.txt`).
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in Kremvax by you, as defined in the Apache-2.0
+license, shall be dual licensed as above, without any additional terms
+or conditions.
 
 ## The name
 

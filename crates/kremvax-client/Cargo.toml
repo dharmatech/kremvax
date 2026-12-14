@@ -3,6 +3,8 @@ name = "kremvax-client"
 description = "Kremvax client library: identity, local store, sync and outbox, shared by the CLI and the GUI"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

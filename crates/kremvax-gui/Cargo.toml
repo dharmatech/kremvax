@@ -4,6 +4,8 @@ description = "Kremvax graphical client, built with GPUI Kit"
 rust-version = "1.100"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [[bin]]

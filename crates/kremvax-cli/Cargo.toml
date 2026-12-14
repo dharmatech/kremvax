@@ -3,6 +3,8 @@ name = "kremvax-cli"
 description = "The kremvax command-line tool, for testing and scripting"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [[bin]]

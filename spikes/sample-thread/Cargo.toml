@@ -3,6 +3,8 @@ name = "sample-thread"
 description = "A large, deterministic sample thread for the GUI framework spike"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

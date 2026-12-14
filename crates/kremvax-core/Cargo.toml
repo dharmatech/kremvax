@@ -3,6 +3,8 @@ name = "kremvax-core"
 description = "Kremvax protocol rules: groups, threads, replies and thread trees"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
