@@ -12,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
@@ -521,16 +521,15 @@ impl Workspace {
 
     // --- Drawing -----------------------------------------------------------
 
+    /// The window's title bar, with the main commands in it.
     fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let name = self.me.as_ref().map(|m| m.name.clone()).unwrap_or_default();
-        h_flex()
-            .px_3()
-            .py_2()
+        let bar = h_flex()
+            .flex_1()
+            .pr_2()
             .gap_2()
             .items_center()
-            .border_b_1()
-            .border_color(theme.border)
             .child(div().font_weight(FontWeight::BOLD).child("Kremvax"))
             .child(div().text_color(theme.muted_foreground).child(name))
             .child(div().flex_1())
@@ -559,8 +558,8 @@ impl Workspace {
                     .ghost()
                     .label("Settings")
                     .on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))),
-            )
-            .into_any_element()
+            );
+        TitleBar::new().child(bar).into_any_element()
     }
 
     fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

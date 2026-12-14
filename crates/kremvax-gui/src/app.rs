@@ -1,7 +1,7 @@
 //! The window's root: the first-run screen until an identity exists, then
 //! the main screen.
 
-use gpui_kit::component::{ActiveTheme, v_flex};
+use gpui_kit::component::{ActiveTheme, TitleBar, v_flex};
 use gpui_kit::*;
 use kremvax_client::Paths;
 
@@ -60,16 +60,21 @@ impl Render for KremvaxApp {
             Screen::Failed(e) => root.child(
                 v_flex()
                     .size_full()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
+                    .child(TitleBar::new().child("Kremvax"))
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child("Kremvax could not open your identity"),
-                    )
-                    .child(div().text_color(theme.danger).child(e.clone())),
+                        v_flex()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Kremvax could not open your identity"),
+                            )
+                            .child(div().text_color(theme.danger).child(e.clone())),
+                    ),
             ),
         }
     }

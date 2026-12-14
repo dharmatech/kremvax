@@ -23,7 +23,7 @@ pub mod workspace;
 
 use std::path::PathBuf;
 
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
 use kremvax_client::Paths;
 
@@ -89,15 +89,20 @@ pub fn main() {
                 None => Theme::sync_system_appearance(None, cx),
             }
             let bounds = Bounds::centered(None, size(px(1400.), px(900.)), cx);
+            // Ask the desktop for its own title bar. Where it draws none,
+            // as GNOME on Wayland, GPUI falls back to client-side
+            // decorations and `TitleBar` draws the window buttons; where it
+            // draws one, `TitleBar` is just a toolbar under it.
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(900.), px(560.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Kremvax".into()),
-                    ..Default::default()
+                    ..TitleBar::title_bar_options()
                 }),
+                window_decorations: Some(WindowDecorations::Server),
                 app_id: Some("kremvax".into()),
-                ..Default::default()
+                ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| app::KremvaxApp::new(paths, window, cx))

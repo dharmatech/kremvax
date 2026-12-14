@@ -2,7 +2,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{Kremvax, Paths, ProfileUpdate, RelayUrl, config, default_relays};
@@ -207,10 +207,16 @@ impl Render for Welcome {
                 ),
             );
 
-        div()
-            .id("welcome")
+        v_flex()
             .size_full()
-            .overflow_y_scroll()
-            .child(v_flex().items_center().py_10().child(card))
+            .child(TitleBar::new().child(div().font_weight(FontWeight::BOLD).child("Kremvax")))
+            .child(
+                div()
+                    .id("welcome")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(v_flex().items_center().py_10().child(card)),
+            )
     }
 }

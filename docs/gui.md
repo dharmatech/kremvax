@@ -102,6 +102,17 @@ side of the discussion was the `kremvax` command-line tool.
 
 ## GPUI Kit notes from Phase 2
 
+- Title bars: the window asks the desktop to draw its title bar
+  (server-side decorations). GNOME on Wayland never does (it doesn't
+  implement the xdg-decoration protocol), so GPUI falls back to
+  client-side decorations, and GPUI Kit's `TitleBar` at the top of each
+  screen draws the window buttons and moves the window. Desktops that
+  do draw title bars (KDE and other compositors with xdg-decoration,
+  and X11 window managers) give the native one, and `TitleBar` is then
+  a toolbar under it, holding the main commands, without window
+  buttons. A native GNOME look would need libdecor, which GPUI doesn't
+  use.
+
 - `when` and other fluent helpers need
   `use gpui_kit::prelude::FluentBuilder`.
 - In edition 2024, a helper `fn render_x(&self, cx: &mut Context<Self>)
