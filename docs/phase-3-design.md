@@ -1,8 +1,10 @@
 # Phase 3 design: hierarchy, discovery and spam defense
 
-Date: 2026-12-14. Status: a proposal for you to decide on. Nothing in
-the crates has changed. The survey program is in `spikes/discovery`;
-its full output is summarized in section 1 and the appendix.
+Date: 2026-12-14. Status: a proposal, with decisions 8 and 9 (section
+7) made on 2026-12-14. Step 3a is built, with Browse as a foldable
+tree of groups; the rest waits. The survey program is in
+`spikes/discovery`; its full output is summarized in section 1 and the
+appendix.
 
 Phase 3 answers five questions:
 
@@ -50,8 +52,13 @@ answer below:
 2. **The `t` index works and costs nothing today.** `#t` queries for
    `comp`, `comp.lang`, `sci` and `rec` returned nothing on either relay.
    Common words do collide: `#t: ["nostr"]` returned 94 kind 1111 posts
-   on nos.lol, none of them in a group called `nostr`. Classification
-   (spec section 5.2) already drops these.
+   on nos.lol, none of them in a group called `nostr`. In a 30-day
+   sample taken later the same day (24 posts on nos.lol, 46 on
+   relay.primal.net), about half were comments on notes (`K` is `1`)
+   or on NIP-72 communities (`K` is `34550`). Those carry an `E` tag,
+   so spec 0.3 took them for replies; spec 0.4 ignores a comment whose
+   `K` names another event kind (section 5.2). Most of the rest were
+   comments on web pages, which classification already ignored.
 3. **Kind 10073 is barely used.** Each relay held one or two kind 10073
    events. Between them they named a single group, and none had private
    entries. The draft is still an unmerged pull request; its last change
@@ -130,6 +137,19 @@ query per relay finds everything under any prefix:
 - The client keeps a position per relay and prefix, in the same table
   as sync positions (filter key `t:comp`), so scanning again later asks
   only for what is new.
+- As built: a scan of `comp` also asks for threads in the group `comp`
+  itself (`#I`), sharing sync's position for that query, so groups from
+  clients that write no index tags can be scanned too. A reply whose
+  thread is still missing is asked about again at the next scan.
+- As built, Browse: the tree comes from `kremvax_core::hierarchy`. A
+  branch line counts everything under it and says how many groups that
+  is. A name that is only a branch with one name under it is not drawn
+  on its own line, so `rec.music.bach` shows as one line until a second
+  group appears under `rec`. Branches start folded. A group from other
+  clients that has Kremvax groups under it (on public relays, `nostr`
+  could be one) stays in the main tree as their branch rather than
+  being listed twice. Selecting a group shows a Scan button for it and
+  the groups under it. There is no filter box yet.
 
 **Browse** reads only the local store. It groups every stored thread
 and reply by group name, and builds the tree from the names: if
@@ -602,9 +622,23 @@ relay, including the starter directory, waits for your OK.
    (recommended).
 8. **Scope and order:** 3a to 3d as above, or a smaller Phase 3 (for
    example 3a and 3b, with directories and sharing in Phase 4).
+   **Decided 2026-12-14:** build 3a only for now, and choose the next
+   step after using it. Within 3a, first a flat alphabetical list of
+   groups with their counts and peek-before-subscribe, then the
+   foldable tree once the list has been tried. The list was tried on
+   2026-12-14 and the tree followed.
 9. **The "other groups" scan:** show single-word hashtag groups from
    other clients under their own branch (recommended), or leave them
    out of Browse.
+   **Decided 2026-12-14:** show them, in their own section after the
+   Kremvax groups, folded by default and labelled by origin ("Other
+   clients"). The split is mechanical: a group is listed with the
+   Kremvax groups if any of its stored posts carries index tags (spec
+   section 3.3), otherwise under Other clients; not by the shape of the
+   name, and not by the `client` tag. Carrying index tags means having
+   exactly the group's index tags and no other `t` tags: on 2026-12-14,
+   Amethyst threads in `xmr` and `krypto` carried their group's name
+   among other hashtags (`XMR`, `monero`, `bitcoin`).
 
 ## Appendix: reproducing the survey
 

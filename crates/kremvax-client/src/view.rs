@@ -1,6 +1,8 @@
 //! Plain data for screens: what the CLI prints and the GUI will draw.
 
-use kremvax_core::GroupName;
+use std::collections::BTreeSet;
+
+use kremvax_core::{GroupName, GroupNode};
 use nostr_sdk::prelude::*;
 
 /// Longest profile name shown.
@@ -60,6 +62,16 @@ pub fn utc_date(t: Timestamp) -> String {
 pub fn utc_datetime(t: Timestamp) -> String {
     let (y, m, d, hh, mm) = civil(t);
     format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC")
+}
+
+/// `03:14 UTC` for a time today, otherwise as [`utc_datetime`].
+pub fn utc_time(t: Timestamp, now: Timestamp) -> String {
+    if utc_date(t) == utc_date(now) {
+        let (_, _, _, hh, mm) = civil(t);
+        format!("{hh:02}:{mm:02} UTC")
+    } else {
+        utc_datetime(t)
+    }
 }
 
 /// Year, month, day, hour and minute of a timestamp, in UTC.
@@ -126,6 +138,38 @@ pub struct GroupSummary {
     pub threads: usize,
     pub posts: usize,
     pub unread: usize,
+}
+
+/// What Browse shows: the groups with posts stored locally, and the
+/// subscribed groups, each as a tree of names (spec section 3).
+#[derive(Debug, Clone)]
+pub struct BrowseList {
+    /// Posts written in this many days count as recent.
+    pub recent_days: u64,
+    /// Groups with Kremvax posts (posts with index tags, spec 4.3),
+    /// subscribed groups with no posts yet, and the branches above them.
+    pub groups: Vec<GroupNode>,
+    /// Groups with posts only from other Nostr clients.
+    pub other_clients: Vec<GroupNode>,
+    /// The groups you subscribe to.
+    pub subscribed: BTreeSet<GroupName>,
+}
+
+impl BrowseList {
+    /// The node for `group`, and whether it is among the other clients'
+    /// groups. Looks in [`Self::groups`] first: a name can be a branch in
+    /// both trees.
+    pub fn find(&self, group: &GroupName) -> Option<(&GroupNode, bool)> {
+        kremvax_core::hierarchy::find(&self.groups, group)
+            .map(|n| (n, false))
+            .or_else(|| {
+                kremvax_core::hierarchy::find(&self.other_clients, group).map(|n| (n, true))
+            })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty() && self.other_clients.is_empty()
+    }
 }
 
 /// One line of a newsreader-style thread list.
@@ -209,6 +253,11 @@ mod tests {
         let now = Timestamp::from(1_700_000_000); // 2023-11-14 22:13 UTC
         assert_eq!(list_time(Timestamp::from(1_699_999_000), now), "21:56");
         assert_eq!(list_time(Timestamp::from(1_699_919_999), now), "2023-11-13");
+        assert_eq!(utc_time(Timestamp::from(1_699_999_000), now), "21:56 UTC");
+        assert_eq!(
+            utc_time(Timestamp::from(1_699_919_999), now),
+            "2023-11-13 23:59 UTC"
+        );
     }
 
     #[test]

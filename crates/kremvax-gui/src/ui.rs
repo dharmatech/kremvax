@@ -3,7 +3,7 @@
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::*;
-use kremvax_client::{PublicKey, text};
+use kremvax_client::{Activity, PublicKey, text, view};
 
 /// A color for a person, the same every time.
 pub fn person_color(pubkey: &PublicKey) -> Hsla {
@@ -105,6 +105,79 @@ pub fn plural(n: usize, word: &str) -> String {
     } else {
         format!("{n} {word}s")
     }
+}
+
+/// `1 person`, `2 people`.
+pub fn people(n: usize) -> String {
+    if n == 1 {
+        "1 person".to_string()
+    } else {
+        format!("{n} people")
+    }
+}
+
+/// A group's activity in one short line, for the Browse list: recent
+/// posts and people, or when the last post was.
+pub fn activity_brief(a: &Activity, days: u64) -> String {
+    match (a.posts, a.last_post_at) {
+        (0, _) | (_, None) => "No posts yet".to_string(),
+        (_, Some(last)) if a.recent_posts == 0 => {
+            format!(
+                "Last post {} · {}",
+                view::utc_date(last),
+                people(a.people())
+            )
+        }
+        _ => format!(
+            "{} in {} · {}",
+            plural(a.recent_posts, "post"),
+            plural(days as usize, "day"),
+            people(a.people())
+        ),
+    }
+}
+
+/// Add `sentence` to `text`, ending what is there with a full stop.
+pub fn add_sentence(text: &mut String, sentence: &str) {
+    if !text.is_empty() {
+        if !text.ends_with(['.', '!', '?']) {
+            text.push('.');
+        }
+        text.push(' ');
+    }
+    text.push_str(sentence);
+}
+
+/// A branch's activity in one short line, for the Browse list: how many
+/// groups, and recent posts or when the last post was.
+pub fn branch_brief(a: &Activity, groups: usize, days: u64) -> String {
+    let posts = match a.last_post_at {
+        None => "no posts yet".to_string(),
+        Some(last) if a.recent_posts == 0 => format!("last post {}", view::utc_date(last)),
+        Some(_) => format!(
+            "{} in {}",
+            plural(a.recent_posts, "post"),
+            plural(days as usize, "day")
+        ),
+    };
+    format!("{} · {posts}", plural(groups, "group"))
+}
+
+/// A group's activity in full, for the top of its thread list.
+pub fn activity_line(a: &Activity, days: u64) -> String {
+    let Some(last) = a.last_post_at else {
+        return "No posts yet.".to_string();
+    };
+    format!(
+        "Last {}: {}, {}. In all: {}, {}, {}. Latest {}.",
+        plural(days as usize, "day"),
+        plural(a.recent_threads, "thread"),
+        plural(a.recent_posts, "post"),
+        plural(a.threads, "thread"),
+        plural(a.posts, "post"),
+        people(a.people()),
+        view::utc_date(last),
+    )
 }
 
 /// `the body is empty` as `The body is empty.`: the library's messages,

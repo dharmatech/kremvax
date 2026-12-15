@@ -108,6 +108,8 @@ pub struct RelayReport {
     pub invalid: usize,
     /// Queries that failed or did not finish in time.
     pub problems: Vec<String>,
+    /// A scan of every group stopped at its limit, leaving older posts out.
+    pub capped: bool,
 }
 
 impl RelayReport {
@@ -121,6 +123,7 @@ impl RelayReport {
             duplicates: 0,
             invalid: 0,
             problems: Vec::new(),
+            capped: false,
         }
     }
 }
@@ -134,6 +137,19 @@ impl Kremvax {
     /// Send the outbox to every configured relay, then fetch new posts in
     /// subscribed groups from each of them.
     pub async fn sync_with(&self, opts: &SyncOptions) -> Result<SyncReport> {
+        let (client, relays) = self.connect(opts.timeout).await?;
+        let mut report = SyncReport {
+            relays,
+            ..SyncReport::default()
+        };
+        let result = self.sync_inner(&client, opts, &mut report).await;
+        client.shutdown().await;
+        result.map(|()| report)
+    }
+
+    /// Connect to every configured relay, with one report per relay in
+    /// config order saying whether it worked.
+    pub(crate) async fn connect(&self, timeout: Duration) -> Result<(Client, Vec<RelayReport>)> {
         let relays = self.relays();
         if relays.is_empty() {
             return Err(Error::NoRelays);
@@ -143,25 +159,23 @@ impl Kremvax {
             client.add_relay(url.clone()).await?;
         }
         // One attempt per relay: an unreachable relay fails at once
-        // instead of holding up the sync.
-        let attempt = client.try_connect().timeout(opts.timeout).await;
-
-        let mut report = SyncReport::default();
-        for url in &relays {
-            let mut relay = RelayReport::new(url.clone(), attempt.success.contains_key(url));
-            if !relay.connected {
-                let why = attempt.failed.get(url).map(String::as_str);
-                relay.problems.push(format!(
-                    "could not connect: {}",
-                    why.unwrap_or("no answer in time")
-                ));
-            }
-            report.relays.push(relay);
-        }
-
-        let result = self.sync_inner(&client, opts, &mut report).await;
-        client.shutdown().await;
-        result.map(|()| report)
+        // instead of holding everything up.
+        let attempt = client.try_connect().timeout(timeout).await;
+        let reports = relays
+            .iter()
+            .map(|url| {
+                let mut relay = RelayReport::new(url.clone(), attempt.success.contains_key(url));
+                if !relay.connected {
+                    let why = attempt.failed.get(url).map(String::as_str);
+                    relay.problems.push(format!(
+                        "could not connect: {}",
+                        why.unwrap_or("no answer in time")
+                    ));
+                }
+                relay
+            })
+            .collect();
+        Ok((client, reports))
     }
 
     async fn sync_inner(
@@ -185,24 +199,36 @@ impl Kremvax {
             };
             pass.fetch_groups().await?;
         }
+        self.fetch_profiles(client, opts, &mut report.relays, new_authors)
+            .await
+    }
 
-        let authors: Vec<PublicKey> = new_authors.into_iter().collect();
-        if !authors.is_empty() {
-            let mut ignored = HashSet::new();
-            for relay_report in report.relays.iter_mut().filter(|r| r.connected) {
-                let url = relay_report.url.clone();
-                let mut pass = RelayPass {
-                    kremvax: self,
-                    client,
-                    url: &url,
-                    opts,
-                    report: relay_report,
-                    new_authors: &mut ignored,
-                };
-                for chunk in authors.chunks(CHUNK) {
-                    let (events, _) = pass.fetch(profiles_filter(chunk)).await;
-                    pass.accept(events).await?;
-                }
+    /// Fetch the profiles of `authors` from every connected relay.
+    pub(crate) async fn fetch_profiles(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        relays: &mut [RelayReport],
+        authors: HashSet<PublicKey>,
+    ) -> Result<()> {
+        let authors: Vec<PublicKey> = authors.into_iter().collect();
+        if authors.is_empty() {
+            return Ok(());
+        }
+        let mut ignored = HashSet::new();
+        for relay_report in relays.iter_mut().filter(|r| r.connected) {
+            let url = relay_report.url.clone();
+            let mut pass = RelayPass {
+                kremvax: self,
+                client,
+                url: &url,
+                opts,
+                report: relay_report,
+                new_authors: &mut ignored,
+            };
+            for chunk in authors.chunks(CHUNK) {
+                let (events, _) = pass.fetch(profiles_filter(chunk)).await;
+                pass.accept(events).await?;
             }
         }
         Ok(())
@@ -273,7 +299,7 @@ fn describe_failures(failed: &HashMap<RelayUrl, String>) -> String {
 }
 
 /// `t` minus `secs`, not going below zero.
-fn back(t: Timestamp, secs: u64) -> Timestamp {
+pub(crate) fn back(t: Timestamp, secs: u64) -> Timestamp {
     Timestamp::from(t.as_secs().saturating_sub(secs))
 }
 
@@ -301,21 +327,22 @@ pub(crate) fn plan_chunks(
 
 /// What [`RelayPass::accept`] kept.
 #[derive(Default)]
-struct Accepted {
+pub(crate) struct Accepted {
     /// Newest `created_at` among valid events.
-    newest: Option<Timestamp>,
+    pub newest: Option<Timestamp>,
     /// Events stored for the first time.
-    new_events: Vec<Event>,
+    pub new_events: Vec<Event>,
 }
 
 /// Fetching from one relay.
-struct RelayPass<'a> {
-    kremvax: &'a Kremvax,
-    client: &'a Client,
-    url: &'a RelayUrl,
-    opts: &'a SyncOptions,
-    report: &'a mut RelayReport,
-    new_authors: &'a mut HashSet<PublicKey>,
+pub(crate) struct RelayPass<'a> {
+    pub kremvax: &'a Kremvax,
+    pub client: &'a Client,
+    pub url: &'a RelayUrl,
+    pub opts: &'a SyncOptions,
+    pub report: &'a mut RelayReport,
+    /// Authors of new posts, whose profiles are fetched afterwards.
+    pub new_authors: &'a mut HashSet<PublicKey>,
 }
 
 impl RelayPass<'_> {
@@ -426,7 +453,7 @@ impl RelayPass<'_> {
 
     /// Fetch threads and parents that new posts point to but that are not
     /// stored (spec section 5.3).
-    async fn fetch_missing(&mut self, mut pending: Vec<Event>) -> Result<()> {
+    pub(crate) async fn fetch_missing(&mut self, mut pending: Vec<Event>) -> Result<()> {
         for _ in 0..MISSING_ROUNDS {
             let mut want: Vec<EventId> = Vec::new();
             for event in &pending {
@@ -453,20 +480,36 @@ impl RelayPass<'_> {
 
     /// Ask this relay for everything matching one filter, a page at a
     /// time. Returns the events and whether the relay answered completely.
-    async fn fetch(&mut self, filter: Filter) -> (Vec<Event>, bool) {
+    pub(crate) async fn fetch(&mut self, filter: Filter) -> (Vec<Event>, bool) {
+        let (events, complete, _) = self.fetch_up_to(filter, usize::MAX).await;
+        (events, complete)
+    }
+
+    /// [`RelayPass::fetch`], stopping once `max` events have arrived and
+    /// keeping the newest `max`. Also returns whether it stopped there.
+    pub(crate) async fn fetch_up_to(
+        &mut self,
+        filter: Filter,
+        max: usize,
+    ) -> (Vec<Event>, bool, bool) {
         let mut seen: HashSet<EventId> = HashSet::new();
         let mut out: Vec<Event> = Vec::new();
-        let mut page = filter.limit(PAGE_LIMIT);
+        let mut page = filter.limit(PAGE_LIMIT.min(max.max(1)));
         for _ in 0..MAX_PAGES {
             let (returned, events, finished) = self.request(&page).await;
             let oldest = events.iter().map(|e| e.created_at).min();
             let before = out.len();
             out.extend(events.into_iter().filter(|e| seen.insert(e.id)));
             if !finished {
-                return (out, false);
+                return (out, false, false);
+            }
+            if out.len() >= max {
+                out.sort_by_key(|e| std::cmp::Reverse(e.created_at));
+                out.truncate(max);
+                return (out, true, true);
             }
             if returned < PAGE_CHECK {
-                return (out, true);
+                return (out, true, false);
             }
             let until = match (oldest, page.until) {
                 // `until` includes its second, since the page may have been
@@ -477,14 +520,14 @@ impl RelayPass<'_> {
                 // second holds more events than the relay sends per page,
                 // the rest of that second is skipped.)
                 (_, Some(t)) if t.as_secs() > 0 => Timestamp::from(t.as_secs() - 1),
-                _ => return (out, true),
+                _ => return (out, true, false),
             };
             page = page.until(until);
         }
         self.report.problems.push(format!(
             "stopped after {MAX_PAGES} pages; the rest will be asked for next time"
         ));
-        (out, false)
+        (out, false, false)
     }
 
     /// Send one request. Returns how many events the relay sent, those
@@ -523,7 +566,7 @@ impl RelayPass<'_> {
     }
 
     /// Check, classify and store fetched events (spec sections 5.1, 5.2).
-    async fn accept(&mut self, events: Vec<Event>) -> Result<Accepted> {
+    pub(crate) async fn accept(&mut self, events: Vec<Event>) -> Result<Accepted> {
         let now = Timestamp::now();
         let latest_allowed = Timestamp::from(now.as_secs() + MAX_FUTURE_SECS);
         let mut got = Accepted::default();
