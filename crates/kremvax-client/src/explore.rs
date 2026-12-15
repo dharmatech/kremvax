@@ -1,0 +1,333 @@
+//! Exploring the hierarchy: scan and browse (spec section 3.3).
+//!
+//! A group exists only through its posts, so to show which groups exist
+//! a client must have their posts. A *scan* fetches posts from groups the
+//! user doesn't subscribe to and stores them like synced posts; *browse*
+//! reads the local store and says, for each group, how active it is.
+//!
+//! Scanning a prefix such as `comp` asks each relay for:
+//!
+//! 1. everything under it, by its index tag:
+//!    `{"kinds":[1111], "#t":["comp"], "since": T}`;
+//! 2. threads in the group `comp` itself, which also finds threads from
+//!    clients that write no index tags:
+//!    `{"kinds":[1111], "#I":["#comp"], "since": T}`.
+//!
+//! Scanning everything has no prefix to ask for. It asks for every group
+//! rooted at a hashtag, `{"kinds":[1111], "#K":["#"], "since": T}`: every
+//! thread, from any client, and replies written in strict NIP-22 style.
+//! That has no natural bound, so it looks back 30 days and takes at most
+//! 2,000 posts from each relay. Kremvax replies point at their thread
+//! (`K` is `1111`), so they don't match; to count them, the scan then
+//! asks for everything under each top-level name that has Kremvax posts.
+//!
+//! Positions are kept per relay and filter, as for sync: `t:comp` for the
+//! first query, `threads #comp` (shared with sync, since it is the same
+//! query) for the second, and `K:#` for the scan of everything. The first
+//! scan of a prefix looks back 90 days. As in sync, threads and parents
+//! that new replies point to are fetched by id, and the profiles of
+//! people who wrote new posts.
+
+use std::collections::{BTreeSet, HashSet};
+use std::time::Duration;
+
+use kremvax_core::{GroupName, Post, classify, index_group};
+use nostr_sdk::prelude::*;
+
+use crate::Kremvax;
+use crate::error::Result;
+use crate::store::group_filter;
+use crate::sync::{DRIFT_SECS, RelayPass, RelayReport, SyncOptions, back};
+use crate::view::{BrowseList, GroupActivity};
+
+const DAY: u64 = 24 * 60 * 60;
+
+/// How a scan behaves.
+#[derive(Debug, Clone)]
+pub struct ScanOptions {
+    /// How long to wait for relays to connect or answer a query.
+    pub timeout: Duration,
+    /// How far back the first scan of a prefix looks.
+    pub first_window: Duration,
+    /// How far back the first scan of everything looks.
+    pub everything_window: Duration,
+    /// Most posts a scan of everything takes from one relay.
+    pub everything_limit: usize,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(10),
+            first_window: Duration::from_secs(90 * DAY),
+            everything_window: Duration::from_secs(30 * DAY),
+            everything_limit: 2_000,
+        }
+    }
+}
+
+/// What a scan did.
+#[derive(Debug, Clone, Default)]
+pub struct ScanReport {
+    /// Whether every group rooted at a hashtag was asked for.
+    pub everything: bool,
+    /// Prefixes scanned by their index tag, in order.
+    pub prefixes: Vec<GroupName>,
+    /// One entry per configured relay, in config order.
+    pub relays: Vec<RelayReport>,
+}
+
+impl ScanReport {
+    /// Events stored for the first time.
+    pub fn new_events(&self) -> usize {
+        self.relays.iter().map(|r| r.new).sum()
+    }
+}
+
+/// One query of a scan, with its position key and first window.
+struct Query {
+    key: String,
+    filter: Filter,
+    window: Duration,
+    limit: usize,
+}
+
+impl Query {
+    fn under(prefix: &GroupName, opts: &ScanOptions) -> Self {
+        Self {
+            key: format!("t:{prefix}"),
+            filter: Filter::new().kind(Kind::Comment).hashtag(prefix.as_str()),
+            window: opts.first_window,
+            limit: usize::MAX,
+        }
+    }
+
+    fn threads_in(group: &GroupName, opts: &ScanOptions) -> Self {
+        Self {
+            key: format!("threads {}", group.identifier()),
+            filter: group_filter(group),
+            window: opts.first_window,
+            limit: usize::MAX,
+        }
+    }
+
+    fn everything(opts: &ScanOptions) -> Self {
+        Self {
+            key: "K:#".to_string(),
+            filter: Filter::new()
+                .kind(Kind::Comment)
+                .custom_tag(SingleLetterTag::UPPERCASE_K, "#"),
+            window: opts.everything_window,
+            limit: opts.everything_limit,
+        }
+    }
+}
+
+impl Kremvax {
+    /// Scan with the default options.
+    pub async fn scan(&self, prefix: Option<&GroupName>) -> Result<ScanReport> {
+        self.scan_with(prefix, &ScanOptions::default()).await
+    }
+
+    /// Fetch posts under `prefix`, or in every group when `prefix` is
+    /// `None`, from every configured relay, and store them. Publishes
+    /// nothing: the outbox waits for the next sync.
+    pub async fn scan_with(
+        &self,
+        prefix: Option<&GroupName>,
+        opts: &ScanOptions,
+    ) -> Result<ScanReport> {
+        let (client, relays) = self.connect(opts.timeout).await?;
+        let mut report = ScanReport {
+            relays,
+            ..ScanReport::default()
+        };
+        let result = self.scan_inner(&client, prefix, opts, &mut report).await;
+        client.shutdown().await;
+        result.map(|()| report)
+    }
+
+    async fn scan_inner(
+        &self,
+        client: &Client,
+        prefix: Option<&GroupName>,
+        opts: &ScanOptions,
+        report: &mut ScanReport,
+    ) -> Result<()> {
+        let sync_opts = SyncOptions {
+            timeout: opts.timeout,
+            ..SyncOptions::default()
+        };
+        // Replies stored by earlier scans whose thread had not arrived.
+        let orphans = self.orphans(prefix).await?;
+        let mut new_authors = HashSet::new();
+        let mut run = Run {
+            kremvax: self,
+            client,
+            opts: &sync_opts,
+            relays: &mut report.relays,
+            new_authors: &mut new_authors,
+        };
+        let prefixes = match prefix {
+            Some(p) => {
+                run.queries(&[Query::under(p, opts), Query::threads_in(p, opts)])
+                    .await?;
+                vec![p.clone()]
+            }
+            None => {
+                report.everything = true;
+                run.queries(&[Query::everything(opts)]).await?;
+                // Kremvax replies don't match the query above: ask under
+                // each top-level name that has Kremvax posts.
+                let tops = self.indexed_tops().await?;
+                let queries: Vec<Query> = tops.iter().map(|t| Query::under(t, opts)).collect();
+                run.queries(&queries).await?;
+                tops
+            }
+        };
+        if !orphans.is_empty() {
+            run.missing(&orphans).await?;
+        }
+        report.prefixes = prefixes;
+        self.fetch_profiles(client, &sync_opts, &mut report.relays, new_authors)
+            .await
+    }
+
+    /// Stored replies under `prefix` (or anywhere) whose thread, or for a
+    /// strict NIP-22 reply whose parent, is not stored.
+    async fn orphans(&self, prefix: Option<&GroupName>) -> Result<Vec<Event>> {
+        let events = self.store.comments().await?;
+        let stored: HashSet<EventId> = events.iter().map(|e| e.id).collect();
+        Ok(events
+            .iter()
+            .filter(|e| {
+                let (target, group) = match classify(e) {
+                    Some(Post::Reply { thread, .. }) => (thread, index_group(e)),
+                    Some(Post::LooseReply { parent, group }) => (parent, Some(group)),
+                    _ => return false,
+                };
+                !stored.contains(&target)
+                    && prefix.is_none_or(|p| group.is_some_and(|g| g.is_within(p)))
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// The top-level names of groups with Kremvax posts stored.
+    async fn indexed_tops(&self) -> Result<Vec<GroupName>> {
+        let events = self.store.comments().await?;
+        let tops: BTreeSet<GroupName> = kremvax_core::activity(&events, Timestamp::now())
+            .into_iter()
+            .filter(|(_, a)| a.indexed)
+            .map(|(g, _)| g.top())
+            .collect();
+        Ok(tops.into_iter().collect())
+    }
+
+    /// Groups under `prefix` (or every group) with posts stored locally,
+    /// and subscribed groups, with how active each is. Posts written in
+    /// the last `recent_days` days count as recent. Reads only the local
+    /// store.
+    ///
+    /// Groups go in [`BrowseList::groups`] when any of their posts carries
+    /// index tags, which Kremvax writes; otherwise in
+    /// [`BrowseList::other_clients`]. Subscribed groups with no posts yet
+    /// are in `groups`.
+    pub async fn browse(&self, prefix: Option<&GroupName>, recent_days: u64) -> Result<BrowseList> {
+        let recent = back(Timestamp::now(), recent_days.saturating_mul(DAY));
+        let events = self.store.comments().await?;
+        let mut activity = kremvax_core::activity(&events, recent);
+        let subscribed: HashSet<GroupName> = self.subscriptions()?.into_iter().collect();
+        for group in &subscribed {
+            activity.entry(group.clone()).or_default();
+        }
+        let mut list = BrowseList {
+            recent_days,
+            groups: Vec::new(),
+            other_clients: Vec::new(),
+        };
+        for (group, activity) in activity {
+            if prefix.is_some_and(|p| !group.is_within(p)) {
+                continue;
+            }
+            let kremvax = activity.indexed || activity.posts == 0;
+            let entry = GroupActivity {
+                subscribed: subscribed.contains(&group),
+                group,
+                activity,
+            };
+            if kremvax {
+                list.groups.push(entry);
+            } else {
+                list.other_clients.push(entry);
+            }
+        }
+        Ok(list)
+    }
+}
+
+/// Running queries on every connected relay.
+struct Run<'a> {
+    kremvax: &'a Kremvax,
+    client: &'a Client,
+    opts: &'a SyncOptions,
+    relays: &'a mut [RelayReport],
+    new_authors: &'a mut HashSet<PublicKey>,
+}
+
+impl Run<'_> {
+    async fn queries(&mut self, queries: &[Query]) -> Result<()> {
+        for relay_report in self.relays.iter_mut().filter(|r| r.connected) {
+            let url = relay_report.url.clone();
+            let mut pass = RelayPass {
+                kremvax: self.kremvax,
+                client: self.client,
+                url: &url,
+                opts: self.opts,
+                report: relay_report,
+                new_authors: self.new_authors,
+            };
+            for query in queries {
+                scan_query(&mut pass, query).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ask every connected relay for the threads and parents `replies`
+    /// point to, where not stored.
+    async fn missing(&mut self, replies: &[Event]) -> Result<()> {
+        for relay_report in self.relays.iter_mut().filter(|r| r.connected) {
+            let url = relay_report.url.clone();
+            let mut pass = RelayPass {
+                kremvax: self.kremvax,
+                client: self.client,
+                url: &url,
+                opts: self.opts,
+                report: relay_report,
+                new_authors: self.new_authors,
+            };
+            pass.fetch_missing(replies.to_vec()).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Run one query against one relay, from its position, and store what
+/// is new.
+async fn scan_query(pass: &mut RelayPass<'_>, query: &Query) -> Result<()> {
+    let state = &pass.kremvax.state;
+    let since = match state.position(pass.url, &query.key)? {
+        Some(newest) => back(newest, DRIFT_SECS),
+        None => back(Timestamp::now(), query.window.as_secs()),
+    };
+    let (events, complete, capped) = pass
+        .fetch_up_to(query.filter.clone().since(since), query.limit)
+        .await;
+    pass.report.capped |= capped;
+    let got = pass.accept(events).await?;
+    if let (true, Some(newest)) = (complete, got.newest) {
+        state.advance_position(pass.url, &query.key, newest)?;
+    }
+    pass.fetch_missing(got.new_events).await
+}

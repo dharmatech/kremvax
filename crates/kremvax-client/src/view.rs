@@ -1,6 +1,6 @@
 //! Plain data for screens: what the CLI prints and the GUI will draw.
 
-use kremvax_core::GroupName;
+use kremvax_core::{Activity, GroupName};
 use nostr_sdk::prelude::*;
 
 /// Longest profile name shown.
@@ -126,6 +126,27 @@ pub struct GroupSummary {
     pub threads: usize,
     pub posts: usize,
     pub unread: usize,
+}
+
+/// A group in Browse, and how active it is.
+#[derive(Debug, Clone)]
+pub struct GroupActivity {
+    pub group: GroupName,
+    pub activity: Activity,
+    pub subscribed: bool,
+}
+
+/// What Browse shows: groups with posts stored locally, and subscribed
+/// groups, each list in name order.
+#[derive(Debug, Clone)]
+pub struct BrowseList {
+    /// Posts written in this many days count as recent.
+    pub recent_days: u64,
+    /// Groups with Kremvax posts (posts with index tags, spec 4.3), and
+    /// subscribed groups with no posts yet.
+    pub groups: Vec<GroupActivity>,
+    /// Groups with posts only from other Nostr clients.
+    pub other_clients: Vec<GroupActivity>,
 }
 
 /// One line of a newsreader-style thread list.

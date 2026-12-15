@@ -90,6 +90,22 @@ impl GroupName {
             .map(|(parent, _)| Self(parent.to_string()))
     }
 
+    /// Whether this group is `prefix` or a group under it: `comp.lang.lisp`
+    /// is within `comp` and `comp.lang`, but not within `com`.
+    pub fn is_within(&self, prefix: &GroupName) -> bool {
+        self.0
+            .strip_prefix(&prefix.0)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    }
+
+    /// The first component: `comp` for `comp.lang.lisp`.
+    pub fn top(&self) -> Self {
+        match self.0.split_once('.') {
+            Some((top, _)) => Self(top.to_string()),
+            None => self.clone(),
+        }
+    }
+
     /// This group and all its ancestors, outermost first:
     /// `comp`, `comp.lang`, `comp.lang.lisp`.
     pub fn lineage(&self) -> Vec<Self> {
@@ -185,5 +201,24 @@ mod tests {
         assert_eq!(names, ["comp", "comp.lang", "comp.lang.lisp"]);
         assert_eq!(g.parent().unwrap().as_str(), "comp.lang");
         assert_eq!(GroupName::parse("comp").unwrap().parent(), None);
+        assert_eq!(g.top().as_str(), "comp");
+        assert_eq!(g.parent().unwrap().parent().unwrap().top().as_str(), "comp");
+    }
+
+    #[test]
+    fn within_a_prefix() {
+        let g = GroupName::parse("comp.lang.lisp").unwrap();
+        for (prefix, expected) in [
+            ("comp", true),
+            ("comp.lang", true),
+            ("comp.lang.lisp", true),
+            ("com", false),
+            ("comp.lang.l", false),
+            ("comp.lang.lisp.cl", false),
+            ("rec", false),
+        ] {
+            let p = GroupName::parse(prefix).unwrap();
+            assert_eq!(g.is_within(&p), expected, "{prefix}");
+        }
     }
 }

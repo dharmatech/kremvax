@@ -1,6 +1,6 @@
 # Kremvax protocol spec
 
-Version 0.3, draft. Everything here may change.
+Version 0.4, draft. Everything here may change.
 
 This document says exactly which Nostr events Kremvax creates, and how
 Kremvax reads events created by other clients. It covers the protocol only:
@@ -82,6 +82,44 @@ is `comp.lang`, whose parent is `comp`.
   own as well as subgroups.
 - Who curates the hierarchy (directories of recommended groups) is left for
   a later version. See section 10.
+
+**Exploring.** Only posts show that a group exists, so a client finds
+groups, and sees how active they are, by fetching posts from groups the
+user doesn't subscribe to. Kremvax calls this a *scan*:
+
+- A scan of part of the hierarchy, such as `comp`, asks each relay for
+  everything under it by its index tag (section 4.3), and for the threads
+  in the group `comp` itself, which also finds threads from clients that
+  write no index tags (section 6).
+- No query lists every top-level name. To scan everything, a client asks
+  for every post rooted at a hashtag (`"#K": ["#"]`): every thread, from
+  any client, and replies in strict NIP-22 style. That query has no
+  natural bound, so a client SHOULD limit it; Kremvax looks back 30 days
+  and takes at most 2,000 posts from each relay. Kremvax replies don't
+  match it (their `K` is `1111`), so Kremvax then scans each top-level
+  name that has Kremvax posts.
+- What a scan fetches is classified (section 5.2) and stored like synced
+  posts (section 7), so a group can be read, and answered, before
+  subscribing.
+
+A group's activity is computed from the posts stored locally, never
+taken from a count someone else publishes. Kremvax shows, for each group,
+the threads and posts in the last 30 days and in all, how many people
+posted, and when the last post was written. A reply whose thread is not
+stored counts under the group its index tags name until the thread
+arrives; meanwhile the client tries to fetch the thread by id (section
+5.3).
+
+**Groups from other clients.** Other Nostr clients post to hashtag groups
+too, mostly under single words such as `asknostr`. They are groups like
+any other: their threads can be read and answered. A post *carries index
+tags* when its `t` tags are exactly those of section 4.3 for its group:
+one for the group and one for each ancestor, and no others. (Clients
+that add a `t` tag for every hashtag in a post's text may include the
+group's own name among others.) Kremvax lists a group with its own
+groups when any of its stored posts carries index tags, and lists the
+rest apart, as groups from other clients. Neither the shape of a name
+(a single word is a valid name) nor a NIP-89 `client` tag decides this.
 
 ## 4. Events Kremvax creates
 
@@ -246,7 +284,10 @@ For a kind 1111 event:
 1. **Thread:** it has an `I` tag holding a valid group identifier, and no
    `E` or `e` tag.
 2. **Reply:** it has an `E` tag. Its thread is the `E` id. Its parent is
-   the first `e` tag if present, otherwise the `E` id.
+   the first `e` tag if present, otherwise the `E` id. If its `K` tag
+   names an event kind other than 1111, it is a comment on something
+   else, such as a note or an article, and is ignored: a thread is always
+   kind 1111.
 3. **Reply written in strict NIP-22 style:** some clients keep the group as
    the root of every reply, writing an `I` tag for the group and an `e`
    tag for the parent, with no `E` tag. Kremvax treats such an event as a
@@ -255,7 +296,8 @@ For a kind 1111 event:
 4. **Anything else** is not part of a Kremvax discussion and is ignored.
 
 The `K`, `k`, `i`, `P` and `p` tags are written by Kremvax but not required
-when reading, since some clients omit them.
+when reading, since some clients omit them. A `K` tag that is present is
+checked, as in rule 2.
 
 ### 5.3 Building a thread tree
 
@@ -309,6 +351,7 @@ relays limit filter sizes. Long results come in pages (section 7).
 | New threads in a group | `{"kinds": [1111], "#I": ["#comp.lang.lisp"], "since": T}` |
 | New replies to known threads | `{"kinds": [1111], "#E": ["<thread-id>", ...], "since": T}` |
 | Everything under part of the hierarchy | `{"kinds": [1111], "#t": ["comp.lang"], "since": T}` |
+| Everything rooted at a hashtag, from any client | `{"kinds": [1111], "#K": ["#"], "since": T}` |
 | Fetch posts by id | `{"ids": ["<id>", ...]}` |
 | Profiles | `{"kinds": [0], "authors": ["<pubkey>", ...]}` |
 | Deletion requests | `{"kinds": [5], "#e": ["<post-id>", ...]}` |
@@ -316,14 +359,22 @@ relays limit filter sizes. Long results come in pages (section 7).
 Syncing a subscribed group uses the first two filters, then asks for
 deletion requests naming the group's posts. Afterwards it fetches by id
 any thread or parent that a new reply points to but that is not stored
-(section 5.3), and the profiles of people who wrote new posts. The third
-filter is for exploring the hierarchy, and for catching replies to
-threads the client has never seen.
+(section 5.3), and the profiles of people who wrote new posts.
+
+Scanning (section 3.3) a prefix such as `comp` uses the "everything
+under" filter for `comp` and the "new threads" filter for the group
+`comp`. Scanning everything uses the "rooted at a hashtag" filter, then
+the "everything under" filter for each top-level name with Kremvax
+posts. Scans, too, fetch missing threads and the profiles of new
+authors; a reply whose thread is still missing is asked about again at
+the next scan.
 
 The "new threads" filter also returns replies written in strict NIP-22
 style (section 5.2, rule 3), because they carry the group's `I` tag. The
 "everything under" filter can return unrelated posts that use the same
-hashtag. Every result must therefore be classified as in section 5.2.
+hashtag, such as comments on notes, and the "rooted at a hashtag" filter
+returns posts in every group. Every result must therefore be classified
+as in section 5.2.
 
 ## 7. Local-first behavior
 
@@ -342,6 +393,9 @@ hashtag. Every result must therefore be classified as in section 5.2.
   Duplicates are dropped by id.
   - Kremvax keeps one position per relay, group and query: new threads
     (`#I`), replies (`#E`) and deletion requests (`#e`).
+  - Scans keep one per relay and query too: everything under a prefix
+    (`#t`), the prefix's own threads (the same position as sync's "new
+    threads"), and everything rooted at a hashtag (`#K`).
   - A position moves only when the relay finished answering (sent EOSE)
     in time, and never past the time of the sync.
   - A thread the relay has not been asked about before, such as one first
@@ -356,7 +410,8 @@ hashtag. Every result must therefore be classified as in section 5.2.
   than 20. If a page brings nothing new, every event in that second has
   been seen; step past it with `until` one second earlier.
 - The first sync of a group asks for a limited recent window: Kremvax uses
-  the last 30 days.
+  the last 30 days. The first scan of a prefix looks back 90 days, and
+  the scan of everything 30 days (section 3.3).
 - The client never discards its user's own posts, or threads its user took
   part in. A retention policy for everything else comes in a later phase.
 
