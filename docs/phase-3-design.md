@@ -4,8 +4,8 @@ Date: 2026-12-14. Status: a proposal, with decisions 8 and 9 (section
 7) made on 2026-12-14. Step 3a is built, with Browse as a foldable
 tree of groups. On 2026-12-15, step 3b was replaced by the trust
 roadmap in section 8, which also changes decision 4; its step 1,
-muting, is built and waiting to be tried. 3c and 3d wait. The survey
-program is in
+muting, was built and tried on 2026-12-15, and step 2 is next. 3c and
+3d wait. The survey program is in
 `spikes/discovery`; its full output is summarized in section 1 and the
 appendix.
 

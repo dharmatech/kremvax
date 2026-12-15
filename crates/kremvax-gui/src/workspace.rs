@@ -1922,7 +1922,7 @@ fn render_post(
             .text_sm()
             .text_color(theme.muted_foreground)
             .child(format!(
-                "You muted {}. Show the post with the button above.",
+                "You muted {}. Show reveals the post.",
                 post.author.name
             ))
             .into_any_element(),
