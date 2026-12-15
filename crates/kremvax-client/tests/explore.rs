@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::*;
 use kremvax_client::kremvax_core::{reply, thread};
 use kremvax_client::{
-    BrowseList, GroupActivity, GroupName, Kremvax, Paths, ScanOptions, ScanReport,
+    Activity, BrowseList, GroupName, GroupNode, Kremvax, Paths, ScanOptions, ScanReport,
 };
 use nostr_sdk::prelude::*;
 use tempfile::TempDir;
@@ -77,15 +77,22 @@ fn comment_on_note(hashtag: &str, keys: &Keys) -> (Event, Event) {
     (note, comment)
 }
 
-fn names(list: &[GroupActivity]) -> Vec<&str> {
-    list.iter().map(|g| g.group.as_str()).collect()
+/// The groups in a tree, leaving out names that are only branches.
+fn names(tree: &[GroupNode]) -> Vec<&str> {
+    tree.iter()
+        .flat_map(|n| n.walk())
+        .filter(|n| n.own.is_some())
+        .map(|n| n.group.as_str())
+        .collect()
 }
 
-fn find<'a>(list: &'a BrowseList, group: &str) -> &'a GroupActivity {
-    list.groups
-        .iter()
-        .chain(&list.other_clients)
-        .find(|g| g.group.as_str() == group)
+fn tops(tree: &[GroupNode]) -> Vec<&str> {
+    tree.iter().map(|n| n.group.as_str()).collect()
+}
+
+fn find<'a>(list: &'a BrowseList, group: &str) -> &'a Activity {
+    list.find(&name(group))
+        .and_then(|(n, _)| n.own.as_ref())
         .unwrap_or_else(|| panic!("{group} is not listed"))
 }
 
@@ -138,7 +145,12 @@ async fn scan_a_prefix_on_two_relays_and_browse_it() {
         ["comp.lang", "comp.lang.lisp", "comp.os.plan9"]
     );
     assert!(list.other_clients.is_empty());
-    let busy = &find(&list, "comp.lang.lisp").activity;
+    assert_eq!(tops(&list.groups), ["comp"]);
+    let comp = &list.groups[0];
+    assert_eq!(tops(&comp.children), ["comp.lang", "comp.os"]);
+    assert_eq!((comp.own.as_ref(), comp.groups), (None, 3));
+    assert_eq!((comp.total.posts, comp.total.people()), (5, 2));
+    let busy = find(&list, "comp.lang.lisp");
     assert_eq!(
         (
             busy.threads,
@@ -148,11 +160,11 @@ async fn scan_a_prefix_on_two_relays_and_browse_it() {
         ),
         (1, 1, 3, 3)
     );
-    assert_eq!(busy.people, 2);
+    assert_eq!(busy.people(), 2);
     assert_eq!(busy.last_post_at, Some(r2.created_at));
-    let old = &find(&list, "comp.lang").activity;
+    let old = find(&list, "comp.lang");
     assert_eq!((old.threads, old.recent_threads, old.posts), (1, 0, 1));
-    assert!(list.groups.iter().all(|g| !g.subscribed));
+    assert!(list.subscribed.is_empty());
 
     // Peek: the threads read from the store, without subscribing.
     let threads = alice.threads(&name("comp.lang.lisp")).await.unwrap();
@@ -169,9 +181,10 @@ async fn scan_a_prefix_on_two_relays_and_browse_it() {
         names(&list.groups),
         ["comp.lang", "comp.lang.forth", "comp.lang.lisp"]
     );
-    assert!(find(&list, "comp.lang.lisp").subscribed);
-    assert_eq!(find(&list, "comp.lang.forth").activity.posts, 0);
-    assert_eq!(find(&list, "comp.lang.forth").activity.last_post_at, None);
+    assert_eq!(tops(&list.groups), ["comp.lang"]);
+    assert!(list.subscribed.contains(&name("comp.lang.lisp")));
+    assert_eq!(find(&list, "comp.lang.forth").posts, 0);
+    assert_eq!(find(&list, "comp.lang.forth").last_post_at, None);
 }
 
 #[tokio::test]
@@ -205,11 +218,13 @@ async fn scan_everything_splits_off_groups_from_other_clients() {
         &carol,
         HOUR,
     );
+    // Another client's group that is also a branch above Kremvax groups.
+    let nostr = foreign_thread("nostr", &["nostr", "bitcoin"], &dave, 4 * HOUR);
     // Too old for the scan of everything.
     let stale = foreign_thread("foodstr", &[], &dave, 40 * DAY);
     let (note, collision) = comment_on_note("nostr", &dave);
     for e in [
-        &kremvax, &answer, &test, &asknostr, &xmr, &strict, &stale, &note, &collision,
+        &kremvax, &answer, &test, &asknostr, &xmr, &strict, &nostr, &stale, &note, &collision,
     ] {
         relay.add_event(e.clone()).await.unwrap();
     }
@@ -221,16 +236,27 @@ async fn scan_everything_splits_off_groups_from_other_clients() {
     assert_eq!(report.prefixes, [name("nostr"), name("test")]);
     assert!(!report.relays[0].capped);
     assert_eq!(
-        report.relays[0].new, 6,
-        "five posts rooted at a hashtag, then the reply under nostr"
+        report.relays[0].new, 7,
+        "six posts rooted at a hashtag, then the reply under nostr"
     );
 
     let list = alice.browse(None, 30).await.unwrap();
-    assert_eq!(names(&list.groups), ["nostr.apps.kremvax", "test.kremvax"]);
+    assert_eq!(
+        names(&list.groups),
+        ["nostr", "nostr.apps.kremvax", "test.kremvax"]
+    );
+    assert_eq!(tops(&list.groups), ["nostr", "test"]);
     assert_eq!(names(&list.other_clients), ["asknostr", "xmr"]);
-    assert_eq!(find(&list, "nostr.apps.kremvax").activity.posts, 2);
-    assert_eq!(find(&list, "asknostr").activity.posts, 2);
-    assert_eq!(find(&list, "asknostr").activity.people, 2);
+    // nostr has only other clients' posts, but stays above its Kremvax
+    // groups rather than being listed twice.
+    let (node, other) = list.find(&name("nostr")).unwrap();
+    assert!(!other);
+    assert!(!node.own.as_ref().unwrap().indexed);
+    assert_eq!((node.total.posts, node.groups), (3, 2));
+    assert_eq!(find(&list, "nostr.apps.kremvax").posts, 2);
+    assert_eq!(find(&list, "asknostr").posts, 2);
+    assert_eq!(find(&list, "asknostr").people(), 2);
+    assert!(list.find(&name("xmr")).unwrap().1);
 
     // A group from another client can be read like any other.
     let view = alice.thread(&strict.id).await.unwrap();
@@ -245,7 +271,7 @@ async fn scan_everything_splits_off_groups_from_other_clients() {
     let list = alice.browse(None, 30).await.unwrap();
     assert_eq!(
         names(&list.groups),
-        ["asknostr", "nostr.apps.kremvax", "test.kremvax"]
+        ["asknostr", "nostr", "nostr.apps.kremvax", "test.kremvax"]
     );
     assert_eq!(names(&list.other_clients), ["xmr"]);
 }
@@ -276,7 +302,7 @@ async fn a_reply_counts_by_its_index_tags_until_its_thread_arrives() {
     let alice = reader(&dir, "alice", std::slice::from_ref(&url)).await;
     scan(&alice, Some("comp")).await;
     let list = alice.browse(None, 30).await.unwrap();
-    let a = &find(&list, "comp.lang.lisp").activity;
+    let a = find(&list, "comp.lang.lisp");
     assert_eq!(
         (a.threads, a.posts, a.recent_threads, a.recent_posts),
         (1, 3, 0, 2)
@@ -286,7 +312,7 @@ async fn a_reply_counts_by_its_index_tags_until_its_thread_arrives() {
     relay.add_event(lost.clone()).await.unwrap();
     scan(&alice, Some("comp")).await;
     let list = alice.browse(None, 30).await.unwrap();
-    let a = &find(&list, "comp.lang.lisp").activity;
+    let a = find(&list, "comp.lang.lisp");
     assert_eq!((a.threads, a.posts, a.recent_threads), (2, 4, 1));
 }
 

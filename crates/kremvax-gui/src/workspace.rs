@@ -2,9 +2,10 @@
 //! thread (or the compose and settings panes) in three columns, with the
 //! sync status underneath.
 //!
-//! The left column shows either the subscribed groups or Browse: every
-//! group seen so far, with how active it is, and the groups of other
-//! Nostr clients folded underneath. Selecting a group in Browse shows its
+//! The left column shows either the subscribed groups or Browse: the
+//! tree of every group seen so far, with how active each is, and the
+//! groups of other Nostr clients folded underneath. Branches start folded
+//! and count everything under them. Selecting a group in Browse shows its
 //! threads without subscribing (a peek), scanning it first if it has not
 //! been scanned since Kremvax started.
 
@@ -25,7 +26,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
-    Author, BrowseList, EventId, GroupActivity, GroupName, GroupSummary, OutboxEntry, PostView,
+    Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, OutboxEntry, PostView,
     ScanReport, SyncReport, ThreadSummary, ThreadView, Timestamp, text, view,
 };
 
@@ -44,6 +45,8 @@ const MAX_BODY_WIDTH: f32 = 760.0;
 const THREAD_ROW: f32 = 30.0;
 /// Posts written in this many days count as recent in Browse.
 const RECENT_DAYS: u64 = 30;
+/// Indentation per level of the Browse tree.
+const BROWSE_INDENT: f32 = 16.0;
 
 pub struct Workspace {
     backend: Backend,
@@ -104,6 +107,8 @@ struct BrowseState {
     last: Option<LastScan>,
     /// The Other clients section is unfolded.
     other_open: bool,
+    /// Branches unfolded in either tree.
+    open: HashSet<GroupName>,
 }
 
 enum LastScan {
@@ -282,9 +287,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Show Browse. The first time, scan every group as well.
+    /// Show Browse, unfolded down to the selected group. The first time,
+    /// scan every group as well.
     fn show_browse(&mut self, cx: &mut Context<Self>) {
         self.sidebar = Sidebar::Browse;
+        if let Some(group) = &self.group {
+            let mut above = group.lineage();
+            above.pop();
+            self.browse.open.extend(above);
+        }
         self.refresh_browse(cx);
         if !self.browse.scanned_everything {
             self.start_scan(None, cx);
@@ -371,15 +382,41 @@ impl Workspace {
         self.select_group(group, cx);
     }
 
-    /// The selected group's entry in Browse, and whether it is among the
-    /// other clients' groups.
-    fn browsed(&self, group: &GroupName) -> Option<(&GroupActivity, bool)> {
-        let list = self.browse.list.as_ref()?;
-        let find = |l: &'_ [GroupActivity]| l.iter().position(|g| &g.group == group);
-        if let Some(i) = find(&list.groups) {
-            return Some((&list.groups[i], false));
+    /// A group's place in Browse, and whether it is among the other
+    /// clients' groups.
+    fn browsed(&self, group: &GroupName) -> Option<(&GroupNode, bool)> {
+        self.browse.list.as_ref()?.find(group)
+    }
+
+    fn toggle_branch(&mut self, group: GroupName, cx: &mut Context<Self>) {
+        if !self.browse.open.remove(&group) {
+            self.browse.open.insert(group);
         }
-        find(&list.other_clients).map(|i| (&list.other_clients[i], true))
+        cx.notify();
+    }
+
+    /// The Browse lines for `tree`: each name, compacted (see
+    /// [`GroupNode::compact`]), followed by the lines under it when it is
+    /// unfolded. Each comes with its depth and its name relative to the
+    /// line above it.
+    fn browse_rows<'a>(
+        &self,
+        tree: &'a [GroupNode],
+        parent: Option<&GroupName>,
+        depth: usize,
+        out: &mut Vec<(&'a GroupNode, usize, &'a str)>,
+    ) {
+        for node in tree {
+            let node = node.compact();
+            let label = match parent {
+                Some(p) => &node.group.as_str()[p.as_str().len() + 1..],
+                None => node.group.as_str(),
+            };
+            out.push((node, depth, label));
+            if !node.children.is_empty() && self.browse.open.contains(&node.group) {
+                self.browse_rows(&node.children, Some(&node.group), depth + 1, out);
+            }
+        }
     }
 
     fn select_group(&mut self, group: GroupName, cx: &mut Context<Self>) {
@@ -870,7 +907,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Every group seen so far, then the other clients' groups, folded.
+    /// The tree of every group seen so far, then the other clients'
+    /// groups, folded.
     fn render_browse(&self, cx: &mut Context<Self>) -> AnyElement {
         let (muted, foreground, border) = {
             let theme = cx.theme();
@@ -884,7 +922,7 @@ impl Workspace {
             .overflow_y_scroll();
         match &b.list {
             None => list = list.child(ui::hint("Reading the groups stored here…", cx).px_3()),
-            Some(l) if l.groups.is_empty() && l.other_clients.is_empty() => {
+            Some(l) if l.is_empty() => {
                 list = list.child(
                     ui::hint(
                         if b.scanning {
@@ -899,10 +937,20 @@ impl Workspace {
             }
             Some(l) => {
                 let days = l.recent_days;
-                for (i, g) in l.groups.iter().enumerate() {
-                    list = list.child(self.render_browse_row(("browse", i), g, days, cx));
+                let mut rows = Vec::new();
+                self.browse_rows(&l.groups, None, 0, &mut rows);
+                for (i, (node, depth, label)) in rows.into_iter().enumerate() {
+                    list = list.child(self.render_browse_row(
+                        ("browse", i),
+                        node,
+                        depth,
+                        label,
+                        days,
+                        cx,
+                    ));
                 }
-                if !l.other_clients.is_empty() {
+                let others: usize = l.other_clients.iter().map(|n| n.groups).sum();
+                if others > 0 {
                     let open = b.other_open;
                     list = list.child(
                         h_flex()
@@ -922,7 +970,7 @@ impl Workspace {
                             } else {
                                 IconName::ChevronRight
                             }))
-                            .child(format!("Other clients ({})", l.other_clients.len()))
+                            .child(format!("Other clients ({others})"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.browse.other_open = !this.browse.other_open;
                                 cx.notify();
@@ -934,8 +982,17 @@ impl Workspace {
                                 .px_3()
                                 .pb_1(),
                         );
-                        for (i, g) in l.other_clients.iter().enumerate() {
-                            list = list.child(self.render_browse_row(("other", i), g, days, cx));
+                        let mut rows = Vec::new();
+                        self.browse_rows(&l.other_clients, None, 0, &mut rows);
+                        for (i, (node, depth, label)) in rows.into_iter().enumerate() {
+                            list = list.child(self.render_browse_row(
+                                ("other", i),
+                                node,
+                                depth,
+                                label,
+                                days,
+                                cx,
+                            ));
                         }
                     }
                 }
@@ -993,46 +1050,99 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// A line in Browse. A branch says how many groups it holds and
+    /// counts the posts under it (leaving out people, to fit); its chevron
+    /// folds and unfolds it. Selecting a line peeks at that group and
+    /// unfolds it.
     fn render_browse_row(
         &self,
         id: impl Into<ElementId>,
-        g: &GroupActivity,
+        node: &GroupNode,
+        depth: usize,
+        label: &str,
         days: u64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let selected = self.group.as_ref() == Some(&g.group);
-        let group = g.group.clone();
-        v_flex()
+        let selected = self.group.as_ref() == Some(&node.group);
+        let subscribed = self
+            .browse
+            .list
+            .as_ref()
+            .is_some_and(|l| l.subscribed.contains(&node.group));
+        let branch = !node.children.is_empty();
+        let open = branch && self.browse.open.contains(&node.group);
+        let brief = if branch {
+            ui::branch_brief(&node.total, node.groups, days)
+        } else {
+            ui::activity_brief(&node.total, days)
+        };
+        let toggle = node.group.clone();
+        let chevron = div()
+            .id("chevron")
+            .flex_none()
+            .w(px(16.))
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .text_color(theme.muted_foreground)
+            .when(branch, |d| {
+                d.cursor_pointer()
+                    .hover(|d| d.text_color(theme.foreground).bg(theme.list_hover))
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .small(),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_branch(toggle.clone(), cx);
+                    }))
+            });
+        let group = node.group.clone();
+        h_flex()
             .id(id)
-            .px_3()
+            .pl(px(8. + depth as f32 * BROWSE_INDENT))
+            .pr_3()
             .py_1()
+            .gap_1()
+            .items_start()
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.list_active))
             .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
+            .child(chevron)
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
+                            .when(subscribed, |row| {
+                                row.child(ui::tag("subscribed", theme.primary))
+                            }),
+                    )
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .text_xs()
                             .truncate()
-                            .child(g.group.to_string()),
-                    )
-                    .when(g.subscribed, |row| {
-                        row.child(ui::tag("subscribed", theme.primary))
-                    }),
+                            .text_color(theme.muted_foreground)
+                            .child(brief),
+                    ),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .truncate()
-                    .text_color(theme.muted_foreground)
-                    .child(ui::activity_brief(&g.activity, days)),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.peek(group.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if branch {
+                    this.browse.open.insert(group.clone());
+                }
+                this.peek(group.clone(), cx);
+            }))
             .into_any_element()
     }
 
@@ -1054,18 +1164,42 @@ impl Workspace {
         };
         let summary = self.groups.iter().find(|g| g.group == group);
         let subscribed = summary.is_some();
-        let browsed = self.browsed(&group);
+        let browsed = self.browsed(&group).map(|(node, _)| node);
+        let own = browsed.and_then(|node| node.own.as_ref());
         let mut counts = match (summary, browsed) {
             (Some(s), _) => format!("{}, {} new", ui::plural(s.threads, "thread"), s.unread),
-            (None, Some((g, _))) => ui::activity_line(&g.activity, RECENT_DAYS),
+            // A name that is only a branch is described by what is under it.
+            (None, Some(_)) => own.map_or_else(String::new, |a| ui::activity_line(a, RECENT_DAYS)),
             (None, None) => String::new(),
         };
-        if let Some((_, true)) = browsed {
-            if !counts.is_empty() && !counts.ends_with('.') {
-                counts.push('.');
+        if let Some(node) = browsed {
+            let under = node.groups - usize::from(node.own.is_some());
+            if under > 0 {
+                ui::add_sentence(
+                    &mut counts,
+                    &format!("{} under it.", ui::plural(under, "group")),
+                );
             }
-            counts.push_str(" Posts here come from other Nostr clients.");
         }
+        if own.is_some_and(|a| a.posts > 0 && !a.indexed) {
+            ui::add_sentence(&mut counts, "Posts here come from other Nostr clients.");
+        }
+        let scanning = self.browse.scanning;
+        let scan = (self.sidebar == Sidebar::Browse).then(|| {
+            Button::new("scan-group")
+                .xsmall()
+                .ghost()
+                .label("Scan")
+                .tooltip(format!(
+                    "Look on your relays for new posts in {group} and the groups under it"
+                ))
+                .loading(scanning)
+                .disabled(scanning)
+                .on_click(cx.listener({
+                    let group = group.clone();
+                    move |this, _, _, cx| this.start_scan(Some(group.clone()), cx)
+                }))
+        });
         let button = if subscribed {
             Button::new("unsubscribe")
                 .xsmall()
@@ -1104,6 +1238,7 @@ impl Workspace {
                     )
                     .child(ui::hint(counts, cx)),
             )
+            .children(scan)
             .child(button);
         let columns = h_flex()
             .px_3()
@@ -1120,10 +1255,15 @@ impl Workspace {
             .child(div().w(px(44.)).text_right().child("Replies"))
             .child(div().w(px(80.)).text_right().child("Latest"));
         let body = if self.threads.is_empty() {
-            let empty = match (subscribed, self.browse.scanning) {
-                (true, _) => "No threads here yet. Sync to fetch posts, or start a thread.",
-                (false, true) => "Looking for this group's threads on your relays…",
-                (false, false) => {
+            let only_a_branch = browsed.is_some_and(|node| node.own.is_none());
+            let empty = match (subscribed, self.browse.scanning, only_a_branch) {
+                (true, _, _) => "No threads here yet. Sync to fetch posts, or start a thread.",
+                (false, true, _) => "Looking for this group's threads on your relays…",
+                (false, false, true) => {
+                    "No threads in this group itself: the posts are in the groups \
+                     under it."
+                }
+                (false, false, false) => {
                     "No threads stored for this group. Scan your relays to look \
                                    for some, or start a thread."
                 }

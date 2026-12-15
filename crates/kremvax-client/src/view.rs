@@ -1,6 +1,8 @@
 //! Plain data for screens: what the CLI prints and the GUI will draw.
 
-use kremvax_core::{Activity, GroupName};
+use std::collections::BTreeSet;
+
+use kremvax_core::{GroupName, GroupNode};
 use nostr_sdk::prelude::*;
 
 /// Longest profile name shown.
@@ -128,25 +130,36 @@ pub struct GroupSummary {
     pub unread: usize,
 }
 
-/// A group in Browse, and how active it is.
-#[derive(Debug, Clone)]
-pub struct GroupActivity {
-    pub group: GroupName,
-    pub activity: Activity,
-    pub subscribed: bool,
-}
-
-/// What Browse shows: groups with posts stored locally, and subscribed
-/// groups, each list in name order.
+/// What Browse shows: the groups with posts stored locally, and the
+/// subscribed groups, each as a tree of names (spec section 3).
 #[derive(Debug, Clone)]
 pub struct BrowseList {
     /// Posts written in this many days count as recent.
     pub recent_days: u64,
-    /// Groups with Kremvax posts (posts with index tags, spec 4.3), and
-    /// subscribed groups with no posts yet.
-    pub groups: Vec<GroupActivity>,
+    /// Groups with Kremvax posts (posts with index tags, spec 4.3),
+    /// subscribed groups with no posts yet, and the branches above them.
+    pub groups: Vec<GroupNode>,
     /// Groups with posts only from other Nostr clients.
-    pub other_clients: Vec<GroupActivity>,
+    pub other_clients: Vec<GroupNode>,
+    /// The groups you subscribe to.
+    pub subscribed: BTreeSet<GroupName>,
+}
+
+impl BrowseList {
+    /// The node for `group`, and whether it is among the other clients'
+    /// groups. Looks in [`Self::groups`] first: a name can be a branch in
+    /// both trees.
+    pub fn find(&self, group: &GroupName) -> Option<(&GroupNode, bool)> {
+        kremvax_core::hierarchy::find(&self.groups, group)
+            .map(|n| (n, false))
+            .or_else(|| {
+                kremvax_core::hierarchy::find(&self.other_clients, group).map(|n| (n, true))
+            })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty() && self.other_clients.is_empty()
+    }
 }
 
 /// One line of a newsreader-style thread list.

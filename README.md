@@ -128,13 +128,15 @@ screen says so; to stay private, remove them and add
 
 - **Groups** (left): **Subscribed** lists your groups; subscribe by
   typing a name such as `comp.lang.lisp`. The count is how many posts
-  you haven't read. **Browse** lists every group seen on your relays,
-  alphabetically, with its posts and people in the last 30 days; it
-  scans your relays the first time you open it (scanning only reads),
-  and **Scan relays** looks again. Groups written by other Nostr
-  clients, such as Amethyst's `asknostr`, are folded under **Other
-  clients** at the end. Choosing a group shows its threads without
-  subscribing, with a **Subscribe** button.
+  you haven't read. **Browse** shows every group seen on your relays as
+  a tree, with its posts and people in the last 30 days. Branches such
+  as `comp` start folded and count everything under them; the chevron
+  unfolds one. Browse scans your relays the first time you open it
+  (scanning only reads), and **Scan relays** looks again. Groups
+  written by other Nostr clients, such as Amethyst's `asknostr`, are
+  folded under **Other clients** at the end. Choosing a group shows its
+  threads without subscribing, with **Subscribe**, and **Scan** to look
+  again in that group and the groups under it.
 - **Threads** (middle): newest activity first. A dot marks threads with
   posts you haven't read.
 - **The thread** (right): the whole discussion as a tree. Posts are
@@ -184,10 +186,11 @@ Without `--relay`, `kremvax init` starts you on two public relays,
 can be read by anyone. Change the list with `kremvax relay add` and
 `kremvax relay remove`.
 
-To find groups, `kremvax browse --scan` looks on your relays and lists
-what it found: threads and posts in the last 30 days and in all,
-people, and the latest post. `kremvax browse comp` lists only the groups
-under `comp`, and `kremvax threads GROUP` shows a group's threads
+To find groups, `kremvax browse --scan` looks on your relays and shows
+what it found as a tree: threads and posts in the last 30 days and in
+all, people, and the latest post, with each branch counting the groups
+under it. `kremvax browse comp` shows only the branch under `comp`, and
+`kremvax threads GROUP` shows a group's threads
 before you subscribe. Scanning only reads; it never sends your outbox.
 
 `kremvax help` lists every command. Reading never needs the network:

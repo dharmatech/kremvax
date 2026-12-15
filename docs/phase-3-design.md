@@ -1,8 +1,8 @@
 # Phase 3 design: hierarchy, discovery and spam defense
 
 Date: 2026-12-14. Status: a proposal, with decisions 8 and 9 (section
-7) made on 2026-12-14. Step 3a is being built, starting with a flat
-list of groups; the rest waits. The survey program is in
+7) made on 2026-12-14. Step 3a is built, with Browse as a foldable
+tree of groups; the rest waits. The survey program is in
 `spikes/discovery`; its full output is summarized in section 1 and the
 appendix.
 
@@ -141,6 +141,15 @@ query per relay finds everything under any prefix:
   itself (`#I`), sharing sync's position for that query, so groups from
   clients that write no index tags can be scanned too. A reply whose
   thread is still missing is asked about again at the next scan.
+- As built, Browse: the tree comes from `kremvax_core::hierarchy`. A
+  branch line counts everything under it and says how many groups that
+  is. A name that is only a branch with one name under it is not drawn
+  on its own line, so `rec.music.bach` shows as one line until a second
+  group appears under `rec`. Branches start folded. A group from other
+  clients that has Kremvax groups under it (on public relays, `nostr`
+  could be one) stays in the main tree as their branch rather than
+  being listed twice. Selecting a group shows a Scan button for it and
+  the groups under it. There is no filter box yet.
 
 **Browse** reads only the local store. It groups every stored thread
 and reply by group name, and builds the tree from the names: if
@@ -616,7 +625,8 @@ relay, including the starter directory, waits for your OK.
    **Decided 2026-12-14:** build 3a only for now, and choose the next
    step after using it. Within 3a, first a flat alphabetical list of
    groups with their counts and peek-before-subscribe, then the
-   foldable tree once the list has been tried.
+   foldable tree once the list has been tried. The list was tried on
+   2026-12-14 and the tree followed.
 9. **The "other groups" scan:** show single-word hashtag groups from
    other clients under their own branch (recommended), or leave them
    out of Browse.

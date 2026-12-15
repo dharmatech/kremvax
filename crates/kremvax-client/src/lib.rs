@@ -27,7 +27,7 @@ use kremvax_core::tree::MAX_DEPTH;
 use kremvax_core::{Post, ThreadTree, classify, display_subject, subject_tag};
 use nostr_sdk::prelude::*;
 
-pub use kremvax_core::{self, Activity, GroupName};
+pub use kremvax_core::{self, Activity, GroupName, GroupNode};
 pub use nostr_sdk;
 pub use nostr_sdk::prelude::{Event, EventId, Metadata, PublicKey, RelayUrl, Timestamp};
 
@@ -38,9 +38,7 @@ pub use crate::explore::{ScanOptions, ScanReport};
 pub use crate::paths::Paths;
 pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport};
-pub use crate::view::{
-    Author, BrowseList, GroupActivity, GroupSummary, PostView, ThreadSummary, ThreadView,
-};
+pub use crate::view::{Author, BrowseList, GroupSummary, PostView, ThreadSummary, ThreadView};
 
 use crate::state::State;
 use crate::store::Store;

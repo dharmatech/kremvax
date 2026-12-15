@@ -6,10 +6,12 @@
 
 pub mod activity;
 pub mod group;
+pub mod hierarchy;
 pub mod post;
 pub mod tree;
 
 pub use activity::{Activity, activity, index_group};
 pub use group::{GroupName, GroupNameError};
+pub use hierarchy::{GroupNode, hierarchy};
 pub use post::{Post, ReplyError, classify, display_subject, reply, subject_tag, thread};
 pub use tree::{Line, Node, ThreadTree};

@@ -108,7 +108,9 @@ the threads and posts in the last 30 days and in all, how many people
 posted, and when the last post was written. A reply whose thread is not
 stored counts under the group its index tags name until the thread
 arrives; meanwhile the client tries to fetch the thread by id (section
-5.3).
+5.3). The groups form a tree of names: a name with groups under it is a
+branch even if nobody posted to it, and a branch's counts take in every
+group under it, each person counted once.
 
 **Groups from other clients.** Other Nostr clients post to hashtag groups
 too, mostly under single words such as `asknostr`. They are groups like
@@ -118,7 +120,9 @@ one for the group and one for each ancestor, and no others. (Clients
 that add a `t` tag for every hashtag in a post's text may include the
 group's own name among others.) Kremvax lists a group with its own
 groups when any of its stored posts carries index tags, and lists the
-rest apart, as groups from other clients. Neither the shape of a name
+rest apart, as groups from other clients; a group from other clients
+with Kremvax groups under it stays above them in the tree, as their
+branch. Neither the shape of a name
 (a single word is a valid name) nor a NIP-89 `client` tag decides this.
 
 ## 4. Events Kremvax creates

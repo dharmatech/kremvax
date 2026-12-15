@@ -2,7 +2,7 @@
 //! 3.3). A group exists only through its posts, so this is all a client
 //! can know about it: nobody keeps a count.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use nostr::prelude::*;
 
@@ -20,13 +20,32 @@ pub struct Activity {
     pub posts: usize,
     /// Posts written at or after the `recent` time.
     pub recent_posts: usize,
-    /// How many people posted.
-    pub people: usize,
+    /// Who posted.
+    pub authors: BTreeSet<PublicKey>,
     /// When the newest post was written. `None` when there are no posts.
     pub last_post_at: Option<Timestamp>,
     /// Some post in the group carries index tags (see [`index_group`]).
     /// Kremvax writes them; other clients don't.
     pub indexed: bool,
+}
+
+impl Activity {
+    /// How many people posted.
+    pub fn people(&self) -> usize {
+        self.authors.len()
+    }
+
+    /// Add `other`'s posts to these, as for a group and the groups under
+    /// it. Someone who posted in both counts once.
+    pub fn add(&mut self, other: &Activity) {
+        self.threads += other.threads;
+        self.recent_threads += other.recent_threads;
+        self.posts += other.posts;
+        self.recent_posts += other.recent_posts;
+        self.authors.extend(other.authors.iter().copied());
+        self.last_post_at = self.last_post_at.max(other.last_post_at);
+        self.indexed |= other.indexed;
+    }
 }
 
 /// The group a post's `t` tags name, if they are exactly the index tags
@@ -78,7 +97,7 @@ pub fn activity<'a>(
         .collect();
 
     let mut seen = HashSet::new();
-    let mut out: BTreeMap<GroupName, (Activity, HashSet<PublicKey>)> = BTreeMap::new();
+    let mut out: BTreeMap<GroupName, Activity> = BTreeMap::new();
     for (event, post) in &posts {
         if !seen.insert(event.id) {
             continue;
@@ -95,23 +114,18 @@ pub fn activity<'a>(
         };
         let recent = event.created_at >= recent;
         let indexed = index_group(event).as_ref() == Some(&group);
-        let (a, people) = out.entry(group).or_default();
+        let a = out.entry(group).or_default();
         if matches!(post, Post::Thread { .. }) {
             a.threads += 1;
             a.recent_threads += usize::from(recent);
         }
         a.posts += 1;
         a.recent_posts += usize::from(recent);
-        people.insert(event.pubkey);
+        a.authors.insert(event.pubkey);
         a.last_post_at = a.last_post_at.max(Some(event.created_at));
         a.indexed |= indexed;
     }
-    out.into_iter()
-        .map(|(group, (mut a, people))| {
-            a.people = people.len();
-            (group, a)
-        })
-        .collect()
+    out
 }
 
 #[cfg(test)]
@@ -203,7 +217,7 @@ mod tests {
                 recent_threads: 1,
                 posts: 4,
                 recent_posts: 3,
-                people: 2,
+                authors: [alice.public_key(), bob.public_key()].into(),
                 last_post_at: Some(Timestamp::from(1_100)),
                 indexed: true,
             }

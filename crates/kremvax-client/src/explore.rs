@@ -31,14 +31,14 @@
 use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 
-use kremvax_core::{GroupName, Post, classify, index_group};
+use kremvax_core::{Activity, GroupName, Post, classify, index_group};
 use nostr_sdk::prelude::*;
 
 use crate::Kremvax;
 use crate::error::Result;
 use crate::store::group_filter;
 use crate::sync::{DRIFT_SECS, RelayPass, RelayReport, SyncOptions, back};
-use crate::view::{BrowseList, GroupActivity};
+use crate::view::BrowseList;
 
 const DAY: u64 = 24 * 60 * 60;
 
@@ -225,44 +225,57 @@ impl Kremvax {
     }
 
     /// Groups under `prefix` (or every group) with posts stored locally,
-    /// and subscribed groups, with how active each is. Posts written in
-    /// the last `recent_days` days count as recent. Reads only the local
-    /// store.
+    /// and subscribed groups, as trees of names with how active each is.
+    /// Posts written in the last `recent_days` days count as recent. Reads
+    /// only the local store.
     ///
     /// Groups go in [`BrowseList::groups`] when any of their posts carries
     /// index tags, which Kremvax writes; otherwise in
     /// [`BrowseList::other_clients`]. Subscribed groups with no posts yet
-    /// are in `groups`.
+    /// are in `groups`, and so is a group from other clients that is a
+    /// branch above Kremvax groups. With a prefix, each tree is the
+    /// prefix's branch, if it has one.
     pub async fn browse(&self, prefix: Option<&GroupName>, recent_days: u64) -> Result<BrowseList> {
         let recent = back(Timestamp::now(), recent_days.saturating_mul(DAY));
         let events = self.store.comments().await?;
         let mut activity = kremvax_core::activity(&events, recent);
-        let subscribed: HashSet<GroupName> = self.subscriptions()?.into_iter().collect();
+        let subscribed: BTreeSet<GroupName> = self.subscriptions()?.into_iter().collect();
         for group in &subscribed {
             activity.entry(group.clone()).or_default();
         }
-        let mut list = BrowseList {
-            recent_days,
-            groups: Vec::new(),
-            other_clients: Vec::new(),
+        activity.retain(|group, _| prefix.is_none_or(|p| group.is_within(p)));
+
+        let mut kremvax: BTreeSet<GroupName> = activity
+            .iter()
+            .filter(|(_, a)| a.indexed || a.posts == 0)
+            .map(|(group, _)| group.clone())
+            .collect();
+        let branches: Vec<GroupName> = kremvax
+            .iter()
+            .flat_map(|g| g.lineage())
+            .filter(|g| activity.contains_key(g))
+            .collect();
+        kremvax.extend(branches);
+        let (groups, other_clients): (Vec<_>, Vec<_>) = activity
+            .into_iter()
+            .partition(|(group, _)| kremvax.contains(group));
+
+        let branch = |groups: Vec<(GroupName, Activity)>| {
+            let tree = kremvax_core::hierarchy(groups);
+            match prefix {
+                Some(p) => kremvax_core::hierarchy::find(&tree, p)
+                    .cloned()
+                    .into_iter()
+                    .collect(),
+                None => tree,
+            }
         };
-        for (group, activity) in activity {
-            if prefix.is_some_and(|p| !group.is_within(p)) {
-                continue;
-            }
-            let kremvax = activity.indexed || activity.posts == 0;
-            let entry = GroupActivity {
-                subscribed: subscribed.contains(&group),
-                group,
-                activity,
-            };
-            if kremvax {
-                list.groups.push(entry);
-            } else {
-                list.other_clients.push(entry);
-            }
-        }
-        Ok(list)
+        Ok(BrowseList {
+            recent_days,
+            groups: branch(groups),
+            other_clients: branch(other_clients),
+            subscribed,
+        })
     }
 }
 
