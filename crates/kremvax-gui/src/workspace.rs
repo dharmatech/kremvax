@@ -1005,13 +1005,13 @@ impl Workspace {
             (Some(LastScan::Failed { at, error }), false) => ui::error_text(
                 format!(
                     "Scan failed at {}: {}",
-                    view::list_time(*at, Timestamp::now()),
+                    view::utc_time(*at, Timestamp::now()),
                     ui::sentence(error)
                 ),
                 cx,
             ),
             (Some(LastScan::Done { at, report }), false) => {
-                let at = view::list_time(*at, Timestamp::now());
+                let at = view::utc_time(*at, Timestamp::now());
                 let mut text = match report.new_events() {
                     0 => format!("Scanned at {at}: nothing new."),
                     1 => format!("Scanned at {at}: 1 new post or profile."),

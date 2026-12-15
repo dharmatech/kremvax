@@ -64,6 +64,16 @@ pub fn utc_datetime(t: Timestamp) -> String {
     format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC")
 }
 
+/// `03:14 UTC` for a time today, otherwise as [`utc_datetime`].
+pub fn utc_time(t: Timestamp, now: Timestamp) -> String {
+    if utc_date(t) == utc_date(now) {
+        let (_, _, _, hh, mm) = civil(t);
+        format!("{hh:02}:{mm:02} UTC")
+    } else {
+        utc_datetime(t)
+    }
+}
+
 /// Year, month, day, hour and minute of a timestamp, in UTC.
 fn civil(t: Timestamp) -> (i64, u32, u32, u32, u32) {
     let secs = t.as_secs() as i64;
@@ -243,6 +253,11 @@ mod tests {
         let now = Timestamp::from(1_700_000_000); // 2023-11-14 22:13 UTC
         assert_eq!(list_time(Timestamp::from(1_699_999_000), now), "21:56");
         assert_eq!(list_time(Timestamp::from(1_699_919_999), now), "2023-11-13");
+        assert_eq!(utc_time(Timestamp::from(1_699_999_000), now), "21:56 UTC");
+        assert_eq!(
+            utc_time(Timestamp::from(1_699_919_999), now),
+            "2023-11-13 23:59 UTC"
+        );
     }
 
     #[test]
