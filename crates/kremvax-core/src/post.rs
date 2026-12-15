@@ -140,6 +140,14 @@ fn first_group(event: &Event) -> Option<GroupName> {
         .find_map(|t| t.content().and_then(GroupName::from_identifier))
 }
 
+/// Whether the event's `K` tag names an event kind other than 1111. Other
+/// values of `K`, such as `#` for a hashtag, are not event kinds.
+fn root_is_other_kind(event: &Event) -> bool {
+    first_value(event, "K")
+        .and_then(|k| k.parse::<u16>().ok())
+        .is_some_and(|k| k != Kind::Comment.as_u16())
+}
+
 /// Classify a kind 1111 event (spec section 5.2). Returns `None` for
 /// anything that is not part of a Kremvax discussion.
 pub fn classify(event: &Event) -> Option<Post> {
@@ -149,6 +157,9 @@ pub fn classify(event: &Event) -> Option<Post> {
     let root = first_event_id(event, "E");
     let parent = first_event_id(event, "e");
     match (root, parent) {
+        // A comment on a note, an article or any other kind of event: its
+        // root is not a thread, which is always kind 1111.
+        (Some(_), _) if root_is_other_kind(event) => None,
         (Some(thread), parent) => Some(Post::Reply {
             thread,
             parent: parent.unwrap_or(thread),
@@ -367,6 +378,41 @@ mod tests {
             .finalize(&keys)
             .unwrap();
         assert_eq!(classify(&bad_id), None);
+    }
+
+    #[test]
+    fn ignores_comments_on_other_kinds_of_event() {
+        // A NIP-22 comment on a note that uses a hashtag Kremvax also uses
+        // for a group: common on public relays.
+        let keys = Keys::generate();
+        let note = EventBuilder::new(Kind::TextNote, "gm #nostr")
+            .finalize(&keys)
+            .unwrap();
+        let on_note = |k: &str| {
+            EventBuilder::new(Kind::Comment, "nice")
+                .tags([
+                    Tag::parse(["E", &note.id.to_hex()]).unwrap(),
+                    Tag::parse(["K", k]).unwrap(),
+                    Tag::parse(["e", &note.id.to_hex()]).unwrap(),
+                    Tag::parse(["k", k]).unwrap(),
+                    Tag::parse(["t", "nostr"]).unwrap(),
+                ])
+                .finalize(&keys)
+                .unwrap()
+        };
+        assert_eq!(classify(&on_note("1")), None);
+        assert_eq!(classify(&on_note("30023")), None);
+        // A reply in a thread names kind 1111, or nothing.
+        assert!(matches!(
+            classify(&on_note("1111")),
+            Some(Post::Reply { .. })
+        ));
+        let root = thread(&lisp(), "s", "Root").finalize(&keys).unwrap();
+        let bare = EventBuilder::new(Kind::Comment, "no K tag")
+            .tag(Tag::parse(["E", &root.id.to_hex()]).unwrap())
+            .finalize(&keys)
+            .unwrap();
+        assert!(matches!(classify(&bare), Some(Post::Reply { .. })));
     }
 
     #[test]
