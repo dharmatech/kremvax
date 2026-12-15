@@ -2,7 +2,10 @@
 
 Date: 2026-12-14. Status: a proposal, with decisions 8 and 9 (section
 7) made on 2026-12-14. Step 3a is built, with Browse as a foldable
-tree of groups; the rest waits. The survey program is in
+tree of groups. On 2026-12-15, step 3b was replaced by the trust
+roadmap in section 8, which also changes decision 4; its step 1,
+muting, was built and tried on 2026-12-15, and step 2 is next. 3c and
+3d wait. The survey program is in
 `spikes/discovery`; its full output is summarized in section 1 and the
 appendix.
 
@@ -30,6 +33,7 @@ section 4.6.
 | Subscriptions across devices | Kind 10073, as in the open topical communities draft, with the groups encrypted to yourself by default. A three-way merge keeps two devices (or another client on the same key) from undoing each other. |
 | Spam defense | Hide, never delete, and always let the reader look. In order: your mute list (NIP-51 kind 10000); a *standing* for every author (you, trusted through follow lists, known through replies, or unknown); a setting for what to do with unknown authors (show, collapse or hide); and proof of work as a way for strangers to be seen. Relays that require AUTH work but are not needed. No moderators. |
 | Plan | Four steps: 3a explore, 3b hide, 3c directories, 3d lists across devices. Each is useful on its own and the first two publish nothing. |
+| Revised plan (2026-12-15) | After 3a, a trust roadmap replaces 3b: mute, trust, trust that spreads, reading modes, each tried on a local relay against a simulated bad actor before the next. Trust lists are published so that trust can spread. Section 8. |
 
 The decisions you need to make are listed in section 7.
 
@@ -600,6 +604,10 @@ kind 1 replies, retention (Phase 4).
 All tests run against local relays. Publishing anything to a public
 relay, including the starter directory, waits for your OK.
 
+**Revised 2026-12-15:** 3b is replaced by the trust roadmap in section
+8, which also brings publishing a trust list forward from 3d. 3c and
+3d wait.
+
 ## 7. Decisions for you
 
 1. **Subscription sharing default:** private (recommended), public, or
@@ -611,13 +619,20 @@ relay, including the starter directory, waits for your OK.
 4. **Trust:** a local "trust this author" list plus a borrowed `npub`,
    never publishing a kind 3 (recommended), or let Kremvax publish
    follow lists, carefully merged.
+   **Decided 2026-12-15:** neither. Trust is published, so that it can
+   spread, as a Kremvax list of its own (a NIP-51 follow set, kind
+   30000), never as a kind 3. "Don't trust" stays private. Section 8.2.
 5. **Unknown authors default:** show (recommended while groups are
    small), collapse, or hide.
+   **Planned 2026-12-15:** show everyone, with collapse and trusted only
+   one setting away; confirmed when step 4 of section 8 is tried.
 6. **Proof of work:** how many bits Kremvax mines on its own posts and
    asks of unknown authors (one number, N). 16 takes a quarter second
    and is what Amethyst uses, but stops almost nothing; 20 takes about
    6 seconds on one core, in the background (recommended); 0 turns it
    off.
+   **Deferred 2026-12-15** to step 5 of section 8, when real spam calls
+   for it.
 7. **The `client` tag:** leave it out and close open question 8
    (recommended).
 8. **Scope and order:** 3a to 3d as above, or a smaller Phase 3 (for
@@ -627,6 +642,8 @@ relay, including the starter directory, waits for your OK.
    groups with their counts and peek-before-subscribe, then the
    foldable tree once the list has been tried. The list was tried on
    2026-12-14 and the tree followed.
+   **Revised 2026-12-15:** after 3a, the trust roadmap of section 8
+   replaces 3b, one step at a time, each tried before the next.
 9. **The "other groups" scan:** show single-word hashtag groups from
    other clients under their own branch (recommended), or leave them
    out of Browse.
@@ -639,6 +656,93 @@ relay, including the starter directory, waits for your OK.
    exactly the group's index tags and no other `t` tags: on 2026-12-14,
    Amethyst threads in `xmr` and `krypto` carried their group's name
    among other hashtags (`XMR`, `monero`, `bitcoin`).
+
+## 8. The trust roadmap (2026-12-15)
+
+### 8.1 Why the plan changed
+
+The first community to invite is Emacs users, many of them from the
+Emacs subreddit. People who remember Usenet will ask how Kremvax keeps
+from drowning in spam, with no gatekeeper. The answer has to be
+convincing before the invitation goes out.
+
+Two cases matter:
+
+1. **One spammer.** Mute them, and everything they wrote is gone.
+2. **One person with a thousand keys,** each posting once. Muting a
+   thousand keys one at a time is not an answer. Listing the good
+   instead of the bad is: if strangers can be collapsed or hidden with
+   one setting, a thousand new keys are a thousand strangers.
+
+Listing the good needs trust, and the invitees will be strangers too:
+new Kremvax keys, with no follow lists and no web of trust (section 1,
+finding 9). They will bootstrap it themselves. People who know each
+other from Reddit swap `npub`s there and trust each other in Kremvax,
+and the web grows from that. Reddit does the identity check that Nostr
+can't.
+
+Kremvax doesn't gate who can post, as an invitation-only site such as
+Lobsters does. Anyone can post; each reader chooses what they see.
+
+### 8.2 What changes from section 5.3
+
+- **Trust is published,** so that it can spread: each user's trust list
+  is a NIP-51 follow set (kind 30000) with a Kremvax `d` tag, separate
+  from any kind 3 follow list, so Kremvax never replaces a list another
+  client keeps. It is public on purpose. The exact `d` value is chosen
+  in step 2.
+- **Depth is a setting.** An author is trusted if they are within N
+  hops of you through trust lists: 1 is only the people you trust
+  yourself, 2 (the default) adds the people they trust, and so on, up
+  to a cap of 3 or 4 (chosen in step 3). Trust lists are deliberate
+  vouches and stay small, so a hop costs far less than a hop through
+  follow lists (section 1, finding 9). If borrowed follow lists come
+  back as trust roots, they count separately, at most one hop.
+- **"Don't trust" is private** and overrides any inherited trust. The
+  people you don't trust don't vouch for anyone on your behalf either:
+  their trust lists stop counting for you, so everyone who was trusted
+  only through them is unknown again. It is never published; sharing
+  what you hide is the job of shared mute lists, which readers opt
+  into (step 5).
+- **Kremvax shows why** an author is trusted: "trusted via alice →
+  bob". A careless vouch can be traced to whoever made it.
+- **The order,** strongest first: muted; your own "don't trust"; your
+  own trust; trust inherited within your depth; known (someone you
+  trust replied to them in the thread); unknown.
+- **The unknown-authors setting** is offered as reading modes: *show
+  everyone* (the default), *collapse unknown authors*, and *trusted
+  only*. Known authors are shown in every mode, so a thread doesn't
+  lose the people its trusted members are answering.
+- **Mutes stay local** through step 4. Publishing them as kind 10000
+  stays with 3d.
+
+### 8.3 Steps
+
+Each step is built in the library, then the CLI, then the GUI, and
+comes with a scenario to try on a local relay (section 8.4). Each step
+is tried before the next is started, and each scenario shows why the
+next step is needed, so together they also make a demonstration.
+
+| Step | In | Scenario |
+|---|---|---|
+| 1 Mute | Mute and unmute an author or a thread; muted posts hidden everywhere with a count, and shown on request; kept locally, publishes nothing. **Built 2026-12-15:** `kremvax mute author\|thread`, `unmute`, `muted`, `--all` on `threads` and `show`; a ⋯ menu on each post, stubs with Show, and a Muted list in Settings; `state.db` schema 2. | **One spammer:** one key floods several groups and replies into real threads. Mute it, and it is gone everywhere. |
+| 2 Trust, one hop | `trust`, `untrust` and `trusted`; trusting from an author's name or a pasted `npub`; the trust list published (section 8.2); a mark beside trusted authors. No filtering yet. | **The impersonator:** someone copies a real person's name and profile, and only the real one has the mark. Also two homes (`KREMVAX_HOME`) swapping `npub`s and trusting each other, as the Reddit bootstrap will. |
+| 3 Trust that spreads | Fetching the trust lists of trusted people; the depth setting; "trusted via" paths; private "don't trust". | **The chain and the bad vouch:** A trusts B, B trusts C, C trusts D; changing the depth changes who is marked. Then a friend vouches for a troll, and "don't trust" undoes it. |
+| 4 Reading modes | Show everyone, collapse unknown authors, trusted only; known authors through replies; hidden posts keep their place in the thread as one line; hidden counts in thread lists and groups. | **The flood:** a thousand new keys each post once, some into real threads. Collapse turns them into one line; trusted only removes them; a real newcomer who got a reply stays visible. Also a test of how the GUI copes with a thousand posts. |
+| 5 Later | Only when real spam calls for it: proof of work (decision 6), shared mute lists (NoCeM-style, opt in), a per-group reading mode, a community relay with per-group relays, NIP-42 AUTH, muting words and groups. | Each with its own scenario. |
+
+The invitation to the Emacs community follows step 4.
+
+### 8.4 Simulating bad actors
+
+The scenarios run against a relay on this machine (the `local-relay`
+example, or khatru), never a public one: spam posted to nos.lol or
+relay.primal.net would pollute real relays and could get keys or
+addresses flagged. A `sample-bad-actors` example, beside
+`sample-groups`, publishes each scenario with made-up keys and, like
+`sample-groups`, refuses any relay that isn't on this machine. Real
+identities for trying trust are separate homes, selected with
+`KREMVAX_HOME`.
 
 ## Appendix: reproducing the survey
 

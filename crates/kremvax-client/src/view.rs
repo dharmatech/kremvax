@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use kremvax_core::{GroupName, GroupNode};
 use nostr_sdk::prelude::*;
 
+use crate::mute::Muted;
+
 /// Longest profile name shown.
 const MAX_NAME_CHARS: usize = 40;
 
@@ -131,7 +133,8 @@ fn one_line(text: &str, max: usize) -> String {
     out
 }
 
-/// A subscribed group and how much is in it locally.
+/// A subscribed group and how much is in it locally, muted threads and
+/// posts left out.
 #[derive(Debug, Clone)]
 pub struct GroupSummary {
     pub group: GroupName,
@@ -183,9 +186,16 @@ pub struct ThreadSummary {
     pub last_post_at: Timestamp,
     /// The thread's subject (spec section 5.5).
     pub subject: String,
+    /// Replies, apart from those by muted authors.
     pub replies: usize,
-    /// Posts in the thread not yet read, the first post included.
+    /// Posts in the thread not yet read, the first post included and
+    /// posts by muted authors left out.
     pub unread: usize,
+    /// Replies by muted authors. They don't count as replies or unread,
+    /// and don't move the thread up the list.
+    pub hidden: usize,
+    /// Why the thread is hidden from thread lists, if it is.
+    pub muted: Option<Muted>,
 }
 
 /// A whole thread, ready to draw.
@@ -196,6 +206,9 @@ pub struct ThreadView {
     pub subject: String,
     /// Depth-first, in display order.
     pub posts: Vec<PostView>,
+    /// Why the thread is hidden from thread lists, if it is. Its posts are
+    /// shown all the same when it is opened.
+    pub muted: Option<Muted>,
 }
 
 impl ThreadView {
@@ -226,6 +239,10 @@ pub struct PostView {
     pub mine: bool,
     /// Still in the outbox: no relay has accepted it yet.
     pub pending: bool,
+    /// Written by someone the user muted: shown as a stub that keeps its
+    /// place in the tree, with the body still here for showing on request.
+    /// Never unread.
+    pub muted: bool,
 }
 
 impl PostView {

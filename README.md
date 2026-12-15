@@ -24,7 +24,7 @@ What works today (Phase 2): subscribe to groups, read and write threaded
 discussions in the graphical client or the command-line tool, read
 offline, and sync through public relays or your own. New in Phase 3:
 browse the groups on your relays, with how active each one is, and look
-inside a group before subscribing. The library has
+inside a group before subscribing; and mute a person or a thread. The library has
 been tested against rust-nostr's relay, khatru, and the strfry relays
 nos.lol and relay.primal.net
 ([docs/relay-testing.md](docs/relay-testing.md)).
@@ -52,8 +52,11 @@ Good to know before you start:
 - **Posts are public.** On the default relays, nos.lol and
   relay.primal.net, anyone can read what you post. `kremvax delete` asks
   relays to drop a post, but copies may survive.
-- **No spam filtering or muting yet.** The groups are quiet today; spam
-  defense comes when it's needed.
+- **Muting, but no spam filtering yet.** You can mute a person or a
+  thread; muting is kept on your computer and publishes nothing. Trust
+  lists and reading modes, which deal with one person using many keys,
+  come next, one step at a time
+  ([docs/phase-3-design.md](docs/phase-3-design.md), section 8).
 - **Where to post.** Talk about Kremvax itself in `nostr.apps.kremvax`:
   groups about Nostr go under `nostr`, and the systems built on it under
   `nostr.apps`. Put test posts in `test.kremvax` or a group under it, so
@@ -138,11 +141,16 @@ screen says so; to stay private, remove them and add
   threads without subscribing, with **Subscribe**, and **Scan** to look
   again in that group and the groups under it.
 - **Threads** (middle): newest activity first. A dot marks threads with
-  posts you haven't read.
+  posts you haven't read. Threads you muted, or started by someone you
+  muted, wait behind a line at the end that shows them.
 - **The thread** (right): the whole discussion as a tree. Posts are
   marked read as they scroll into view. A reply that changes the subject
   shows the new one; a deleted post keeps its place as a placeholder;
-  your own posts say "not sent yet" until a relay has them.
+  your own posts say "not sent yet" until a relay has them. The **⋯**
+  menu on a post mutes its author or the thread. A muted person's
+  replies shrink to one line that keeps its place, with **Show**; the
+  notice at the top can undo a mute, and Settings lists everything you
+  muted.
 - **New thread** and **Reply** open a form in the right-hand column. A
   reply starts with the post it answers quoted.
 - **Sync** sends what you wrote and fetches new posts. The client also
@@ -157,6 +165,17 @@ groups (it refuses any relay that isn't on your machine):
 ```sh
 cargo run -p kremvax-client --example sample-groups ws://127.0.0.1:7777
 ```
+
+To see muting at work, let a made-up spammer loose on the same local
+relay. It starts threads in several groups and replies to the threads
+already there, then prints how to mute it:
+
+```sh
+cargo run -p kremvax-client --example sample-bad-actors -- spammer ws://127.0.0.1:7777
+```
+
+It refuses any relay that isn't on your machine: never point simulated
+spam at a public relay.
 
 Post bodies follow the plain-text conventions of the spec (section 4.4):
 `*emphasis*`, `**strong**`, `` `code` ``, `>` quotes, fenced code blocks
@@ -192,6 +211,19 @@ all, people, and the latest post, with each branch counting the groups
 under it. `kremvax browse comp` shows only the branch under `comp`, and
 `kremvax threads GROUP` shows a group's threads
 before you subscribe. Scanning only reads; it never sends your outbox.
+
+To mute someone, name them by their `npub` or by any of their posts;
+to mute a thread, name any post in it. Muting is kept on your computer
+and publishes nothing:
+
+```sh
+kremvax mute author 7f3e78f7               # the author of this post
+kremvax mute thread 3fa9c1d2
+kremvax muted                              # what you muted
+kremvax unmute author npub1...
+kremvax threads comp.lang.lisp --all       # muted threads too
+kremvax show 3fa9c1d2 --all                # muted people's posts too
+```
 
 `kremvax help` lists every command. Reading never needs the network:
 `threads` and `show` read the local store, and `post` and `reply` queue
@@ -249,12 +281,13 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
   with no storage or networking
 - `crates/kremvax-client`: the client library shared by the command-line
   tool and the graphical client: identity, the local stores, reading, writing,
-  the outbox, sync, and scanning and browsing groups. Events are kept in
-  a `nostr-sqlite` file;
-  subscriptions, read marks, the outbox and sync positions in a separate
-  SQLite file. Its tests run two people through rust-nostr's in-process
-  relay. `examples/local-relay.rs` runs a relay on your machine, and
-  `examples/sample-groups.rs` fills it with sample groups.
+  the outbox, sync, scanning and browsing groups, and muting. Events are
+  kept in a `nostr-sqlite` file; subscriptions, read marks, the outbox,
+  sync positions and mutes in a separate SQLite file. Its tests run two
+  people through rust-nostr's in-process relay. `examples/local-relay.rs`
+  runs a relay on your machine, `examples/sample-groups.rs` fills it with
+  sample groups, and `examples/sample-bad-actors.rs` plays spammers
+  against it.
 - `crates/kremvax-cli`: the `kremvax` command, a thin layer over the
   library
 - `crates/kremvax-gui`: the graphical client, `kremvax-gui`, built with

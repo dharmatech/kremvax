@@ -9,10 +9,11 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use kremvax_client::nostr_sdk::prelude::ToBech32;
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
-    Activity, BrowseList, Event, GroupName, GroupNode, Kremvax, Paths, ProfileUpdate, RelayReport,
-    ScanReport, ThreadView, compose, config,
+    Activity, BrowseList, Event, GroupName, GroupNode, Kremvax, Mute, Muted, MutedEntry, Paths,
+    ProfileUpdate, RelayReport, ScanReport, ThreadView, compose, config,
 };
 
 const USAGE: &str = "\
@@ -42,8 +43,10 @@ Groups:
 
 Reading (works offline):
   sync                        Send your queued posts, then fetch new ones
-  threads GROUP               List the threads in a group
-  show POST                   Show a thread and mark it read
+  threads GROUP [--all]       List the threads in a group. --all also lists
+                              the threads you muted
+  show POST [--all]           Show a thread and mark it read. --all also
+                              shows the posts of people you muted
 
 Writing (posts are sent at the next sync):
   post [GROUP] [--file PATH]  Start a new thread
@@ -53,8 +56,16 @@ Writing (posts are sent at the next sync):
   profile                     Show your profile
   profile set [--name NAME] [--display-name NAME] [--about TEXT] [--picture URL]
 
+Muting (kept on this machine; nothing is published or deleted):
+  mute author PERSON          Hide everything PERSON writes
+  mute thread POST            Hide a thread from thread lists
+  unmute author PERSON        Show PERSON's posts again
+  unmute thread POST          Show the thread again
+  muted                       List what you muted
+
 POST is an id from `threads` or `show`: the first 8 or more hex digits,
-a full hex id, or a note1/nevent1 id.
+a full hex id, or a note1/nevent1 id. PERSON is an npub1 key, or a POST,
+which names its author.
 
 `post` and `reply` open your editor ($VISUAL, $EDITOR, or vi) on a draft:
 header lines (Group:, Subject:), a blank line, then the body. With
@@ -262,16 +273,32 @@ async fn run(mut args: Vec<String>) -> Res {
             sync(&k).await?;
         }
         "threads" => {
+            let all = take_flag(&mut args, "--all");
             let [name] = positional(args, ["group name"])?;
-            threads(&k, &group(&name)?).await?;
+            threads(&k, &group(&name)?, all).await?;
         }
         "show" => {
+            let all = take_flag(&mut args, "--all");
             let [id] = positional(args, ["post id"])?;
             let id = k.resolve(&id).await?;
             let view = k.thread(&id).await?;
-            print!("{}", render_thread(&view));
-            let ids: Vec<_> = view.posts.iter().map(|p| p.id).collect();
+            print!("{}", render_thread(&view, all));
+            // Posts of muted people are marked read only when shown.
+            let ids: Vec<_> = view
+                .posts
+                .iter()
+                .filter(|p| all || !p.muted)
+                .map(|p| p.id)
+                .collect();
             k.mark_read(&ids)?;
+        }
+        "mute" | "unmute" => {
+            let [what, target] = positional(args, ["author or thread", "who or which post"])?;
+            mute(&k, command == "mute", &what, &target).await?;
+        }
+        "muted" => {
+            positional(args, [])?;
+            muted(&k).await?;
         }
         "post" => {
             let file = take_value(&mut args, "--file")?;
@@ -585,8 +612,24 @@ fn render_browse(list: &BrowseList, other: bool) -> String {
     out
 }
 
-async fn threads(k: &Kremvax, group: &GroupName) -> Res {
-    let threads = k.threads(group).await?;
+async fn threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
+    let mut threads = k.threads(group).await?;
+    let muted = threads.iter().filter(|t| t.muted.is_some()).count();
+    let hidden: usize = threads
+        .iter()
+        .filter(|t| t.muted.is_none())
+        .map(|t| t.hidden)
+        .sum();
+    if !all {
+        threads.retain(|t| t.muted.is_none());
+    }
+    if threads.is_empty() && muted > 0 {
+        println!(
+            "{group}: {} you muted, and nothing else. List them with --all.",
+            plural(muted, "thread")
+        );
+        return Ok(());
+    }
     if threads.is_empty() {
         if k.subscriptions()?.contains(group) {
             println!(
@@ -599,10 +642,13 @@ async fn threads(k: &Kremvax, group: &GroupName) -> Res {
         }
         return Ok(());
     }
-    let new = threads.iter().filter(|t| t.unread > 0).count();
+    let new = threads
+        .iter()
+        .filter(|t| t.unread > 0 && t.muted.is_none())
+        .count();
     println!(
         "{group}: {}, {new} with new posts",
-        plural(threads.len(), "thread")
+        plural(threads.len() - if all { muted } else { 0 }, "thread")
     );
     println!();
     let names: Vec<String> = threads.iter().map(|t| clean(&t.author.name)).collect();
@@ -617,7 +663,11 @@ async fn threads(k: &Kremvax, group: &GroupName) -> Res {
         "ID", "LATEST", "AUTHOR", "REPLIES"
     );
     for (t, name) in threads.iter().zip(&names) {
-        let mark = if t.unread > 0 { '*' } else { ' ' };
+        let mark = match (t.muted, t.unread) {
+            (Some(_), _) => 'm',
+            (None, 0) => ' ',
+            (None, _) => '*',
+        };
         let pad = width - name.chars().count();
         println!(
             "{mark} {}  {}  {name}{:pad$}  {:>7}  {}",
@@ -634,22 +684,63 @@ async fn threads(k: &Kremvax, group: &GroupName) -> Res {
     } else {
         println!("Read a thread with `kremvax show ID`.");
     }
+    match (muted, all) {
+        (0, _) => {}
+        (_, true) => println!("m is a thread you muted, or started by someone you muted."),
+        (n, false) => println!(
+            "{} you muted not listed; list them with --all.",
+            plural(n, "thread")
+        ),
+    }
+    if hidden > 0 {
+        println!(
+            "Not counted: {} by people you muted.",
+            if hidden == 1 {
+                "1 reply".to_string()
+            } else {
+                format!("{hidden} replies")
+            }
+        );
+    }
     if !k.subscriptions()?.contains(group) {
         println!("You don't follow {group}. Subscribe with `kremvax subscribe {group}`.");
     }
     Ok(())
 }
 
-fn render_thread(view: &ThreadView) -> String {
+/// A thread as text. Posts by people the user muted are one line each,
+/// unless `all` is true.
+fn render_thread(view: &ThreadView, all: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{}", clean(&view.subject));
-    let _ = writeln!(
-        out,
+    let muted = view.posts.iter().filter(|p| p.muted).count();
+    let mut counts = format!(
         "{}, {}, {} new",
         view.group,
         plural(view.posts.len(), "post"),
         view.unread()
     );
+    if muted > 0 {
+        let _ = write!(counts, ", {muted} from people you muted");
+    }
+    let _ = writeln!(out, "{counts}");
+    let root = short_id(&view.id);
+    match view.muted {
+        Some(Muted::Thread) => {
+            let _ = writeln!(
+                out,
+                "You muted this thread. Unmute it with `kremvax unmute thread {root}`."
+            );
+        }
+        Some(Muted::Author) => {
+            let _ = writeln!(
+                out,
+                "You muted the person who started this thread. Unmute them with \
+                 `kremvax unmute author {root}`."
+            );
+        }
+        None => {}
+    }
     let _ = writeln!(out);
     for post in &view.posts {
         let mut header = format!(
@@ -665,11 +756,21 @@ fn render_thread(view: &ThreadView) -> String {
         if post.pending {
             header.push_str("  (not sent yet)");
         }
+        if post.muted {
+            header.push_str("  (muted)");
+        }
         let _ = writeln!(out, "{header}");
         let cont = &post.continuation;
         let mut line = |text: &str| {
             let _ = writeln!(out, "{}", format!("{cont}{text}").trim_end());
         };
+        if post.muted && !all {
+            line(&format!(
+                "(from someone you muted; `kremvax show {root} --all` shows it)"
+            ));
+            line("");
+            continue;
+        }
         if let Some(subject) = &post.changed_subject {
             line(&format!("Subject: {}", clean(subject)));
         }
@@ -683,6 +784,113 @@ fn render_thread(view: &ThreadView) -> String {
         line("");
     }
     out
+}
+
+async fn mute(k: &Kremvax, on: bool, what: &str, target: &str) -> Res {
+    let undo = if on { "unmute" } else { "mute" };
+    match what {
+        "author" => {
+            let pubkey = k.resolve_author(target).await?;
+            let npub = pubkey.to_bech32().unwrap_or_else(|_| pubkey.to_hex());
+            let name = match k.profile(&pubkey).await? {
+                Some(p) => kremvax_client::view::profile_name(&p).map(|n| clean(&n)),
+                None => None,
+            };
+            let who = match name {
+                Some(n) => format!("{n} ({npub})"),
+                None => npub.clone(),
+            };
+            let changed = if on {
+                k.mute(Mute::Author(pubkey)).await?
+            } else {
+                k.unmute(Mute::Author(pubkey)).await?
+            };
+            match (on, changed) {
+                (true, true) => {
+                    println!("Muted {who}. Their posts are hidden here; nothing was published.");
+                    println!("Undo with `kremvax {undo} author {npub}`.");
+                }
+                (true, false) => println!("{who} was already muted."),
+                (false, true) => println!("Unmuted {who}."),
+                (false, false) => println!("{who} was not muted."),
+            }
+        }
+        "thread" => {
+            let id = k.resolve(target).await?;
+            let view = k.thread(&id).await?;
+            let which = format!("\"{}\" in {}", clean(&view.subject), view.group);
+            let changed = if on {
+                k.mute(Mute::Thread(id)).await?
+            } else {
+                k.unmute(Mute::Thread(id)).await?
+            };
+            match (on, changed) {
+                (true, true) => {
+                    println!("Muted the thread {which}. Nothing was published.");
+                    println!("Undo with `kremvax {undo} thread {}`.", short_id(&view.id));
+                }
+                (true, false) => println!("The thread {which} was already muted."),
+                (false, true) => println!("Unmuted the thread {which}."),
+                (false, false) => println!("The thread {which} was not muted."),
+            }
+        }
+        other => {
+            return usage(format!(
+                "{other:?} can't be muted; use `kremvax {} author PERSON` or `kremvax {} thread POST`",
+                if on { "mute" } else { "unmute" },
+                if on { "mute" } else { "unmute" },
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn muted(k: &Kremvax) -> Res {
+    let entries = k.muted().await?;
+    if entries.is_empty() {
+        println!("You haven't muted anyone or any thread.");
+        println!("Mute with `kremvax mute author PERSON` or `kremvax mute thread POST`.");
+        return Ok(());
+    }
+    let (authors, threads): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .partition(|e| matches!(e, MutedEntry::Author { .. }));
+    if !authors.is_empty() {
+        println!("People:");
+        for entry in authors {
+            if let MutedEntry::Author { author, muted_at } = entry {
+                let npub = author
+                    .pubkey
+                    .to_bech32()
+                    .unwrap_or_else(|_| author.pubkey.to_hex());
+                println!(
+                    "  {}  {npub}  muted {}",
+                    clean(&author.name),
+                    utc_date(*muted_at)
+                );
+            }
+        }
+    }
+    if !threads.is_empty() {
+        println!("Threads:");
+        for entry in threads {
+            if let MutedEntry::Thread {
+                id,
+                group,
+                subject,
+                muted_at,
+            } = entry
+            {
+                let what = match (group, subject) {
+                    (Some(g), Some(s)) => format!("{g}  \"{}\"", clean(s)),
+                    _ => "(not in the local store)".to_string(),
+                };
+                println!("  {}  {what}  muted {}", short_id(id), utc_date(*muted_at));
+            }
+        }
+    }
+    println!("Unmute with `kremvax unmute author PERSON` or `kremvax unmute thread POST`.");
+    Ok(())
 }
 
 /// Get a draft from `--file` or the editor, then post it.
@@ -968,6 +1176,55 @@ mod tests {
         );
         assert!(!out.contains("asknostr"));
         assert!(render_browse(&list, true).contains("  asknostr "));
+    }
+
+    #[test]
+    fn muted_posts_are_one_line_unless_all() {
+        use kremvax_client::nostr_sdk::prelude::{EventId, Keys, Timestamp};
+        use kremvax_client::{Author, PostView};
+        let post = |n: u8, name: &str, depth: usize, muted: bool, body: &str| PostView {
+            id: EventId::from_byte_array([n; 32]),
+            author: Author {
+                pubkey: Keys::generate().public_key(),
+                name: name.to_string(),
+            },
+            created_at: Timestamp::from(1_765_000_000),
+            depth,
+            prefix: if depth == 0 { "" } else { "└─ " }.to_string(),
+            continuation: if depth == 0 { "" } else { "   " }.to_string(),
+            changed_subject: None,
+            body: Some(body.to_string()),
+            missing_parent: false,
+            unread: false,
+            mine: false,
+            pending: false,
+            muted,
+        };
+        let mut view = ThreadView {
+            id: EventId::from_byte_array([1; 32]),
+            group: GroupName::parse("comp.lang.lisp").unwrap(),
+            subject: "Macros".into(),
+            posts: vec![
+                post(1, "alice", 0, false, "Macros?"),
+                post(2, "spammer", 1, true, "Cheap watches"),
+            ],
+            muted: None,
+        };
+        let out = render_thread(&view, false);
+        assert!(out.contains("comp.lang.lisp, 2 posts, 0 new, 1 from people you muted\n"));
+        assert!(out.contains("└─ spammer  2025-12-06 05:46 UTC  02020202  (muted)\n"));
+        assert!(
+            out.contains("   (from someone you muted; `kremvax show 01010101 --all` shows it)\n")
+        );
+        assert!(!out.contains("Cheap watches"));
+        assert!(render_thread(&view, true).contains("   Cheap watches\n"));
+
+        view.muted = Some(Muted::Thread);
+        assert!(
+            render_thread(&view, false).contains(
+                "You muted this thread. Unmute it with `kremvax unmute thread 01010101`."
+            )
+        );
     }
 
     #[test]

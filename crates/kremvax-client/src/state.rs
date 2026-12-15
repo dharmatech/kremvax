@@ -7,6 +7,7 @@
 //! - `sync_positions`: per relay and filter, the newest `created_at` seen.
 //! - `relay_threads`: threads whose whole history has been asked of a
 //!   relay, so later syncs can ask only for what is new.
+//! - `mutes`: authors and threads the user muted (schema version 2).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -17,8 +18,9 @@ use nostr_sdk::prelude::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{Error, Result};
+use crate::mute::Mute;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE subscriptions (
@@ -48,6 +50,18 @@ CREATE TABLE relay_threads (
     PRIMARY KEY (relay, thread_id)
 );
 ";
+
+/// What takes a database from each version to the next: `MIGRATIONS[0]`
+/// from version 1 to 2, and so on. A new database gets `SCHEMA` and then
+/// every migration.
+const MIGRATIONS: [&str; 1] = ["
+CREATE TABLE mutes (
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    muted_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, value)
+);
+"];
 
 /// A signed post waiting to be accepted by a relay.
 #[derive(Debug, Clone)]
@@ -88,15 +102,21 @@ impl State {
     fn setup(mut conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version == 0 {
-            let tx = conn.transaction()?;
-            tx.execute_batch(SCHEMA)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            tx.commit()?;
-        } else if version > SCHEMA_VERSION {
+        if version > SCHEMA_VERSION {
             return Err(Error::Store(format!(
                 "the state database was written by a newer Kremvax (schema {version})"
             )));
+        }
+        if version < SCHEMA_VERSION {
+            let tx = conn.transaction()?;
+            if version == 0 {
+                tx.execute_batch(SCHEMA)?;
+            }
+            for migration in &MIGRATIONS[(version.max(1) - 1) as usize..] {
+                tx.execute_batch(migration)?;
+            }
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -299,6 +319,52 @@ impl State {
             .collect())
     }
 
+    // --- Mutes -------------------------------------------------------------
+
+    /// Returns false if already muted.
+    pub fn mute(&self, mute: &Mute) -> Result<bool> {
+        let (kind, value) = mute.key();
+        let n = self.conn().execute(
+            "INSERT OR IGNORE INTO mutes (kind, value, muted_at) VALUES (?1, ?2, ?3)",
+            params![kind, value, now()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Returns false if not muted.
+    pub fn unmute(&self, mute: &Mute) -> Result<bool> {
+        let (kind, value) = mute.key();
+        let n = self.conn().execute(
+            "DELETE FROM mutes WHERE kind = ?1 AND value = ?2",
+            params![kind, value],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Every mute with when it was made, most recent first. Kinds this
+    /// version doesn't know are left out.
+    pub fn mutes(&self) -> Result<Vec<(Mute, Timestamp)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT kind, value, muted_at FROM mutes ORDER BY muted_at DESC, kind, value",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .iter()
+            .filter_map(|(kind, value, at)| {
+                Mute::from_key(kind, value).map(|m| (m, Timestamp::from((*at).max(0) as u64)))
+            })
+            .collect())
+    }
+
     pub fn add_relay_threads(&self, relay: &RelayUrl, ids: &[EventId]) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -396,6 +462,62 @@ mod tests {
         s.add_relay_threads(&a, &[e.id]).unwrap();
         assert!(s.relay_threads(&a).unwrap().contains(&e.id));
         assert!(s.relay_threads(&b).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mutes() {
+        let s = State::open_in_memory().unwrap();
+        let k = Keys::generate();
+        let author = Mute::Author(k.public_key());
+        let thread = Mute::Thread(event(&k, "t").id);
+        assert!(s.mute(&author).unwrap());
+        assert!(!s.mute(&author).unwrap());
+        assert!(s.mute(&thread).unwrap());
+        let all: Vec<Mute> = s.mutes().unwrap().into_iter().map(|(m, _)| m).collect();
+        assert_eq!(all.len(), 2);
+        assert!(all.contains(&author) && all.contains(&thread));
+        assert!(s.unmute(&author).unwrap());
+        assert!(!s.unmute(&author).unwrap());
+        assert_eq!(s.mutes().unwrap()[0].0, thread);
+    }
+
+    #[test]
+    fn a_version_1_database_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO subscriptions (group_name, subscribed_at) VALUES ('comp', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let s = State::open(&path).unwrap();
+        assert_eq!(
+            s.subscriptions().unwrap(),
+            vec![GroupName::parse("comp").unwrap()]
+        );
+        let k = Keys::generate();
+        assert!(s.mute(&Mute::Author(k.public_key())).unwrap());
+        let version: i64 = s
+            .conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_newer_database_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(conn);
+        assert!(matches!(State::open(&path), Err(Error::Store(_))));
     }
 
     #[test]

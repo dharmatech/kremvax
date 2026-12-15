@@ -13,6 +13,7 @@ pub mod config;
 mod error;
 mod explore;
 pub mod identity;
+pub mod mute;
 pub mod paths;
 pub mod state;
 pub mod store;
@@ -35,6 +36,7 @@ pub use crate::compose::{Draft, DraftError};
 pub use crate::config::Config;
 pub use crate::error::{Error, Result};
 pub use crate::explore::{ScanOptions, ScanReport};
+pub use crate::mute::{Mute, Muted, MutedEntry};
 pub use crate::paths::Paths;
 pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport};
@@ -243,11 +245,13 @@ impl Kremvax {
         self.state.subscriptions()
     }
 
-    /// Subscribed groups with what is stored locally for each.
+    /// Subscribed groups with what is stored locally for each, muted
+    /// threads and posts left out.
     pub async fn groups(&self) -> Result<Vec<GroupSummary>> {
         let mut out = Vec::new();
         for group in self.subscriptions()? {
-            let threads = self.threads(&group).await?;
+            let mut threads = self.threads(&group).await?;
+            threads.retain(|t| t.muted.is_none());
             out.push(GroupSummary {
                 threads: threads.len(),
                 posts: threads.iter().map(|t| t.replies + 1).sum(),
@@ -288,8 +292,10 @@ impl Kremvax {
     }
 
     /// The threads in `group`, most recently active first. Reads only the
-    /// local store.
+    /// local store. Muted threads are included, marked with why; callers
+    /// leave them out unless asked to show them.
     pub async fn threads(&self, group: &GroupName) -> Result<Vec<ThreadSummary>> {
+        let mutes = self.mutes()?;
         let trees = self.load_group(group).await?;
         let events: Vec<&Event> = trees
             .iter()
@@ -309,14 +315,20 @@ impl Kremvax {
             .map(|tree| {
                 let lines = tree.lines();
                 let root = &lines[0].node.event;
+                let shown: Vec<&Event> = lines
+                    .iter()
+                    .map(|l| &l.node.event)
+                    .filter(|e| !mutes.author(&e.pubkey))
+                    .collect();
+                let shown_replies = shown.iter().filter(|e| e.id != root.id).count();
                 ThreadSummary {
                     id: root.id,
                     group: group.clone(),
                     author: names[&root.pubkey].clone(),
                     created_at: root.created_at,
-                    last_post_at: lines
+                    last_post_at: shown
                         .iter()
-                        .map(|l| l.node.event.created_at)
+                        .map(|e| e.created_at)
                         .max()
                         .unwrap_or(root.created_at),
                     subject: if deleted.contains(&root.id) {
@@ -324,11 +336,10 @@ impl Kremvax {
                     } else {
                         display_subject(root)
                     },
-                    replies: tree.len() - 1,
-                    unread: lines
-                        .iter()
-                        .filter(|l| !read.contains(&l.node.event.id))
-                        .count(),
+                    replies: shown_replies,
+                    unread: shown.iter().filter(|e| !read.contains(&e.id)).count(),
+                    hidden: tree.len() - 1 - shown_replies,
+                    muted: mutes.thread(root),
                 }
             })
             .collect();
@@ -365,6 +376,7 @@ impl Kremvax {
         let pending = self.state.outbox_ids()?;
         let deleted = self.deleted_among(&events).await?;
         let names = self.authors(events.iter().map(|e| e.pubkey)).await?;
+        let mutes = self.mutes()?;
         let me = self.public_key();
         let subject = if deleted.contains(&root.id) {
             "(deleted)".to_string()
@@ -377,6 +389,7 @@ impl Kremvax {
             .map(|line| {
                 let event = &line.node.event;
                 let is_deleted = deleted.contains(&event.id);
+                let muted = mutes.author(&event.pubkey);
                 let changed_subject = match subject_tag(event) {
                     Some(s) if line.depth > 0 && !is_deleted && s != subject => Some(s.to_string()),
                     _ => None,
@@ -391,9 +404,10 @@ impl Kremvax {
                     changed_subject,
                     body: (!is_deleted).then(|| event.content.clone()),
                     missing_parent: line.node.missing_parent,
-                    unread: !read.contains(&event.id),
+                    unread: !read.contains(&event.id) && !muted,
                     mine: event.pubkey == me,
                     pending: pending.contains(&event.id),
+                    muted,
                 }
             })
             .collect();
@@ -403,6 +417,7 @@ impl Kremvax {
             group,
             subject,
             posts,
+            muted: mutes.thread(&root),
         })
     }
 
