@@ -238,7 +238,8 @@ impl Kremvax {
     pub async fn browse(&self, prefix: Option<&GroupName>, recent_days: u64) -> Result<BrowseList> {
         let recent = back(Timestamp::now(), recent_days.saturating_mul(DAY));
         let events = self.store.comments().await?;
-        let mut activity = kremvax_core::activity(&events, recent);
+        let mutes = self.mutes()?;
+        let mut activity = kremvax_core::activity(mutes.visible(&events), recent);
         let subscribed: BTreeSet<GroupName> = self.subscriptions()?.into_iter().collect();
         for group in &subscribed {
             activity.entry(group.clone()).or_default();

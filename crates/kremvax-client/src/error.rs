@@ -36,6 +36,10 @@ pub enum Error {
     ThreadMissing(String),
     /// Only the author of a post can delete it.
     NotYourPost,
+    /// Neither a key nor a post whose author could be named.
+    NotAPerson(String),
+    /// The user tried to mute themselves.
+    MuteSelf,
     /// A draft that cannot be posted.
     Draft(DraftError),
     /// Reading or writing a file failed.
@@ -85,6 +89,11 @@ impl fmt::Display for Error {
                 "the thread that {id} belongs to is not in the local store yet; try `kremvax sync`"
             ),
             Self::NotYourPost => write!(f, "you can only delete your own posts"),
+            Self::NotAPerson(input) => write!(
+                f,
+                "{input} is neither a public key (npub1...) nor a post in the local store"
+            ),
+            Self::MuteSelf => write!(f, "you can't mute yourself"),
             Self::Draft(e) => write!(f, "{e}"),
             Self::Io(e) => write!(f, "{e}"),
             Self::State(e) => write!(f, "state database: {e}"),

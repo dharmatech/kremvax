@@ -1,4 +1,5 @@
-//! Settings: your name, your relays, and background sync.
+//! Settings: your name, your relays, background sync, and the people
+//! and threads you muted.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -7,7 +8,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kremvax_client::{ProfileUpdate, RelayUrl, config, default_relays, view};
+use kremvax_client::{Mute, MutedEntry, ProfileUpdate, RelayUrl, config, default_relays, view};
 
 use crate::backend::Backend;
 use crate::ui;
@@ -16,6 +17,8 @@ pub enum SettingsEvent {
     Closed,
     /// The user's name changed.
     ProfileChanged,
+    /// Something was unmuted.
+    MutesChanged,
 }
 
 pub struct Settings {
@@ -24,8 +27,11 @@ pub struct Settings {
     new_relay: Entity<InputState>,
     message: Option<Result<String, String>>,
     saving: bool,
+    /// What the user muted; `None` until read.
+    muted: Option<Vec<MutedEntry>>,
     _subscriptions: Vec<Subscription>,
     _task: Option<Task<()>>,
+    _muted_task: Option<Task<()>>,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -47,15 +53,48 @@ impl Settings {
                 }
             }),
         ];
-        Self {
+        let mut this = Self {
             backend,
             name,
             new_relay,
             message: None,
             saving: false,
+            muted: None,
             _subscriptions: subscriptions,
             _task: None,
-        }
+            _muted_task: None,
+        };
+        this.load_muted(cx);
+        this
+    }
+
+    fn load_muted(&mut self, cx: &mut Context<Self>) {
+        self._muted_task = Some(self.backend.run(
+            cx,
+            |k| async move { k.muted().await },
+            |this, result, cx| {
+                match result {
+                    Ok(muted) => this.muted = Some(muted),
+                    Err(e) => this.message = Some(Err(ui::sentence(&e.to_string()))),
+                }
+                cx.notify();
+            },
+        ));
+    }
+
+    fn unmute(&mut self, mute: Mute, cx: &mut Context<Self>) {
+        let task = self.backend.run(
+            cx,
+            move |k| async move { k.unmute(mute).await },
+            |this, result, cx| {
+                match result {
+                    Ok(_) => cx.emit(SettingsEvent::MutesChanged),
+                    Err(e) => this.message = Some(Err(ui::sentence(&e.to_string()))),
+                }
+                this.load_muted(cx);
+            },
+        );
+        task.detach();
     }
 
     fn save_name(&mut self, cx: &mut Context<Self>) {
@@ -144,6 +183,36 @@ impl Render for Settings {
         });
         let paths = k.paths();
         let npub = k.npub();
+        let muted_rows = self.muted.iter().flatten().enumerate().map(|(i, entry)| {
+            let mute = entry.mute();
+            let (what, detail) = match entry {
+                MutedEntry::Author { author, .. } => {
+                    (author.name.clone(), view::short_npub(&author.pubkey))
+                }
+                MutedEntry::Thread { group, subject, .. } => match (group, subject) {
+                    (Some(g), Some(s)) => (format!("\"{s}\""), format!("thread in {g}")),
+                    _ => ("A thread".to_string(), "not in the local store".to_string()),
+                },
+            };
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(div().flex_1().min_w_0().truncate().child(what))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(detail),
+                )
+                .child(
+                    Button::new(("unmute", i))
+                        .ghost()
+                        .xsmall()
+                        .label("Unmute")
+                        .on_click(cx.listener(move |this, _, _, cx| this.unmute(mute, cx))),
+                )
+        });
+        let nothing_muted = self.muted.as_ref().is_some_and(|m| m.is_empty());
 
         v_flex()
             .id("settings")
@@ -215,6 +284,20 @@ impl Render for Settings {
                 Ok(text) => ui::hint(text, cx),
                 Err(text) => ui::error_text(text, cx),
             }))
+            .child(ui::section("Muted", cx))
+            .child(ui::hint(
+                "Muting hides people and threads on this computer only. Nothing is \
+                 published, and nothing is deleted.",
+                cx,
+            ))
+            .children(muted_rows)
+            .when(nothing_muted, |this| {
+                this.child(ui::hint(
+                    "You haven't muted anyone. To mute someone, use the ⋯ menu on one \
+                     of their posts.",
+                    cx,
+                ))
+            })
             .child(ui::section("Your identity", cx))
             .child(ui::field(
                 "Public key",

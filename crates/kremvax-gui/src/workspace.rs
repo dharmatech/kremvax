@@ -8,6 +8,11 @@
 //! and count everything under them. Selecting a group in Browse shows its
 //! threads without subscribing (a peek), scanning it first if it has not
 //! been scanned since Kremvax started.
+//!
+//! Each post has a menu for muting its author or the thread. Muted
+//! threads move to the end of the thread list, behind a line that shows
+//! them; a muted person's replies become one-line stubs that can be
+//! shown. Muting publishes nothing.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -17,6 +22,7 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
@@ -26,8 +32,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
-    Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, OutboxEntry, PostView,
-    ScanReport, SyncReport, ThreadSummary, ThreadView, Timestamp, text, view,
+    Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, Mute, Muted, OutboxEntry,
+    PostView, ScanReport, SyncReport, ThreadSummary, ThreadView, Timestamp, text, view,
 };
 
 use crate::backend::Backend;
@@ -55,7 +61,12 @@ pub struct Workspace {
     sidebar: Sidebar,
     browse: BrowseState,
     group: Option<GroupName>,
+    /// The selected group's threads, muted ones included.
     threads: Vec<ThreadSummary>,
+    /// What the thread list shows, worked out from `threads`.
+    thread_rows: Vec<ThreadRow>,
+    /// The muted threads are listed too.
+    show_muted: bool,
     thread_scroll: UniformListScrollHandle,
     open: Option<OpenThread>,
     pane: Pane,
@@ -70,6 +81,26 @@ pub struct Workspace {
 struct Notice {
     text: String,
     error: bool,
+    undo: Option<UndoMute>,
+}
+
+/// What the notice's Undo button does after a mute or an unmute.
+#[derive(Clone)]
+struct UndoMute {
+    mute: Mute,
+    /// Mute (true) or unmute (false).
+    on: bool,
+    /// Who or what, for the next notice.
+    label: String,
+}
+
+/// A line of the thread list.
+#[derive(Clone, Copy)]
+enum ThreadRow {
+    /// `threads[ix]`.
+    Thread(usize),
+    /// The line that shows or hides the muted threads, with their number.
+    Muted(usize),
 }
 
 /// What the right-hand column shows.
@@ -150,6 +181,8 @@ struct OpenThread {
     rows: Rc<Vec<PostRow>>,
     list: ListState,
     seen: Rc<RefCell<Seen>>,
+    /// Posts by muted people that the reader chose to show.
+    revealed: Rc<RefCell<HashSet<EventId>>>,
 }
 
 /// A post with what drawing it needs, worked out once.
@@ -188,6 +221,8 @@ impl Workspace {
             browse: BrowseState::default(),
             group: None,
             threads: Vec::new(),
+            thread_rows: Vec::new(),
+            show_muted: false,
             thread_scroll: UniformListScrollHandle::new(),
             open: None,
             pane: Pane::Thread,
@@ -225,6 +260,7 @@ impl Workspace {
         self.notice = Some(Notice {
             text: ui::sentence(&error.to_string()),
             error: true,
+            undo: None,
         });
         cx.notify();
     }
@@ -259,7 +295,7 @@ impl Workspace {
                     if !selected && this.sidebar == Sidebar::Subscribed {
                         let first = this.groups.first().map(|g| g.group.clone());
                         this.group = None;
-                        this.threads.clear();
+                        this.set_threads(Vec::new());
                         if let Some(g) = first {
                             this.select_group(g, cx);
                         }
@@ -279,7 +315,7 @@ impl Workspace {
         self.sidebar = Sidebar::Subscribed;
         if !self.group.as_ref().is_some_and(|g| self.is_subscribed(g)) {
             self.group = None;
-            self.threads.clear();
+            self.set_threads(Vec::new());
             if let Some(first) = self.groups.first().map(|g| g.group.clone()) {
                 self.select_group(first, cx);
             }
@@ -422,7 +458,8 @@ impl Workspace {
     fn select_group(&mut self, group: GroupName, cx: &mut Context<Self>) {
         if self.group.as_ref() != Some(&group) {
             self.group = Some(group);
-            self.threads.clear();
+            self.show_muted = false;
+            self.set_threads(Vec::new());
             self.thread_scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         self.refresh_threads(cx);
@@ -442,13 +479,106 @@ impl Workspace {
                 }
                 match result {
                     Ok(threads) => {
-                        this.threads = threads;
+                        this.set_threads(threads);
                         cx.notify();
                     }
                     Err(e) => this.report(e, cx),
                 }
             },
         ));
+    }
+
+    /// Show `threads` in the thread list: the others first, then a line
+    /// for the muted ones, then the muted ones if asked for.
+    fn set_threads(&mut self, threads: Vec<ThreadSummary>) {
+        self.threads = threads;
+        let (muted, shown): (Vec<usize>, Vec<usize>) =
+            (0..self.threads.len()).partition(|&i| self.threads[i].muted.is_some());
+        self.thread_rows = shown.into_iter().map(ThreadRow::Thread).collect();
+        if !muted.is_empty() {
+            self.thread_rows.push(ThreadRow::Muted(muted.len()));
+            if self.show_muted {
+                self.thread_rows
+                    .extend(muted.into_iter().map(ThreadRow::Thread));
+            }
+        }
+    }
+
+    fn toggle_muted_threads(&mut self, cx: &mut Context<Self>) {
+        self.show_muted = !self.show_muted;
+        let threads = std::mem::take(&mut self.threads);
+        self.set_threads(threads);
+        cx.notify();
+    }
+
+    /// Mute (`on`) or unmute an author or a thread, then redraw everything
+    /// that may have changed. `label` names who or what, for the notice.
+    fn set_mute(&mut self, mute: Mute, on: bool, label: String, cx: &mut Context<Self>) {
+        let task = self.backend.run(
+            cx,
+            move |k| async move {
+                if on {
+                    k.mute(mute).await
+                } else {
+                    k.unmute(mute).await
+                }
+            },
+            move |this, result, cx| match result {
+                Ok(_) => {
+                    let text = match (on, mute) {
+                        (true, Mute::Author(_)) => format!(
+                            "Muted {label}. Their posts are hidden here; nothing was published."
+                        ),
+                        (true, Mute::Thread(_)) => format!(
+                            "Muted the thread {label}. It's at the end of the thread list now."
+                        ),
+                        (false, Mute::Author(_)) => format!("Unmuted {label}."),
+                        (false, Mute::Thread(_)) => format!("Unmuted the thread {label}."),
+                    };
+                    this.notice = Some(Notice {
+                        text,
+                        error: false,
+                        undo: Some(UndoMute {
+                            mute,
+                            on: !on,
+                            label,
+                        }),
+                    });
+                    this.mutes_changed(cx);
+                }
+                Err(e) => this.report(e, cx),
+            },
+        );
+        task.detach();
+    }
+
+    /// Redraw what mutes change: counts, lists and the open thread.
+    fn mutes_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_groups(cx);
+        self.refresh_browse(cx);
+        self.refresh_threads(cx);
+        if let Some(open) = &self.open {
+            let id = open.view.id;
+            self.open_thread(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Show or hide the body of a muted person's post.
+    fn toggle_revealed(&mut self, id: EventId, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        {
+            let mut revealed = open.revealed.borrow_mut();
+            if !revealed.remove(&id) {
+                revealed.insert(id);
+            }
+        }
+        if let Some(ix) = open.rows.iter().position(|r| r.post.id == id) {
+            open.list.remeasure_items(ix..ix + 1);
+        }
+        cx.notify();
     }
 
     /// Show the thread `id` belongs to. When it is the thread already
@@ -495,18 +625,19 @@ impl Workspace {
         let list = ListState::new(rows.len(), ListAlignment::Top, px(100.));
         // Rows not yet laid out would count as zero height without this.
         list.reset_with_uniform_height(rows.len(), px(110.));
-        let seen = match &self.open {
+        let (seen, revealed) = match &self.open {
             Some(old) if old.view.id == view.id => {
                 list.scroll_to(old.list.logical_scroll_top());
-                old.seen.clone()
+                (old.seen.clone(), old.revealed.clone())
             }
-            _ => Rc::default(),
+            _ => (Rc::default(), Rc::default()),
         };
         self.open = Some(OpenThread {
             view,
             rows: Rc::new(rows),
             list,
             seen,
+            revealed,
         });
         cx.notify();
     }
@@ -568,6 +699,7 @@ impl Workspace {
                         this.notice = Some(Notice {
                             text: "Subscribed. Sync to fetch the group's posts.".into(),
                             error: false,
+                            undo: None,
                         });
                     }
                 }
@@ -719,6 +851,7 @@ impl Workspace {
                     this.refresh_me(cx);
                     this.refresh_outbox(cx);
                 }
+                SettingsEvent::MutesChanged => this.mutes_changed(cx),
             }
             cx.notify();
         });
@@ -787,6 +920,16 @@ impl Workspace {
                     theme.info.opacity(0.15)
                 })
                 .child(div().flex_1().text_sm().child(notice.text.clone()))
+                .children(notice.undo.clone().map(|undo| {
+                    Button::new("undo")
+                        .ghost()
+                        .xsmall()
+                        .label("Undo")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let undo = undo.clone();
+                            this.set_mute(undo.mute, undo.on, undo.label, cx)
+                        }))
+                }))
                 .child(
                     Button::new("dismiss")
                         .ghost()
@@ -1272,7 +1415,7 @@ impl Workspace {
         } else {
             uniform_list(
                 "threads",
-                self.threads.len(),
+                self.thread_rows.len(),
                 cx.processor(|this, range: Range<usize>, _window, cx| {
                     range
                         .map(|ix| this.render_thread_row(ix, cx))
@@ -1293,9 +1436,44 @@ impl Workspace {
 
     fn render_thread_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let t = &self.threads[ix];
+        let t = match self.thread_rows[ix] {
+            ThreadRow::Thread(i) => &self.threads[i],
+            ThreadRow::Muted(n) => {
+                let what = match n {
+                    1 => "1 thread you muted".to_string(),
+                    n => format!("{n} threads you muted"),
+                };
+                return h_flex()
+                    .id(("thread", ix))
+                    .w_full()
+                    .h(px(THREAD_ROW))
+                    .px_3()
+                    .gap_2()
+                    .items_center()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(|row| row.bg(theme.list_hover))
+                    .child(div().w(px(10.)))
+                    .child(div().flex_1().child(if self.show_muted {
+                        format!("{what}, or started by someone you muted:")
+                    } else {
+                        format!("{what}, or started by someone you muted, not shown.")
+                    }))
+                    .child(div().text_color(theme.link).child(if self.show_muted {
+                        "Hide"
+                    } else {
+                        "Show"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_muted_threads(cx)))
+                    .into_any_element();
+            }
+        };
         let selected = self.open.as_ref().is_some_and(|o| o.view.id == t.id);
-        let unread = t.unread > 0;
+        let muted = t.muted.is_some();
+        let unread = t.unread > 0 && !muted;
         let id = t.id;
         h_flex()
             .id(("thread", ix))
@@ -1308,6 +1486,7 @@ impl Workspace {
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.list_active))
             .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
+            .when(muted, |row| row.text_color(theme.muted_foreground))
             .child(div().w(px(10.)).text_color(theme.primary).child(if unread {
                 "●"
             } else {
@@ -1321,6 +1500,9 @@ impl Workspace {
                     .when(unread, |d| d.font_weight(FontWeight::BOLD))
                     .child(t.subject.clone()),
             )
+            .when(muted, |row| {
+                row.child(ui::tag("muted", theme.muted_foreground))
+            })
             .child(
                 div()
                     .w(px(120.))
@@ -1376,15 +1558,29 @@ impl Workspace {
                     .child(open.view.subject.clone()),
             )
             .child(ui::hint(
-                match unread {
-                    0 => ui::plural(open.view.posts.len(), "post"),
-                    n => format!("{}, {n} new", ui::plural(open.view.posts.len(), "post")),
+                {
+                    let mut counts = match unread {
+                        0 => ui::plural(open.view.posts.len(), "post"),
+                        n => format!("{}, {n} new", ui::plural(open.view.posts.len(), "post")),
+                    };
+                    let muted = open.view.posts.iter().filter(|p| p.muted).count();
+                    if muted > 0 {
+                        counts.push_str(&format!(", {muted} from people you muted"));
+                    }
+                    counts
                 },
                 cx,
-            ));
+            ))
+            .children(self.render_thread_muted(&open.view, cx));
 
         let rows = open.rows.clone();
         let seen = open.seen.clone();
+        let revealed = open.revealed.clone();
+        let thread = ThreadContext {
+            id: open.view.id,
+            subject: open.view.subject.clone(),
+            muted: open.view.muted,
+        };
         let workspace = cx.entity().downgrade();
         let posts = list(open.list.clone(), move |ix, window, cx| {
             let row = &rows[ix];
@@ -1401,7 +1597,8 @@ impl Workspace {
                     }
                 }
             }
-            render_post(row, &workspace, cx)
+            let shown = revealed.borrow().contains(&row.post.id);
+            render_post(row, &thread, shown, &workspace, cx)
         });
 
         v_flex()
@@ -1409,6 +1606,49 @@ impl Workspace {
             .child(header)
             .child(div().flex_1().min_h_0().child(posts.size_full()))
             .into_any_element()
+    }
+
+    /// Why an open thread is left out of the thread list, with a button to
+    /// undo it.
+    fn render_thread_muted(&self, view: &ThreadView, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let (text, mute, label) = match view.muted? {
+            Muted::Thread => (
+                "You muted this thread, so it's at the end of the thread list.".to_string(),
+                Mute::Thread(view.id),
+                format!("\"{}\"", view.subject),
+            ),
+            Muted::Author => {
+                let author = &view.posts.first()?.author;
+                (
+                    format!(
+                        "You muted {}, who started this thread, so it's at the end of the \
+                         thread list.",
+                        author.name
+                    ),
+                    Mute::Author(author.pubkey),
+                    author.name.clone(),
+                )
+            }
+        };
+        Some(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+                .child(
+                    Button::new("unmute-open-thread")
+                        .xsmall()
+                        .ghost()
+                        .label("Unmute")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_mute(mute, false, label.clone(), cx)
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1580,21 +1820,41 @@ impl Render for Workspace {
     }
 }
 
+/// What a post's menu needs to know about its thread.
+struct ThreadContext {
+    id: EventId,
+    subject: String,
+    muted: Option<Muted>,
+}
+
 /// One post in the thread: guide lines for its depth, then who wrote it
-/// and when, then its text.
-fn render_post(row: &PostRow, workspace: &WeakEntity<Workspace>, cx: &mut App) -> AnyElement {
+/// and when, then its text. A muted person's post is a one-line stub
+/// unless `shown`.
+fn render_post(
+    row: &PostRow,
+    thread: &ThreadContext,
+    shown: bool,
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut App,
+) -> AnyElement {
     let theme = cx.theme();
     let post = &row.post;
+    let stub = post.muted && !shown;
+    let color = if post.muted {
+        theme.muted_foreground
+    } else {
+        row.color
+    };
 
     let mut meta = h_flex()
         .gap_2()
         .items_center()
         .flex_wrap()
-        .child(ui::avatar(&post.author.name, row.color))
+        .child(ui::avatar(&post.author.name, color))
         .child(
             div()
                 .font_weight(FontWeight::BOLD)
-                .text_color(row.color)
+                .text_color(color)
                 .child(post.author.name.clone()),
         )
         .child(
@@ -1624,20 +1884,48 @@ fn render_post(row: &PostRow, workspace: &WeakEntity<Workspace>, cx: &mut App) -
             theme.muted_foreground,
         ));
     }
-    let workspace = workspace.clone();
-    let (id, author) = (post.id, post.author.name.clone());
-    meta = meta.child(div().flex_1()).child(
-        Button::new(SharedString::from(format!("reply-{}", post.id.to_hex())))
-            .ghost()
-            .xsmall()
-            .label("Reply")
-            .on_click(move |_, window, cx| {
-                let author = author.clone();
-                let _ = workspace.update(cx, |this, cx| this.reply(id, author, window, cx));
-            }),
-    );
+    if post.muted {
+        meta = meta.child(ui::tag("muted", theme.muted_foreground));
+    }
+    meta = meta.child(div().flex_1());
+    if post.muted {
+        let (workspace, id) = (workspace.clone(), post.id);
+        meta = meta.child(
+            Button::new(SharedString::from(format!("reveal-{}", post.id.to_hex())))
+                .ghost()
+                .xsmall()
+                .label(if shown { "Hide" } else { "Show" })
+                .on_click(move |_, _, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_revealed(id, cx));
+                }),
+        );
+    }
+    if !stub {
+        let workspace = workspace.clone();
+        let (id, author) = (post.id, post.author.name.clone());
+        meta = meta.child(
+            Button::new(SharedString::from(format!("reply-{}", post.id.to_hex())))
+                .ghost()
+                .xsmall()
+                .label("Reply")
+                .on_click(move |_, window, cx| {
+                    let author = author.clone();
+                    let _ = workspace.update(cx, |this, cx| this.reply(id, author, window, cx));
+                }),
+        );
+    }
+    meta = meta.child(post_menu(post, thread, workspace));
 
     let body = match &row.markdown {
+        _ if stub => div()
+            .italic()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(format!(
+                "You muted {}. Show the post with the button above.",
+                post.author.name
+            ))
+            .into_any_element(),
         Some(md) => TextView::markdown(
             SharedString::from(format!("body-{}", post.id.to_hex())),
             md.clone(),
@@ -1675,4 +1963,55 @@ fn render_post(row: &PostRow, workspace: &WeakEntity<Workspace>, cx: &mut App) -
         );
     }
     line.child(content).into_any_element()
+}
+
+/// The ⋯ menu on a post: mute or unmute its author (unless it's the
+/// user's), and mute or unmute the thread.
+fn post_menu(
+    post: &PostView,
+    thread: &ThreadContext,
+    workspace: &WeakEntity<Workspace>,
+) -> impl IntoElement {
+    let workspace = workspace.clone();
+    let (mine, muted, pubkey, name) = (
+        post.mine,
+        post.muted,
+        post.author.pubkey,
+        post.author.name.clone(),
+    );
+    let (thread_id, thread_muted) = (thread.id, thread.muted == Some(Muted::Thread));
+    let subject = format!("\"{}\"", thread.subject);
+    Button::new(SharedString::from(format!("menu-{}", post.id.to_hex())))
+        .ghost()
+        .xsmall()
+        .icon(IconName::Ellipsis)
+        .tooltip("More")
+        .dropdown_menu(move |mut menu, _, _| {
+            if !mine {
+                let (workspace, name) = (workspace.clone(), name.clone());
+                let label = if muted {
+                    format!("Unmute {name}")
+                } else {
+                    format!("Mute {name}")
+                };
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    let name = name.clone();
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.set_mute(Mute::Author(pubkey), !muted, name, cx)
+                    });
+                }));
+            }
+            let (workspace, subject) = (workspace.clone(), subject.clone());
+            let label = if thread_muted {
+                "Unmute this thread"
+            } else {
+                "Mute this thread"
+            };
+            menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                let subject = subject.clone();
+                let _ = workspace.update(cx, |this, cx| {
+                    this.set_mute(Mute::Thread(thread_id), !thread_muted, subject, cx)
+                });
+            }))
+        })
 }
