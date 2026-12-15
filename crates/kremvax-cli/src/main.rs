@@ -10,7 +10,8 @@ use std::process::{Command, ExitCode};
 
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
-    Event, GroupName, Kremvax, Paths, ProfileUpdate, ThreadView, compose, config,
+    BrowseList, Event, GroupActivity, GroupName, Kremvax, Paths, ProfileUpdate, RelayReport,
+    ScanReport, ThreadView, compose, config,
 };
 
 const USAGE: &str = "\
@@ -26,6 +27,14 @@ Getting started:
   relay remove URL            Remove a relay
 
 Groups:
+  browse [PREFIX] [--scan] [--days N] [--other]
+                              List the groups seen so far, or those under
+                              PREFIX: threads and posts in the last 30 days
+                              and in all, people, and the latest post.
+                              --scan first looks for groups on your relays
+                              (it only reads). --days N counts the last N
+                              days instead of 30. --other also lists the
+                              groups of other Nostr clients
   subscribe GROUP             Follow a group, such as comp.lang.lisp
   unsubscribe GROUP           Stop following a group
   groups                      List the groups you follow
@@ -228,6 +237,25 @@ async fn run(mut args: Vec<String>) -> Res {
             positional(args, [])?;
             groups(&k).await?;
         }
+        "browse" => {
+            let scan = take_flag(&mut args, "--scan");
+            let other = take_flag(&mut args, "--other");
+            let days = match take_value(&mut args, "--days")? {
+                None => 30,
+                Some(d) => match d.parse::<u64>() {
+                    Ok(n) if n > 0 => n,
+                    _ => return usage(format!("--days needs a number of days, not {d:?}")),
+                },
+            };
+            let prefix = match args.len() {
+                0 => None,
+                _ => {
+                    let [name] = positional(args, ["group name"])?;
+                    Some(group(&name)?)
+                }
+            };
+            browse(&k, prefix.as_ref(), scan, days, other).await?;
+        }
         "sync" => {
             positional(args, [])?;
             sync(&k).await?;
@@ -352,7 +380,19 @@ async fn sync(k: &Kremvax) -> Res {
             println!("  {}: {}", short_id(id), clean(why));
         }
     }
-    for r in &report.relays {
+    print_relays(&report.relays);
+    if k.subscriptions()?.is_empty() {
+        println!("You are not subscribed to any groups, so nothing was fetched.");
+    }
+    if report.relays.iter().all(|r| !r.connected) {
+        return fail("no relay could be reached");
+    }
+    Ok(())
+}
+
+/// What each relay did in a sync or a scan.
+fn print_relays(relays: &[RelayReport]) {
+    for r in relays {
         if r.connected {
             println!("{}: {} new, {} already here", r.url, r.new, r.duplicates);
         } else {
@@ -361,6 +401,9 @@ async fn sync(k: &Kremvax) -> Res {
         for problem in &r.problems {
             println!("  {}", clean(problem));
         }
+        if r.capped {
+            println!("  stopped at its limit; older posts were left out");
+        }
         if r.invalid > 0 {
             println!(
                 "  dropped {} (bad signature, future date, or not what was asked for)",
@@ -368,13 +411,147 @@ async fn sync(k: &Kremvax) -> Res {
             );
         }
     }
-    if k.subscriptions()?.is_empty() {
-        println!("You are not subscribed to any groups, so nothing was fetched.");
+}
+
+async fn browse(
+    k: &Kremvax,
+    prefix: Option<&GroupName>,
+    scan: bool,
+    days: u64,
+    other: bool,
+) -> Res {
+    let mut unreached = false;
+    if scan {
+        let report = k.scan(prefix).await?;
+        print_scan(&report);
+        unreached = report.relays.iter().all(|r| !r.connected);
+        println!();
     }
-    if report.relays.iter().all(|r| !r.connected) {
-        return fail("no relay could be reached");
+    let list = k.browse(prefix, days).await?;
+    let under = prefix.map(|p| format!(" under {p}")).unwrap_or_default();
+    if list.groups.is_empty() && list.other_clients.is_empty() {
+        let again = match prefix {
+            Some(p) => format!("kremvax browse {p} --scan"),
+            None => "kremvax browse --scan".to_string(),
+        };
+        if scan && !unreached {
+            println!("No groups{under} were found.");
+        } else {
+            println!("No groups{under} have been seen yet. To look on your relays, run `{again}`.");
+        }
+    } else {
+        print!("{}", render_browse(&list, prefix.is_some() || other));
+        if list
+            .groups
+            .iter()
+            .chain(&list.other_clients)
+            .any(|g| g.subscribed)
+        {
+            println!("* subscribed.");
+        }
+        println!(
+            "Peek at a group with `kremvax threads GROUP`; follow it with `kremvax subscribe GROUP`."
+        );
+    }
+    if unreached {
+        return fail("no relay could be reached, so nothing new was found");
     }
     Ok(())
+}
+
+fn print_scan(report: &ScanReport) {
+    let names: Vec<String> = report.prefixes.iter().map(|p| p.to_string()).collect();
+    if report.everything {
+        print!("Scanned every group rooted at a hashtag (the last 30 days)");
+        match names.as_slice() {
+            [] => println!("."),
+            _ => println!(", then everything under {}.", names.join(", ")),
+        }
+    } else {
+        println!("Scanned everything under {}.", names.join(", "));
+    }
+    print_relays(&report.relays);
+}
+
+/// The groups as a table, then the other clients' groups, listed when
+/// `other` is true and counted otherwise.
+fn render_browse(list: &BrowseList, other: bool) -> String {
+    let mut out = String::new();
+    let shown: Vec<&GroupActivity> = list
+        .groups
+        .iter()
+        .chain(other.then_some(&list.other_clients).into_iter().flatten())
+        .collect();
+    let width = shown
+        .iter()
+        .map(|g| g.group.as_str().len())
+        .max()
+        .unwrap_or(0)
+        .max(5);
+    let pair = |recent: usize, all: usize| format!("{recent} / {all}");
+    let threads_w = shown
+        .iter()
+        .map(|g| pair(g.activity.recent_threads, g.activity.threads).len())
+        .max()
+        .unwrap_or(0)
+        .max(7);
+    let posts_w = shown
+        .iter()
+        .map(|g| pair(g.activity.recent_posts, g.activity.posts).len())
+        .max()
+        .unwrap_or(0)
+        .max(5);
+    let header = || {
+        format!(
+            "  {:width$}  {:>threads_w$}  {:>posts_w$}  PEOPLE  LATEST\n",
+            "GROUP", "THREADS", "POSTS"
+        )
+    };
+    let row = |g: &GroupActivity| {
+        let a = &g.activity;
+        let latest = a.last_post_at.map(utc_date).unwrap_or_else(|| "-".into());
+        format!(
+            "{} {:width$}  {:>threads_w$}  {:>posts_w$}  {:>6}  {latest}\n",
+            if g.subscribed { '*' } else { ' ' },
+            g.group.as_str(),
+            pair(a.recent_threads, a.threads),
+            pair(a.recent_posts, a.posts),
+            a.people,
+        )
+    };
+    let days = plural(list.recent_days as usize, "day");
+    let _ = writeln!(
+        out,
+        "Threads and posts: in the last {days} / in all stored here."
+    );
+    let _ = writeln!(out);
+    if !list.groups.is_empty() {
+        out.push_str(&header());
+        list.groups.iter().for_each(|g| out.push_str(&row(g)));
+        let _ = writeln!(out);
+    }
+    let n = list.other_clients.len();
+    if n > 0 && other {
+        let _ = writeln!(
+            out,
+            "Other clients: {} with posts only from other Nostr clients.",
+            plural(n, "group")
+        );
+        let _ = writeln!(out);
+        out.push_str(&header());
+        list.other_clients
+            .iter()
+            .for_each(|g| out.push_str(&row(g)));
+        let _ = writeln!(out);
+    } else if n > 0 {
+        let _ = writeln!(
+            out,
+            "Other clients: {} with posts only from other Nostr clients. List them with --other.",
+            plural(n, "group")
+        );
+        let _ = writeln!(out);
+    }
+    out
 }
 
 async fn threads(k: &Kremvax, group: &GroupName) -> Res {
@@ -425,6 +602,9 @@ async fn threads(k: &Kremvax, group: &GroupName) -> Res {
         println!("* has new posts. Read a thread with `kremvax show ID`.");
     } else {
         println!("Read a thread with `kremvax show ID`.");
+    }
+    if !k.subscriptions()?.contains(group) {
+        println!("You don't follow {group}. Subscribe with `kremvax subscribe {group}`.");
     }
     Ok(())
 }
