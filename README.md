@@ -22,7 +22,9 @@ in advance. Expect rough edges, and expect things to change.
 
 What works today (Phase 2): subscribe to groups, read and write threaded
 discussions in the graphical client or the command-line tool, read
-offline, and sync through public relays or your own. The library has
+offline, and sync through public relays or your own. New in Phase 3:
+browse the groups on your relays, with how active each one is, and look
+inside a group before subscribing. The library has
 been tested against rust-nostr's relay, khatru, and the strfry relays
 nos.lol and relay.primal.net
 ([docs/relay-testing.md](docs/relay-testing.md)).
@@ -124,8 +126,15 @@ nos.lol and relay.primal.net to start with. They are public, and the
 screen says so; to stay private, remove them and add
 `ws://127.0.0.1:7777`. Then:
 
-- **Groups** (left): subscribe by typing a name such as `comp.lang.lisp`.
-  The count is how many posts you haven't read.
+- **Groups** (left): **Subscribed** lists your groups; subscribe by
+  typing a name such as `comp.lang.lisp`. The count is how many posts
+  you haven't read. **Browse** lists every group seen on your relays,
+  alphabetically, with its posts and people in the last 30 days; it
+  scans your relays the first time you open it (scanning only reads),
+  and **Scan relays** looks again. Groups written by other Nostr
+  clients, such as Amethyst's `asknostr`, are folded under **Other
+  clients** at the end. Choosing a group shows its threads without
+  subscribing, with a **Subscribe** button.
 - **Threads** (middle): newest activity first. A dot marks threads with
   posts you haven't read.
 - **The thread** (right): the whole discussion as a tree. Posts are
@@ -139,6 +148,13 @@ screen says so; to stay private, remove them and add
   Settings turns that off. The line at the bottom says how the last sync
   went, and **Details** shows each relay's result and anything not sent
   yet.
+
+To try Browse without public relays, fill the local relay with sample
+groups (it refuses any relay that isn't on your machine):
+
+```sh
+cargo run -p kremvax-client --example sample-groups ws://127.0.0.1:7777
+```
 
 Post bodies follow the plain-text conventions of the spec (section 4.4):
 `*emphasis*`, `**strong**`, `` `code` ``, `>` quotes, fenced code blocks
@@ -167,6 +183,12 @@ Without `--relay`, `kremvax init` starts you on two public relays,
 [docs/relay-testing.md](docs/relay-testing.md). Anything you post there
 can be read by anyone. Change the list with `kremvax relay add` and
 `kremvax relay remove`.
+
+To find groups, `kremvax browse --scan` looks on your relays and lists
+what it found: threads and posts in the last 30 days and in all,
+people, and the latest post. `kremvax browse comp` lists only the groups
+under `comp`, and `kremvax threads GROUP` shows a group's threads
+before you subscribe. Scanning only reads; it never sends your outbox.
 
 `kremvax help` lists every command. Reading never needs the network:
 `threads` and `show` read the local store, and `post` and `reply` queue
@@ -216,18 +238,20 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 - `docs/spike-protocol.md`: results of the Phase 0 protocol spike
 - `docs/relay-testing.md`: what testing against khatru and public relays
   found
-- `docs/phase-3-design.md`: the proposed Phase 3 design (exploring the
+- `docs/phase-3-design.md`: the Phase 3 design (exploring the
   hierarchy, curated directories, subscriptions across devices, spam
   defense), the survey of public relays behind it, and the decisions
-  still open
+  made and still open
 - `crates/kremvax-core`: protocol rules (groups, threads, replies, trees),
   with no storage or networking
 - `crates/kremvax-client`: the client library shared by the command-line
   tool and the graphical client: identity, the local stores, reading, writing,
-  the outbox, and sync. Events are kept in a `nostr-sqlite` file;
+  the outbox, sync, and scanning and browsing groups. Events are kept in
+  a `nostr-sqlite` file;
   subscriptions, read marks, the outbox and sync positions in a separate
   SQLite file. Its tests run two people through rust-nostr's in-process
-  relay.
+  relay. `examples/local-relay.rs` runs a relay on your machine, and
+  `examples/sample-groups.rs` fills it with sample groups.
 - `crates/kremvax-cli`: the `kremvax` command, a thin layer over the
   library
 - `crates/kremvax-gui`: the graphical client, `kremvax-gui`, built with

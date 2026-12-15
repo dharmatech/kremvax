@@ -1,6 +1,12 @@
 //! The main screen: groups, the selected group's threads, and the open
 //! thread (or the compose and settings panes) in three columns, with the
 //! sync status underneath.
+//!
+//! The left column shows either the subscribed groups or Browse: every
+//! group seen so far, with how active it is, and the groups of other
+//! Nostr clients folded underneath. Selecting a group in Browse shows its
+//! threads without subscribing (a peek), scanning it first if it has not
+//! been scanned since Kremvax started.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -11,13 +17,16 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
-    Author, EventId, GroupName, GroupSummary, OutboxEntry, PostView, SyncReport, ThreadSummary,
-    ThreadView, Timestamp, text, view,
+    Author, BrowseList, EventId, GroupActivity, GroupName, GroupSummary, OutboxEntry, PostView,
+    ScanReport, SyncReport, ThreadSummary, ThreadView, Timestamp, text, view,
 };
 
 use crate::backend::Backend;
@@ -33,11 +42,15 @@ const INDENT: f32 = 20.0;
 const MAX_BODY_WIDTH: f32 = 760.0;
 /// Height of a row in the thread list.
 const THREAD_ROW: f32 = 30.0;
+/// Posts written in this many days count as recent in Browse.
+const RECENT_DAYS: u64 = 30;
 
 pub struct Workspace {
     backend: Backend,
     me: Option<Author>,
     groups: Vec<GroupSummary>,
+    sidebar: Sidebar,
+    browse: BrowseState,
     group: Option<GroupName>,
     threads: Vec<ThreadSummary>,
     thread_scroll: UniformListScrollHandle,
@@ -69,11 +82,42 @@ enum Pane {
     },
 }
 
+/// What the left column shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sidebar {
+    Subscribed,
+    Browse,
+}
+
+#[derive(Default)]
+struct BrowseState {
+    /// `None` until first read from the store.
+    list: Option<BrowseList>,
+    scanning: bool,
+    /// Scans asked for while another ran: `None` scans everything.
+    queued: Vec<Option<GroupName>>,
+    /// The scan of everything has been started since Kremvax started.
+    scanned_everything: bool,
+    /// Prefixes scanned since Kremvax started, so that peeking at a group
+    /// scans it only once.
+    scanned: HashSet<GroupName>,
+    last: Option<LastScan>,
+    /// The Other clients section is unfolded.
+    other_open: bool,
+}
+
+enum LastScan {
+    Done { at: Timestamp, report: ScanReport },
+    Failed { at: Timestamp, error: String },
+}
+
 /// Work in flight whose result only matters if it is the latest: starting
 /// another drops the older one's result. Other commands are detached.
 #[derive(Default)]
 struct Tasks {
     groups: Option<Task<()>>,
+    browse: Option<Task<()>>,
+    scan: Option<Task<()>>,
     threads: Option<Task<()>>,
     thread: Option<Task<()>>,
     sync: Option<Task<()>>,
@@ -135,6 +179,8 @@ impl Workspace {
             backend,
             me: None,
             groups: Vec::new(),
+            sidebar: Sidebar::Subscribed,
+            browse: BrowseState::default(),
             group: None,
             threads: Vec::new(),
             thread_scroll: UniformListScrollHandle::new(),
@@ -204,7 +250,8 @@ impl Workspace {
                         .group
                         .as_ref()
                         .is_some_and(|g| this.groups.iter().any(|s| &s.group == g));
-                    if !selected {
+                    // In Browse, the selected group may be one being peeked at.
+                    if !selected && this.sidebar == Sidebar::Subscribed {
                         let first = this.groups.first().map(|g| g.group.clone());
                         this.group = None;
                         this.threads.clear();
@@ -217,6 +264,122 @@ impl Workspace {
                 Err(e) => this.report(e, cx),
             },
         ));
+    }
+
+    fn is_subscribed(&self, group: &GroupName) -> bool {
+        self.groups.iter().any(|g| &g.group == group)
+    }
+
+    fn show_subscribed(&mut self, cx: &mut Context<Self>) {
+        self.sidebar = Sidebar::Subscribed;
+        if !self.group.as_ref().is_some_and(|g| self.is_subscribed(g)) {
+            self.group = None;
+            self.threads.clear();
+            if let Some(first) = self.groups.first().map(|g| g.group.clone()) {
+                self.select_group(first, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Show Browse. The first time, scan every group as well.
+    fn show_browse(&mut self, cx: &mut Context<Self>) {
+        self.sidebar = Sidebar::Browse;
+        self.refresh_browse(cx);
+        if !self.browse.scanned_everything {
+            self.start_scan(None, cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_browse(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar != Sidebar::Browse && self.browse.list.is_none() {
+            return;
+        }
+        self.tasks.browse = Some(self.backend.run(
+            cx,
+            |k| async move { k.browse(None, RECENT_DAYS).await },
+            |this, result, cx| match result {
+                Ok(list) => {
+                    this.browse.list = Some(list);
+                    cx.notify();
+                }
+                Err(e) => this.report(e, cx),
+            },
+        ));
+    }
+
+    /// Scan `target`, or every group when it is `None`. One scan runs at a
+    /// time; others wait their turn.
+    fn start_scan(&mut self, target: Option<GroupName>, cx: &mut Context<Self>) {
+        if target.is_none() {
+            self.browse.scanned_everything = true;
+        }
+        if self.browse.scanning {
+            if !self.browse.queued.contains(&target) {
+                self.browse.queued.push(target);
+            }
+            return;
+        }
+        self.browse.scanning = true;
+        cx.notify();
+        self.tasks.scan = Some(self.backend.run(
+            cx,
+            move |k| async move { (k.scan(target.as_ref()).await, target) },
+            |this, (result, target), cx| {
+                let at = Timestamp::now();
+                this.browse.scanning = false;
+                // Peeking at a group whose scan failed doesn't try again;
+                // the Scan button does.
+                this.browse.scanned.extend(target);
+                this.browse.last = Some(match result {
+                    Ok(report) => {
+                        this.browse.scanned.extend(report.prefixes.iter().cloned());
+                        LastScan::Done { at, report }
+                    }
+                    Err(e) => LastScan::Failed {
+                        at,
+                        error: e.to_string(),
+                    },
+                });
+                this.refresh_browse(cx);
+                this.refresh_groups(cx);
+                this.refresh_threads(cx);
+                if let Some(open) = &this.open {
+                    let id = open.view.id;
+                    this.open_thread(id, cx);
+                }
+                if !this.browse.queued.is_empty() {
+                    let next = this.browse.queued.remove(0);
+                    this.start_scan(next, cx);
+                }
+                cx.notify();
+            },
+        ));
+    }
+
+    /// Show a group's threads from Browse, scanning it first if neither it
+    /// nor a group above it has been scanned since Kremvax started.
+    fn peek(&mut self, group: GroupName, cx: &mut Context<Self>) {
+        let scanned = group
+            .lineage()
+            .iter()
+            .any(|g| self.browse.scanned.contains(g));
+        if !scanned && !self.is_subscribed(&group) {
+            self.start_scan(Some(group.clone()), cx);
+        }
+        self.select_group(group, cx);
+    }
+
+    /// The selected group's entry in Browse, and whether it is among the
+    /// other clients' groups.
+    fn browsed(&self, group: &GroupName) -> Option<(&GroupActivity, bool)> {
+        let list = self.browse.list.as_ref()?;
+        let find = |l: &'_ [GroupActivity]| l.iter().position(|g| &g.group == group);
+        if let Some(i) = find(&list.groups) {
+            return Some((&list.groups[i], false));
+        }
+        find(&list.other_clients).map(|i| (&list.other_clients[i], true))
     }
 
     fn select_group(&mut self, group: GroupName, cx: &mut Context<Self>) {
@@ -346,6 +509,10 @@ impl Workspace {
         };
         self.subscribe
             .update(cx, |input, cx| input.set_value("", window, cx));
+        self.subscribe_to(group, cx);
+    }
+
+    fn subscribe_to(&mut self, group: GroupName, cx: &mut Context<Self>) {
         let task = self.backend.run(
             cx,
             {
@@ -357,6 +524,7 @@ impl Workspace {
                     this.notice = None;
                     this.select_group(group, cx);
                     this.refresh_groups(cx);
+                    this.refresh_browse(cx);
                     if this.backend.kremvax().auto_sync() {
                         this.start_sync(cx);
                     } else {
@@ -377,7 +545,10 @@ impl Workspace {
             cx,
             move |k| async move { k.unsubscribe(&group) },
             |this, result, cx| match result {
-                Ok(_) => this.refresh_groups(cx),
+                Ok(_) => {
+                    this.refresh_groups(cx);
+                    this.refresh_browse(cx);
+                }
                 Err(e) => this.report(e, cx),
             },
         );
@@ -425,6 +596,7 @@ impl Workspace {
                 }
                 this.refresh_me(cx);
                 this.refresh_groups(cx);
+                this.refresh_browse(cx);
                 this.refresh_threads(cx);
                 if let Some(open) = &this.open {
                     let id = open.view.id;
@@ -481,6 +653,7 @@ impl Workspace {
                     this.pane = Pane::Thread;
                     this.open_thread(event.id, cx);
                     this.refresh_groups(cx);
+                    this.refresh_browse(cx);
                     this.refresh_threads(cx);
                     this.refresh_outbox(cx);
                     if this.backend.kremvax().auto_sync() {
@@ -591,7 +764,37 @@ impl Workspace {
         )
     }
 
-    fn render_groups(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The left column: a switch between subscribed groups and Browse,
+    /// then the chosen list.
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tabs = TabBar::new("sidebar-tabs")
+            .segmented()
+            .selected_index(match self.sidebar {
+                Sidebar::Subscribed => 0,
+                Sidebar::Browse => 1,
+            })
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                if *ix == 0 {
+                    this.show_subscribed(cx);
+                } else {
+                    this.show_browse(cx);
+                }
+            }))
+            .child(Tab::new().flex_1().label("Subscribed"))
+            .child(Tab::new().flex_1().label("Browse"));
+        let body = match self.sidebar {
+            Sidebar::Subscribed => self.render_subscribed(cx),
+            Sidebar::Browse => self.render_browse(cx),
+        };
+        v_flex()
+            .size_full()
+            .bg(cx.theme().sidebar)
+            .child(div().p_2().child(tabs))
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_subscribed(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let rows = self.groups.iter().enumerate().map(|(i, g)| {
             let selected = self.group.as_ref() == Some(&g.group);
@@ -627,9 +830,8 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.select_group(group.clone(), cx)))
         });
         v_flex()
-            .size_full()
-            .bg(theme.sidebar)
-            .child(ui::section("Groups", cx).px_3())
+            .flex_1()
+            .min_h_0()
             .child(
                 v_flex()
                     .id("group-list")
@@ -640,8 +842,9 @@ impl Workspace {
                     .when(self.groups.is_empty(), |list| {
                         list.child(
                             ui::hint(
-                                "You haven't subscribed to any groups yet. Type a group name \
-                             below, such as comp.lang.lisp.",
+                                "You haven't subscribed to any groups yet. Find some in \
+                                 Browse, or type a group name below, such as \
+                                 comp.lang.lisp.",
                                 cx,
                             )
                             .px_3(),
@@ -667,6 +870,172 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Every group seen so far, then the other clients' groups, folded.
+    fn render_browse(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (muted, foreground, border) = {
+            let theme = cx.theme();
+            (theme.muted_foreground, theme.foreground, theme.border)
+        };
+        let b = &self.browse;
+        let mut list = v_flex()
+            .id("browse-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        match &b.list {
+            None => list = list.child(ui::hint("Reading the groups stored here…", cx).px_3()),
+            Some(l) if l.groups.is_empty() && l.other_clients.is_empty() => {
+                list = list.child(
+                    ui::hint(
+                        if b.scanning {
+                            "Looking for groups on your relays…"
+                        } else {
+                            "No groups seen yet. Scan your relays to look for some."
+                        },
+                        cx,
+                    )
+                    .px_3(),
+                );
+            }
+            Some(l) => {
+                let days = l.recent_days;
+                for (i, g) in l.groups.iter().enumerate() {
+                    list = list.child(self.render_browse_row(("browse", i), g, days, cx));
+                }
+                if !l.other_clients.is_empty() {
+                    let open = b.other_open;
+                    list = list.child(
+                        h_flex()
+                            .id("other-clients")
+                            .px_3()
+                            .pt_3()
+                            .pb_1()
+                            .gap_1()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(muted)
+                            .hover(|row| row.text_color(foreground))
+                            .child(Icon::new(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            }))
+                            .child(format!("Other clients ({})", l.other_clients.len()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.browse.other_open = !this.browse.other_open;
+                                cx.notify();
+                            })),
+                    );
+                    if open {
+                        list = list.child(
+                            ui::hint("Groups with posts only from other Nostr clients.", cx)
+                                .px_3()
+                                .pb_1(),
+                        );
+                        for (i, g) in l.other_clients.iter().enumerate() {
+                            list = list.child(self.render_browse_row(("other", i), g, days, cx));
+                        }
+                    }
+                }
+            }
+        }
+
+        let status = match (&b.last, b.scanning) {
+            (_, true) => ui::hint("Scanning…", cx),
+            (None, false) => ui::hint("Not scanned yet.", cx),
+            (Some(LastScan::Failed { at, error }), false) => ui::error_text(
+                format!(
+                    "Scan failed at {}: {}",
+                    view::list_time(*at, Timestamp::now()),
+                    ui::sentence(error)
+                ),
+                cx,
+            ),
+            (Some(LastScan::Done { at, report }), false) => {
+                let at = view::list_time(*at, Timestamp::now());
+                let mut text = match report.new_events() {
+                    0 => format!("Scanned at {at}: nothing new."),
+                    1 => format!("Scanned at {at}: 1 new post or profile."),
+                    n => format!("Scanned at {at}: {n} new posts or profiles."),
+                };
+                let unreached = report.relays.iter().filter(|r| !r.connected).count();
+                if unreached > 0 {
+                    text.push_str(&format!(" {} not reached.", ui::plural(unreached, "relay")));
+                }
+                ui::hint(text, cx)
+            }
+        };
+        let footer = v_flex()
+            .p_2()
+            .gap_1()
+            .border_t_1()
+            .border_color(border)
+            .child(status)
+            .child(
+                Button::new("scan")
+                    .small()
+                    .label(if b.scanning {
+                        "Scanning…"
+                    } else {
+                        "Scan relays"
+                    })
+                    .loading(b.scanning)
+                    .disabled(b.scanning)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_scan(None, cx))),
+            );
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .child(footer)
+            .into_any_element()
+    }
+
+    fn render_browse_row(
+        &self,
+        id: impl Into<ElementId>,
+        g: &GroupActivity,
+        days: u64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let selected = self.group.as_ref() == Some(&g.group);
+        let group = g.group.clone();
+        v_flex()
+            .id(id)
+            .px_3()
+            .py_1()
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme.list_active))
+            .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(g.group.to_string()),
+                    )
+                    .when(g.subscribed, |row| {
+                        row.child(ui::tag("subscribed", theme.primary))
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(ui::activity_brief(&g.activity, days)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.peek(group.clone(), cx)))
+            .into_any_element()
+    }
+
     fn render_threads(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let Some(group) = self.group.clone() else {
@@ -674,13 +1043,48 @@ impl Workspace {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .child(ui::hint("Subscribe to a group to see its threads.", cx))
+                .child(ui::hint(
+                    match self.sidebar {
+                        Sidebar::Subscribed => "Subscribe to a group to see its threads.",
+                        Sidebar::Browse => "Choose a group to see its threads.",
+                    },
+                    cx,
+                ))
                 .into_any_element();
         };
         let summary = self.groups.iter().find(|g| g.group == group);
-        let counts = summary
-            .map(|s| format!("{}, {} new", ui::plural(s.threads, "thread"), s.unread))
-            .unwrap_or_default();
+        let subscribed = summary.is_some();
+        let browsed = self.browsed(&group);
+        let mut counts = match (summary, browsed) {
+            (Some(s), _) => format!("{}, {} new", ui::plural(s.threads, "thread"), s.unread),
+            (None, Some((g, _))) => ui::activity_line(&g.activity, RECENT_DAYS),
+            (None, None) => String::new(),
+        };
+        if let Some((_, true)) = browsed {
+            if !counts.is_empty() && !counts.ends_with('.') {
+                counts.push('.');
+            }
+            counts.push_str(" Posts here come from other Nostr clients.");
+        }
+        let button = if subscribed {
+            Button::new("unsubscribe")
+                .xsmall()
+                .ghost()
+                .label("Unsubscribe")
+                .on_click(cx.listener({
+                    let group = group.clone();
+                    move |this, _, _, cx| this.unsubscribe(group.clone(), cx)
+                }))
+        } else {
+            Button::new("subscribe-peeked")
+                .xsmall()
+                .primary()
+                .label("Subscribe")
+                .on_click(cx.listener({
+                    let group = group.clone();
+                    move |this, _, _, cx| this.subscribe_to(group.clone(), cx)
+                }))
+        };
         let header = h_flex()
             .px_3()
             .py_2()
@@ -700,15 +1104,7 @@ impl Workspace {
                     )
                     .child(ui::hint(counts, cx)),
             )
-            .child(
-                Button::new("unsubscribe")
-                    .xsmall()
-                    .ghost()
-                    .label("Unsubscribe")
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.unsubscribe(group.clone(), cx)),
-                    ),
-            );
+            .child(button);
         let columns = h_flex()
             .px_3()
             .h(px(24.))
@@ -724,13 +1120,15 @@ impl Workspace {
             .child(div().w(px(44.)).text_right().child("Replies"))
             .child(div().w(px(80.)).text_right().child("Latest"));
         let body = if self.threads.is_empty() {
-            div()
-                .p_3()
-                .child(ui::hint(
-                    "No threads here yet. Sync to fetch posts, or start a thread.",
-                    cx,
-                ))
-                .into_any_element()
+            let empty = match (subscribed, self.browse.scanning) {
+                (true, _) => "No threads here yet. Sync to fetch posts, or start a thread.",
+                (false, true) => "Looking for this group's threads on your relays…",
+                (false, false) => {
+                    "No threads stored for this group. Scan your relays to look \
+                                   for some, or start a thread."
+                }
+            };
+            div().p_3().child(ui::hint(empty, cx)).into_any_element()
         } else {
             uniform_list(
                 "threads",
@@ -1020,7 +1418,7 @@ impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let top = self.render_top_bar(cx);
         let notice = self.render_notice(cx);
-        let groups = self.render_groups(cx);
+        let groups = self.render_sidebar(cx);
         let threads = self.render_threads(cx);
         let right = self.render_right(cx);
         let details = self.sync.details.then(|| self.render_sync_details(cx));

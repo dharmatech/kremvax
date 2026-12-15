@@ -32,6 +32,24 @@ thread in three resizable columns, with a status line underneath. The
 right-hand column also holds the compose form (`compose.rs`) and settings
 (`settings.rs`).
 
+### Browse (Phase 3a)
+
+The left column switches between **Subscribed** and **Browse**. Browse
+draws `Kremvax::browse` (`BrowseList`): the groups with Kremvax posts in
+name order, each with its posts and people in the last 30 days, then
+**Other clients**, folded, for groups whose posts all come from other
+Nostr clients. Opening Browse the first time since startup runs
+`Kremvax::scan(None)`; **Scan relays** runs it again. One scan runs at
+a time; others wait in a queue.
+
+Choosing a group in Browse is a peek: the middle column shows its
+threads from the store, as for a subscribed group, with its activity
+and a **Subscribe** button instead of Unsubscribe. If neither the group
+nor a group above it has been scanned since startup, the peek scans that
+group first. Reading a peeked thread marks its posts read, as anywhere.
+Switching back to Subscribed with a peeked group selected selects the
+first subscribed group.
+
 ## Runtime bridge
 
 nostr-sdk needs tokio; GPUI has its own executor on the main thread.
@@ -89,6 +107,13 @@ DISPLAY=:7 python3 spikes/drive-x11.py Kremvax click 240 1643 type comp.lang.lis
 
 `env -u WAYLAND_DISPLAY` matters in a Wayland session: without it GPUI
 opens the window on your desktop instead of the private X server.
+
+The Xwayland window must have your desktop's mouse over it, or Xwayland
+delivers no pointer events to the X clients inside, XTest's included:
+the pointer moves, but `XQueryPointer` reports no window under it and
+clicks do nothing. A new Xwayland window usually opens under the mouse,
+which is why this works most of the time. If clicks stop working, move
+the mouse over the Xwayland window, or start Xwayland again.
 `-hidpi` matters on a scaled display: without it the X screen gets the
 logical size (1920×940 here) and the window is cut down. Coordinates for
 `drive-x11.py` are window pixels, the same as in its screenshots.
