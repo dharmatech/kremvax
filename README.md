@@ -17,9 +17,10 @@ It is inspired by Usenet, [Org Social](https://org-social.org/) and
 comp.lang.lisp in the middle, and a nested thread on the
 right](docs/images/kremvax-gui.png)
 
-*The graphical client reading a thread in `comp.lang.lisp`. The groups,
-people and posts are a made-up sample, from the `sample-showcase`
-example on a local relay.*
+*The graphical client reading a thread in `comp.lang.lisp`. The posts
+are a made-up sample, from the `sample-showcase` example on a local
+relay. Its names are a tribute to some computing pioneers, who never
+wrote any of it.*
 
 ## Status: alpha
 

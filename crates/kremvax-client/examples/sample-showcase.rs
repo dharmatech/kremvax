@@ -1,8 +1,12 @@
 //! Fill a relay on your own machine with a Usenet-style showcase, for
 //! screenshots: about twenty groups in the classic hierarchies (comp, sci,
-//! rec, alt, nostr), ten made-up people with profiles, two trust lists,
-//! and in comp.lang.lisp a long thread with nested replies, quotes, code
-//! and a changed subject. Posts are dated over the last few weeks.
+//! rec, alt, nostr), two trust lists, and in comp.lang.lisp a long thread
+//! with nested replies, quotes, code and a changed subject. Posts are dated
+//! over the last few weeks.
+//!
+//! The people are named for computing pioneers, as a tribute, with a few
+//! made-up regulars beside them. Every post is made up: none of these
+//! people wrote them.
 //!
 //! It only publishes to a relay on this machine (localhost, 127.0.0.1 or
 //! [::1]), and refuses any other. The people's keys are the same on every
@@ -31,7 +35,7 @@ fn group(name: &str) -> GroupName {
 }
 
 /// A key made from `name`, the same every run. FNV-1a, four times over,
-/// gives the 32 bytes: not a secret, just a fixed key for a made-up person.
+/// gives the 32 bytes: not a secret, just a fixed key for a sample person.
 fn fixed_keys(name: &str) -> Keys {
     let mut bytes = [0u8; 32];
     for (i, chunk) in bytes.chunks_mut(8).enumerate() {
@@ -98,22 +102,54 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let people: Vec<(&str, &str, Keys)> = [
+        // Computing pioneers.
+        ("rms", "Richard Stallman"),
+        ("linus", "Linus Torvalds"),
+        ("knuth", "Donald Knuth"),
+        ("alan", "Alan Kay"),
+        ("dan", "Dan Ingalls"),
+        ("adele", "Adele Goldberg"),
+        ("wnj", "Bill Joy"),
+        ("gjs", "Gerry Sussman"),
+        ("gls", "Guy Steele"),
+        ("hal", "Hal Abelson"),
+        ("dmr", "Dennis Ritchie"),
+        ("ken", "Ken Thompson"),
+        ("bwk", "Brian Kernighan"),
+        // Made-up regulars.
         ("mara", "Mara Lindqvist"),
-        ("theo", "Theo Marsh"),
         ("ines", "Ines Kowalczyk"),
         ("kaz", "Kaz Ito"),
         ("june", "June Adeyemi"),
-        ("olaf", "Olaf Brandt"),
         ("priya", "Priya Raman"),
         ("sam", "Sam Whitfield"),
         ("lena", "Lena Novak"),
-        ("dmitri", "Dmitri Volkov"),
     ]
     .into_iter()
     .map(|(name, display)| (name, display, fixed_keys(name)))
     .collect();
-    let [mara, theo, ines, kaz, june, olaf, priya, sam, lena, dmitri] =
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|i| &people[i].2);
+    let [
+        rms,
+        linus,
+        knuth,
+        alan,
+        dan,
+        adele,
+        wnj,
+        gjs,
+        gls,
+        hal,
+        dmr,
+        ken,
+        bwk,
+        mara,
+        ines,
+        kaz,
+        june,
+        priya,
+        sam,
+        lena,
+    ]: [&Keys; 20] = std::array::from_fn(|i| &people[i].2);
 
     let mut b = Board { events: Vec::new() };
     for (name, display, keys) in &people {
@@ -124,15 +160,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             90 * DAY,
         ));
     }
-    // Ines trusts Kaz and Lena: trust Ines, and they are trusted through her.
+    // Trust Guy Steele and Ken Thompson, and the people on their lists are
+    // trusted through them.
     b.events.push(aged(
-        kremvax_client::trust::trust_list(&[kaz.public_key(), lena.public_key()]),
-        ines,
+        kremvax_client::trust::trust_list(&[gjs.public_key(), hal.public_key(), mara.public_key()]),
+        gls,
         60 * DAY,
     ));
     b.events.push(aged(
-        kremvax_client::trust::trust_list(&[mara.public_key()]),
-        theo,
+        kremvax_client::trust::trust_list(&[dmr.public_key(), bwk.public_key()]),
+        ken,
         60 * DAY,
     ));
 
@@ -166,7 +203,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
            :action (lambda () (run \"make\" \"docs\")))\n\
          ```\n\n\
          Then put a one-line macro on top for the syntax, if you still want it.",
-        theo,
+        gls,
         2 * DAY + 3 * HOUR,
     );
     let d11 = b.reply(
@@ -185,7 +222,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
          (macroexpand-1 '(defstep x () (run \"true\")))\n\
          ```\n\n\
          If the expansion is more than a few lines, move code into the function.",
-        ines,
+        gjs,
         DAY + 20 * HOUR,
     );
     let _d1111 = b.reply(
@@ -202,7 +239,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &d1,
         "Counterpoint: with a lambda in every step, the *declarative* part gets lost. \
          Half the value of a DSL is that it reads like a description, not like code.",
-        olaf,
+        alan,
         DAY + 22 * HOUR,
     );
     let _d121 = b.reply(
@@ -210,7 +247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &d12,
         "Fair, but the macro can keep that look while the work happens in functions. \
          You get both.",
-        theo,
+        gls,
         DAY + 18 * HOUR,
     );
     let d2 = b.reply(
@@ -218,7 +255,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &dsl,
         "Have you read how ASDF does `defsystem`? It's a good example of a macro that \
          mostly builds data and hands it to generic functions.",
-        june,
+        hal,
         DAY + 15 * HOUR,
     );
     let _d21 = b.reply(
@@ -235,14 +272,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Reader macros are a different story. I'd avoid them in a DSL unless you ship \
          your own readtable with *named-readtables*; otherwise you'll fight every other \
          library you load.",
-        dmitri,
+        priya,
         20 * HOUR,
     );
     let _d31 = b.reply(
         &dsl,
         &d3,
         "+1. We tried a `#[...]` syntax at work and took it out a week later.",
-        priya,
+        ines,
         6 * HOUR,
     );
 
@@ -272,7 +309,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &cl,
         &cl,
         "CCL still starts faster here, for what it's worth.",
-        olaf,
+        lena,
         6 * DAY,
     );
     let loop_ = b.thread(
@@ -286,21 +323,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &loop_,
         &loop_,
         "Learn LOOP properly. You'll read it in every codebase.",
-        theo,
+        june,
         5 * DAY - 3 * HOUR,
     );
     b.reply(
         &loop_,
         &loop_,
         "ITERATE, and never look back.",
-        dmitri,
+        kaz,
         4 * DAY,
     );
     let cond = b.thread(
         "comp.lang.lisp",
         "Explaining the condition system to a Java programmer",
         "How do you explain restarts to someone who only knows try/catch?",
-        priya,
+        gls,
         3 * DAY,
     );
     b.reply(
@@ -328,7 +365,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "comp.lang.lisp",
         "SLIME or Sly in 2026?",
         "I've used SLIME for years. What would I gain from switching?",
-        olaf,
+        ines,
         11 * DAY,
     );
     b.reply(
@@ -341,28 +378,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     b.thread(
         "comp.lang.lisp",
         "Lisp in Small Pieces: still worth reading?",
-        "It's on my shelf, unread. Convince me.",
-        kaz,
+        "A student asked me today. What would you tell them?",
+        hal,
         18 * DAY,
     );
     let clos = b.thread(
         "comp.lang.lisp",
         "CLOS :around methods surprised me",
         "I forgot `call-next-method` and spent an afternoon wondering why nothing ran.",
-        theo,
+        kaz,
         14 * HOUR,
     );
     b.reply(&clos, &clos, "A rite of passage.", ines, 9 * HOUR);
     b.thread(
         "comp.lang.lisp",
         "Tail calls in SBCL: when can I count on them?",
-        "Which optimization settings make them reliable?",
-        dmitri,
+        "A student's program ran out of stack. Which settings make tail calls reliable?",
+        gjs,
         23 * DAY,
     );
 
     // ---- the rest of comp ----------------------------------------------------
-    let r7 = b.thread(
+    let callcc = b.thread(
         "comp.lang.scheme",
         "call/cc for generators",
         "Is there a clearer way to write generators than with raw call/cc?",
@@ -370,18 +407,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         4 * DAY,
     );
     b.reply(
-        &r7,
-        &r7,
+        &callcc,
+        &callcc,
         "Delimited continuations, if your Scheme has them.",
-        kaz,
+        gjs,
         3 * DAY,
     );
-    b.thread(
+    let sicp = b.thread(
         "comp.lang.scheme",
         "Teaching with SICP today",
         "Still the best first book? Or something gentler?",
         june,
         16 * DAY,
+    );
+    b.reply(
+        &sicp,
+        &sicp,
+        "Still my answer. Do the exercises.",
+        hal,
+        15 * DAY,
+    );
+    let st = b.thread(
+        "comp.lang.smalltalk",
+        "Where to start with Smalltalk in 2026?",
+        "I've read about it for years and never tried it. Where do I begin?",
+        priya,
+        6 * DAY,
+    );
+    let st1 = b.reply(&st, &st, "Play first. Read later.", alan, 5 * DAY);
+    b.reply(
+        &st,
+        &st1,
+        "And when you read, read the system itself, in the class browser.",
+        adele,
+        5 * DAY - 4 * HOUR,
+    );
+    b.reply(
+        &st,
+        &st,
+        "Change the system while it's running. That's the whole point.",
+        dan,
+        4 * DAY,
+    );
+    let awk = b.thread(
+        "comp.lang.awk",
+        "awk one-liners you use every day",
+        "Mine adds up a column:\n\n```\nawk '{ s += $1 } END { print s }'\n```",
+        bwk,
+        7 * DAY,
+    );
+    b.reply(
+        &awk,
+        &awk,
+        "`awk -F, '{ print $2 }'`, many times a day.",
+        kaz,
+        6 * DAY,
     );
     let rust = b.thread(
         "comp.lang.rust",
@@ -401,14 +481,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &rust,
         &rust,
         "Sort by parent, then build children lists in one pass.",
-        olaf,
+        kaz,
         15 * HOUR,
     );
     b.thread(
         "comp.lang.forth",
         "Forth on a microcontroller, in 2 KB",
         "How small has anyone gone with a usable interactive Forth?",
-        olaf,
+        lena,
         7 * DAY,
     );
     let plan9 = b.thread(
@@ -425,13 +505,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sam,
         5 * DAY,
     );
-    b.thread(
+    let editors = b.thread(
         "comp.os.plan9",
         "acme or sam?",
-        "I keep going back to sam for the command language.",
-        dmitri,
+        "I keep going back and forth. Which one do you live in?",
+        june,
         12 * DAY,
     );
+    b.reply(&editors, &editors, "ed.", ken, 11 * DAY);
     let wl = b.thread(
         "comp.os.linux.misc",
         "Old X11 programs under Wayland",
@@ -446,20 +527,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         priya,
         2 * DAY,
     );
-    b.thread(
-        "comp.os.minix",
-        "MINIX 3 on real hardware",
-        "Does anyone still run it outside a VM?",
-        theo,
-        26 * DAY,
+    let old = b.thread(
+        "comp.os.linux.misc",
+        "The oldest machine you still run Linux on?",
+        "And what does it do all day?",
+        linus,
+        4 * DAY,
     );
-    b.thread(
-        "comp.sys.amiga.misc",
-        "Recapping an A500",
-        "Which capacitors did you replace first?",
-        june,
-        8 * DAY,
+    b.reply(
+        &old,
+        &old,
+        "A 2009 netbook. It runs my backups.",
+        sam,
+        3 * DAY,
     );
+    let vi = b.thread(
+        "comp.editors",
+        "vi at fifty",
+        "vi turned fifty this year. What do you still use every day?",
+        priya,
+        9 * DAY,
+    );
+    b.reply(&vi, &vi, "Counts, and the dot command.", wnj, 8 * DAY);
     let emacs = b.thread(
         "comp.emacs",
         "Reading threaded discussions in Emacs",
@@ -467,7 +556,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         mara,
         5 * DAY,
     );
-    b.reply(&emacs, &emacs, "Until now, maybe. ;)", theo, 4 * DAY);
+    b.reply(
+        &emacs,
+        &emacs,
+        "Gnus comes with Emacs. Try `M-x gnus` if you haven't lately.",
+        rms,
+        4 * DAY,
+    );
+    let lit = b.thread(
+        "comp.programming.literate",
+        "Literate programming: anyone still doing it?",
+        "Or did comments and READMEs win?",
+        lena,
+        8 * DAY,
+    );
+    b.reply(
+        &lit,
+        &lit,
+        "Every program I write. I wouldn't do it any other way.",
+        knuth,
+        7 * DAY,
+    );
 
     // ---- sci, rec, alt, nostr ---------------------------------------------------
     let primes = b.thread(
@@ -481,7 +590,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &primes,
         &primes,
         "Fürstenberg's topological one, for the surprise.",
-        dmitri,
+        kaz,
         9 * DAY,
     );
     b.thread(
@@ -502,7 +611,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "rec.music.bach",
         "Goldberg Variations: which recording?",
         "Gould 1955 or 1981? Or something else entirely?",
-        olaf,
+        june,
         25 * DAY,
     );
     b.reply(
@@ -538,9 +647,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &hoax,
         &hoax,
         "And now every post is signed. Times change.",
-        theo,
+        sam,
         10 * HOUR,
     );
+    let unix = b.thread(
+        "alt.folklore.computers",
+        "Your first Unix machine?",
+        "Mine was a Sun 3/50 in a university lab.",
+        mara,
+        3 * DAY,
+    );
+    let unix1 = b.reply(&unix, &unix, "A PDP-7.", ken, 2 * DAY);
+    b.reply(&unix, &unix1, "Same one.", dmr, 2 * DAY - HOUR);
     let about = b.thread(
         "nostr.apps.kremvax",
         "About nostr.apps.kremvax",
@@ -559,7 +677,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "nostr.relays",
         "Which relays keep kind 1111 longest?",
         "Retention varies a lot. Has anyone measured?",
-        olaf,
+        sam,
         15 * DAY,
     );
 
@@ -576,8 +694,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     client.shutdown().await;
     println!("Sent {sent} of {} sample events to {url}.", b.events.len());
-    println!("To see trust marks, trust Theo and Ines:");
-    for keys in [theo, ines] {
+    println!("To see trust marks, trust Guy Steele and Ken Thompson:");
+    for keys in [gls, ken] {
         println!("  kremvax trust {}", keys.public_key().to_bech32()?);
     }
     Ok(())
