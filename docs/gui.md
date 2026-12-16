@@ -149,7 +149,16 @@ and one trust list waiting in Details after several changes. Trusting
 the copy, from its menu or by pasting its npub, warns that another Ada
 is trusted, with both keys; the warning notice wraps and keeps Undo in
 reach. The copy's posts carry "not the Ada you trust", and its thread a
-warning sign in the list.
+warning sign in the list. Trust that spreads (step 3) was checked
+against the sample-bad-actors bad-vouch example at depth 3: "trusted
+via Frankie" and "trusted via Frankie → Rex" tags, the path tooltip;
+Don't trust in the ⋯ menu, checked while it holds, the notice saying
+how many people lost trust with Undo, the "not trusted" tag and the
+crossed circle in the thread list; Undo after trusting someone not
+trusted puts the "don't trust" back; and in Settings the depth radio
+buttons (going deeper syncs), Trusted through others with Don't trust
+on each row, and Not trusted with Remove. Trusting a copy of someone
+trusted through Frankie warns with "trusted via Frankie".
 
 ## GPUI Kit notes from Phase 2
 

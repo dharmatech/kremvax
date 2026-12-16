@@ -44,7 +44,9 @@ Groups:
 Reading (works offline):
   sync                        Send your queued posts, then fetch new ones
   threads GROUP [--all]       List the threads in a group. --all also lists
-                              the threads you muted. ✓ marks people you trust
+                              the threads you muted. ✓ marks people you
+                              trust, and ✓ via bob people you trust
+                              through bob
   show POST [--all]           Show a thread and mark it read. --all also
                               shows the posts of people you muted
 
@@ -66,7 +68,17 @@ Muting (kept on this machine; nothing is published or deleted):
 Trust (your trust list is public: it is published at the next sync):
   trust PERSON                Mark PERSON as someone you trust (✓)
   untrust PERSON              Stop trusting PERSON
-  trusted                     List the people you trust
+  trusted [--all]             List the people you trust, and those you
+                              don't. --all also lists the people you trust
+                              through others
+  trust-depth [N]             Show or set how far trust spreads through
+                              trust lists: 1 is only the people you trust,
+                              2 (the default) adds the people they trust,
+                              and 3, the most, the people those trust
+  distrust PERSON             Don't trust PERSON, even through others, and
+                              stop counting their trust list (✗). Kept on
+                              this machine; never published
+  undistrust PERSON           Undo distrust
 
 POST is an id from `threads` or `show`: the first 8 or more hex digits,
 a full hex id, or a note1/nevent1 id. PERSON is an npub1 key, a POST,
@@ -312,8 +324,26 @@ async fn run(mut args: Vec<String>) -> Res {
             trust_person(&k, command == "trust", &target).await?;
         }
         "trusted" => {
+            let all = take_flag(&mut args, "--all");
             positional(args, [])?;
-            trusted(&k).await?;
+            trusted(&k, all).await?;
+        }
+        "distrust" | "undistrust" => {
+            let [target] = positional(args, ["who (a name, a post or an npub)"])?;
+            distrust_person(&k, command == "distrust", &target).await?;
+        }
+        "trust-depth" => {
+            let depth = match args.len() {
+                0 => None,
+                _ => {
+                    let [n] = positional(args, ["depth"])?;
+                    match n.parse::<u8>() {
+                        Ok(d) => Some(d),
+                        Err(_) => return usage(format!("the trust depth is a number, not {n:?}")),
+                    }
+                }
+            };
+            trust_depth(&k, depth).await?;
         }
         "post" => {
             let file = take_value(&mut args, "--file")?;
@@ -916,14 +946,9 @@ async fn muted(k: &Kremvax) -> Res {
 
 async fn trust_person(k: &Kremvax, on: bool, target: &str) -> Res {
     let pubkey = k.resolve_author(target).await?;
-    let author = k.author(&pubkey).await?;
-    let npub = author.npub();
-    // Without a profile, the name is a short npub: show the whole key.
-    let who = if author.is_named() {
-        format!("{} ({npub})", clean(&author.name))
-    } else {
-        npub.clone()
-    };
+    let before = k.author(&pubkey).await?;
+    let npub = before.npub();
+    let who = who(&before);
     let changed = if on {
         k.trust(pubkey).await?
     } else {
@@ -938,6 +963,9 @@ async fn trust_person(k: &Kremvax, on: bool, target: &str) -> Res {
     match (on, changed) {
         (true, true) => {
             println!("You trust {who}. Their posts are marked {TRUSTED}.");
+            if before.distrusted {
+                println!("You had chosen not to trust them; that is lifted.");
+            }
             println!(
                 "Your trust list is public; it goes to your relays at the next `kremvax sync`."
             );
@@ -948,9 +976,19 @@ async fn trust_person(k: &Kremvax, on: bool, target: &str) -> Res {
         (true, false) => println!("You already trust {who}."),
         (false, true) => {
             println!("You no longer trust {who}.");
+            let after = k.author(&pubkey).await?;
+            if let Some(path) = path_names(&after) {
+                println!("You still trust them through {path}, as your trust depth allows.");
+            }
             println!("Your trust list changes on your relays at the next `kremvax sync`.");
         }
-        (false, false) => println!("You don't trust {who}, so nothing changed."),
+        (false, false) => match path_names(&before) {
+            Some(path) => println!(
+                "You trust {who} through {path}, not yourself, so nothing changed. To stop \
+                 trusting them at all, use `kremvax distrust {npub}`."
+            ),
+            None => println!("You don't trust {who}, so nothing changed."),
+        },
     }
     if !namesakes.is_empty() {
         println!();
@@ -961,10 +999,17 @@ async fn trust_person(k: &Kremvax, on: bool, target: &str) -> Res {
             } else {
                 format!("{} other people", namesakes.len())
             },
-            clean(&author.name)
+            clean(&before.name)
         );
         for other in &namesakes {
-            println!("  {}  {}", clean(&other.name), other.npub());
+            match path_names(other) {
+                Some(path) => println!(
+                    "  {}  {}  (through {path})",
+                    clean(&other.name),
+                    other.npub()
+                ),
+                None => println!("  {}  {}", clean(&other.name), other.npub()),
+            }
         }
         println!(
             "Anyone can copy a name and a profile. If {npub} is not the key \
@@ -981,27 +1026,179 @@ async fn trust_person(k: &Kremvax, on: bool, target: &str) -> Res {
     Ok(())
 }
 
-async fn trusted(k: &Kremvax) -> Res {
+async fn distrust_person(k: &Kremvax, on: bool, target: &str) -> Res {
+    let pubkey = k.resolve_author(target).await?;
+    let before = k.author(&pubkey).await?;
+    let npub = before.npub();
+    let who = who(&before);
+    let others_before = k.trusted_through_others().await?;
+    let changed = if on {
+        k.distrust(pubkey).await?
+    } else {
+        k.undistrust(pubkey).await?
+    };
+    let others_after = k.trusted_through_others().await?;
+    // People whose trust came through this person, and changed with them.
+    let changed_people = |from: &[Author], to: &[Author]| -> Vec<String> {
+        from.iter()
+            .filter(|a| a.pubkey != pubkey && !to.iter().any(|b| b.pubkey == a.pubkey))
+            .map(|a| clean(&a.name))
+            .collect()
+    };
+    match (on, changed) {
+        (true, true) => {
+            println!(
+                "You don't trust {who}. They aren't trusted through anyone now, and their \
+                 own trust list doesn't count for you."
+            );
+            if before.trusted_directly() {
+                println!(
+                    "They were on your trust list, so they are off it now; your public list \
+                     changes on your relays at the next `kremvax sync`. That you don't trust \
+                     them is kept on this machine."
+                );
+            } else {
+                println!("This is kept on this machine; nothing is published.");
+                if let Some(path) = path_names(&before) {
+                    println!("They were trusted through {path}.");
+                }
+            }
+            let lost = changed_people(&others_before, &others_after);
+            if !lost.is_empty() {
+                println!(
+                    "Trusted only through {}, and no longer trusted: {}.",
+                    clean(&before.name),
+                    name_list(&lost)
+                );
+            }
+            println!("Undo with `kremvax undistrust {npub}`.");
+        }
+        (true, false) => println!("You already don't trust {who}."),
+        (false, true) => {
+            println!("You no longer distrust {who}.");
+            let after = k.author(&pubkey).await?;
+            if let Some(path) = path_names(&after) {
+                println!("They are trusted through {path} again.");
+            }
+            let regained = changed_people(&others_after, &others_before);
+            if !regained.is_empty() {
+                println!(
+                    "Trusted through {} again: {}.",
+                    clean(&before.name),
+                    name_list(&regained)
+                );
+            }
+        }
+        (false, false) => println!("You didn't distrust {who}, so nothing changed."),
+    }
+    Ok(())
+}
+
+/// Names for a sentence: `a`, `a and b`, `a, b and c`, or the first few and
+/// how many more.
+fn name_list(names: &[String]) -> String {
+    const SHOWN: usize = 5;
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        _ if names.len() <= SHOWN => format!(
+            "{} and {}",
+            names[..names.len() - 1].join(", "),
+            names[names.len() - 1]
+        ),
+        _ => format!(
+            "{} and {} more",
+            names[..SHOWN].join(", "),
+            names.len() - SHOWN
+        ),
+    }
+}
+
+/// `NAME (npub1…)`, or the whole npub for someone with no profile here,
+/// whose name is only a short npub.
+fn who(author: &Author) -> String {
+    let npub = author.npub();
+    if author.is_named() {
+        format!("{} ({npub})", clean(&author.name))
+    } else {
+        npub
+    }
+}
+
+async fn trusted(k: &Kremvax, all: bool) -> Res {
     let entries = k.trusted().await?;
+    let others = k.trusted_through_others().await?;
+    let distrusted = k.distrusted().await?;
+    let depth = k.trust_depth();
     if entries.is_empty() {
         println!("You don't trust anyone yet.");
         println!(
             "Trust someone with `kremvax trust PERSON`: their npub, one of their posts, or their name."
         );
+    } else {
+        println!("People you trust ({TRUSTED}):");
+        let names: Vec<String> = entries.iter().map(|e| clean(&e.author.name)).collect();
+        let width = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+        for (entry, name) in entries.iter().zip(&names) {
+            let pad = width - name.chars().count();
+            println!(
+                "  {name}{:pad$}  {}  trusted {}",
+                "",
+                entry.author.npub(),
+                utc_date(entry.trusted_at)
+            );
+        }
+        println!();
+        match (depth, others.len()) {
+            (1, _) => println!(
+                "Trust depth 1: you trust only these people, not the people they trust. \
+                 Change it with `kremvax trust-depth N`."
+            ),
+            (_, 0) => println!(
+                "Trust depth {depth}: you trust nobody else through them yet. Their trust \
+                 lists are fetched at each `kremvax sync`."
+            ),
+            (_, n) if !all => println!(
+                "Trust depth {depth}: through them you also trust {}. List them with \
+                 `kremvax trusted --all`.",
+                people(n)
+            ),
+            (_, _) => {
+                println!("Trusted through them, at trust depth {depth} ({TRUSTED} via):");
+                let names: Vec<String> = others.iter().map(|a| clean(&a.name)).collect();
+                let width = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+                for (author, name) in others.iter().zip(&names) {
+                    let pad = width - name.chars().count();
+                    println!(
+                        "  {name}{:pad$}  {}  via {}",
+                        "",
+                        author.npub(),
+                        path_names(author).unwrap_or_default()
+                    );
+                }
+            }
+        }
+    }
+    if !distrusted.is_empty() {
+        println!();
+        println!("People you don't trust ({DISTRUSTED}), kept on this machine:");
+        let names: Vec<String> = distrusted.iter().map(|e| clean(&e.author.name)).collect();
+        let width = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+        for (entry, name) in distrusted.iter().zip(&names) {
+            let pad = width - name.chars().count();
+            println!(
+                "  {name}{:pad$}  {}  since {}",
+                "",
+                entry.author.npub(),
+                utc_date(entry.distrusted_at)
+            );
+        }
+        println!("Undo with `kremvax undistrust PERSON`.");
+    }
+    if entries.is_empty() {
         return Ok(());
     }
-    println!("People you trust ({TRUSTED}):");
-    let names: Vec<String> = entries.iter().map(|e| clean(&e.author.name)).collect();
-    let width = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
-    for (entry, name) in entries.iter().zip(&names) {
-        let pad = width - name.chars().count();
-        println!(
-            "  {name}{:pad$}  {}  trusted {}",
-            "",
-            entry.author.npub(),
-            utc_date(entry.trusted_at)
-        );
-    }
+    println!();
     let waiting = k.outbox()?.iter().any(|e| trust::is_trust_list(&e.event));
     if waiting {
         println!(
@@ -1012,6 +1209,59 @@ async fn trusted(k: &Kremvax) -> Res {
     }
     println!("Stop trusting someone with `kremvax untrust PERSON`.");
     Ok(())
+}
+
+async fn trust_depth(k: &Kremvax, depth: Option<u8>) -> Res {
+    let old = k.trust_depth();
+    let Some(depth) = depth else {
+        println!("Trust depth {old}: you trust {}.", depth_meaning(old));
+        println!(
+            "Change it with `kremvax trust-depth N`, from 1 to {}.",
+            trust::MAX_TRUST_DEPTH
+        );
+        return Ok(());
+    };
+    k.set_trust_depth(depth)?;
+    if depth == old {
+        println!(
+            "The trust depth is already {depth}: you trust {}.",
+            depth_meaning(depth)
+        );
+        return Ok(());
+    }
+    println!("Trust depth {depth}: you trust {}.", depth_meaning(depth));
+    if depth > old {
+        println!(
+            "Their trust lists are fetched at the next `kremvax sync`; the people on them \
+             are marked after that."
+        );
+    }
+    Ok(())
+}
+
+/// Whom a trust depth trusts, for a sentence.
+fn depth_meaning(depth: u8) -> &'static str {
+    match depth {
+        1 => "only the people on your trust list",
+        2 => "the people on your trust list, and the people they trust",
+        _ => "the people on your trust list, the people they trust, and the people those trust",
+    }
+}
+
+/// For trust through others, the names it came through, cleaned:
+/// `bob`, or `alice → bob`.
+fn path_names(author: &Author) -> Option<String> {
+    if !author.trusted || author.via.is_empty() {
+        return None;
+    }
+    Some(
+        author
+            .via
+            .iter()
+            .map(|v| clean(&v.name))
+            .collect::<Vec<_>>()
+            .join(" → "),
+    )
 }
 
 /// Get a draft from `--file` or the editor, then post it. `group` is the
@@ -1227,28 +1477,49 @@ async fn profile(k: &Kremvax, mut args: Vec<String>) -> Res {
 /// The mark beside people the user trusts.
 const TRUSTED: &str = "✓";
 
-/// The mark beside people who go by the name of someone the user trusts,
-/// but aren't them.
+/// The mark beside people the user chose not to trust.
+const DISTRUSTED: &str = "✗";
+
+/// The mark beside people who go by the name of someone the user trusts
+/// more closely, but aren't them.
 const NAMESAKE: &str = "!";
 
-/// A person's name for lists, with the trusted mark or the namesake mark
-/// if they have one.
+/// A person's name for lists, with their marks: trusted (and through
+/// whom), not trusted, or a copy of a trusted person's name.
 fn author_name(author: &Author) -> String {
+    let mut out = clean(&author.name);
     if author.trusted {
-        format!("{} {TRUSTED}", clean(&author.name))
-    } else if author.shares_trusted_name {
-        format!("{} {NAMESAKE}", clean(&author.name))
-    } else {
-        clean(&author.name)
+        let _ = write!(out, " {TRUSTED}");
+        if let Some(path) = path_names(author) {
+            let _ = write!(out, " via {path}");
+        }
+    } else if author.distrusted {
+        let _ = write!(out, " {DISTRUSTED}");
     }
+    if author.shares_trusted_name {
+        let _ = write!(out, " {NAMESAKE}");
+    }
+    out
 }
 
 /// What the marks among `authors` mean, one line each, for the end of a
 /// list.
 fn legend<'a>(authors: impl Iterator<Item = &'a Author> + Clone) -> Vec<String> {
     let mut lines = Vec::new();
-    if authors.clone().any(|a| a.trusted) {
+    if authors.clone().any(|a| a.trusted_directly()) {
         lines.push(format!("{TRUSTED} marks people you trust."));
+    }
+    if let Some(a) = authors.clone().find(|a| a.trusted && !a.via.is_empty()) {
+        let first = clean(&a.via[0].name);
+        lines.push(format!(
+            "{TRUSTED} via marks people you trust through others: via {first} means you \
+             trust {first}, and {first}'s trust list leads to them."
+        ));
+    }
+    if authors.clone().any(|a| a.distrusted) {
+        lines.push(format!(
+            "{DISTRUSTED} marks people you chose not to trust (`kremvax undistrust PERSON` undoes it)."
+        ));
     }
     if authors.clone().any(|a| a.shares_trusted_name) {
         lines.push(format!(
@@ -1261,6 +1532,15 @@ fn legend<'a>(authors: impl Iterator<Item = &'a Author> + Clone) -> Vec<String> 
 /// What an event is, for messages: `thread in comp.lang.lisp: "Subject"`.
 fn describe(event: &Event) -> String {
     format!("({})", clean(&kremvax_client::view::describe_event(event)))
+}
+
+/// `1 more person`, `2 more people`.
+fn people(n: usize) -> String {
+    if n == 1 {
+        "1 more person".to_string()
+    } else {
+        format!("{n} more people")
+    }
 }
 
 fn plural(n: usize, word: &str) -> String {
@@ -1416,10 +1696,9 @@ mod tests {
         let post = |n: u8, name: &str, depth: usize, muted: bool, body: &str| PostView {
             id: EventId::from_byte_array([n; 32]),
             author: Author {
-                pubkey: Keys::generate().public_key(),
                 name: name.to_string(),
                 trusted: name == "alice",
-                shares_trusted_name: false,
+                ..Author::new(Keys::generate().public_key(), None)
             },
             created_at: Timestamp::from(1_765_000_000),
             depth,
@@ -1472,6 +1751,57 @@ mod tests {
             "✓ marks people you trust.\n\
              ! has the name of someone you trust, but not their key: perhaps a copy.\n"
         ));
+    }
+
+    #[test]
+    fn trust_through_others_and_distrust_are_marked() {
+        use kremvax_client::Voucher;
+        use kremvax_client::nostr_sdk::prelude::Keys;
+        let person = |name: &str| Author {
+            name: name.to_string(),
+            ..Author::new(Keys::generate().public_key(), None)
+        };
+        let voucher = |name: &str| Voucher {
+            pubkey: Keys::generate().public_key(),
+            name: name.to_string(),
+        };
+        let alice = Author {
+            trusted: true,
+            ..person("alice")
+        };
+        let carol = Author {
+            trusted: true,
+            via: vec![voucher("alice"), voucher("bob\u{1b}[31m")],
+            ..person("carol")
+        };
+        let rex = Author {
+            distrusted: true,
+            ..person("rex")
+        };
+        let copy = Author {
+            trusted: true,
+            via: vec![voucher("bob")],
+            shares_trusted_name: true,
+            ..person("alice")
+        };
+        assert_eq!(author_name(&alice), "alice ✓");
+        assert_eq!(author_name(&carol), "carol ✓ via alice → bob[31m");
+        assert_eq!(author_name(&rex), "rex ✗");
+        assert_eq!(author_name(&copy), "alice ✓ via bob !");
+        assert_eq!(
+            legend([&carol, &rex].into_iter()),
+            [
+                "✓ via marks people you trust through others: via alice means you trust \
+                 alice, and alice's trust list leads to them.",
+                "✗ marks people you chose not to trust (`kremvax undistrust PERSON` undoes it).",
+            ]
+        );
+        assert_eq!(
+            name_list(&["a".into(), "b".into(), "c".into()]),
+            "a, b and c"
+        );
+        let many: Vec<String> = (0..7).map(|i| i.to_string()).collect();
+        assert_eq!(name_list(&many), "0, 1, 2, 3, 4 and 2 more");
     }
 
     #[test]

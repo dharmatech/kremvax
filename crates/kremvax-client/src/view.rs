@@ -17,13 +17,32 @@ pub struct Author {
     /// The profile name (kind 0) when known, otherwise a short npub.
     /// Anyone can copy anyone's name: only `pubkey` says who this is.
     pub name: String,
-    /// The user trusts this person (Phase 3 design, section 8, step 2).
-    /// Set from the key, never from the name, so a copied profile doesn't
-    /// carry it.
+    /// The user trusts this person, directly or through the trust lists
+    /// of people they trust, within the trust depth (Phase 3 design,
+    /// section 8, steps 2 and 3). Set from the key, never from the name,
+    /// so a copied profile doesn't carry it.
     pub trusted: bool,
-    /// Not trusted, but goes by a name (display name or name) of someone
-    /// the user trusts: perhaps a copy of them.
+    /// For trust through others, whom it came through, nearest the user
+    /// first, along the shortest path: `[bob]` when the user trusts bob
+    /// and bob's list names this person. Empty when the user trusts them
+    /// directly, or doesn't trust them.
+    pub via: Vec<Voucher>,
+    /// The user chose not to trust this person. Private; it overrides
+    /// trust through others.
+    pub distrusted: bool,
+    /// Goes by a name (display name or name) of someone the user trusts
+    /// more closely: this person isn't trusted, or is trusted through more
+    /// people. Perhaps a copy of them.
     pub shares_trusted_name: bool,
+}
+
+/// Someone a trust path goes through: a trusted person whose trust list
+/// passed trust on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Voucher {
+    pub pubkey: PublicKey,
+    /// As [`Author::name`].
+    pub name: String,
 }
 
 impl Author {
@@ -37,8 +56,30 @@ impl Author {
             pubkey,
             name,
             trusted: false,
+            via: Vec::new(),
+            distrusted: false,
             shares_trusted_name: false,
         }
+    }
+
+    /// Whether the user trusts this person themselves, not through others.
+    pub fn trusted_directly(&self) -> bool {
+        self.trusted && self.via.is_empty()
+    }
+
+    /// For trust through others, the names it came through, such as `bob`
+    /// or `alice → bob`; `None` otherwise.
+    pub fn trust_path(&self) -> Option<String> {
+        if !self.trusted || self.via.is_empty() {
+            return None;
+        }
+        Some(
+            self.via
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" → "),
+        )
     }
 
     /// Whether a stored profile gave a name; otherwise `name` is a short

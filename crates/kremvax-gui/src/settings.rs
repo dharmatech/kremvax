@@ -1,20 +1,25 @@
 //! Settings: your name, your relays, background sync, the people you
-//! trust, and the people and threads you muted.
+//! trust (directly and through others) and how far that goes, the people
+//! you don't trust, and the people and threads you muted.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
-    Mute, MutedEntry, ProfileUpdate, PublicKey, RelayUrl, TrustedEntry, config, default_relays,
-    view,
+    Author, DistrustedEntry, Mute, MutedEntry, ProfileUpdate, PublicKey, RelayUrl, TrustedEntry,
+    config, default_relays, view,
 };
 
 use crate::backend::Backend;
 use crate::ui;
+
+/// Most people trusted through others listed by name.
+const MAX_OTHERS: usize = 50;
 
 pub enum SettingsEvent {
     Closed,
@@ -22,8 +27,12 @@ pub enum SettingsEvent {
     ProfileChanged,
     /// Something was unmuted.
     MutesChanged,
-    /// Someone was trusted or untrusted.
+    /// Someone was trusted or untrusted, or the trust depth went up: the
+    /// trust list may need sending, and new trust lists fetching.
     TrustChanged,
+    /// Who is trusted changed without the trust list changing: the marks
+    /// need drawing again.
+    MarksChanged,
 }
 
 pub struct Settings {
@@ -36,6 +45,11 @@ pub struct Settings {
     muted: Option<Vec<MutedEntry>>,
     /// Whom the user trusts; `None` until read.
     trusted: Option<Vec<TrustedEntry>>,
+    /// Whom the user trusts through others, nearest first; `None` until
+    /// read.
+    through_others: Option<Vec<Author>>,
+    /// Whom the user chose not to trust; `None` until read.
+    distrusted: Option<Vec<DistrustedEntry>>,
     /// A key or name to trust.
     new_trust: Entity<InputState>,
     /// What became of the last thing done in the Trusted section.
@@ -91,6 +105,8 @@ impl Settings {
             saving: false,
             muted: None,
             trusted: None,
+            through_others: None,
+            distrusted: None,
             new_trust,
             trust_message: None,
             _subscriptions: subscriptions,
@@ -113,10 +129,20 @@ impl Settings {
     fn load_trusted(&mut self, cx: &mut Context<Self>) {
         self._trusted_task = Some(self.backend.run(
             cx,
-            |k| async move { k.trusted().await },
+            |k| async move {
+                Ok::<_, kremvax_client::Error>((
+                    k.trusted().await?,
+                    k.trusted_through_others().await?,
+                    k.distrusted().await?,
+                ))
+            },
             |this, result, cx| {
                 match result {
-                    Ok(trusted) => this.trusted = Some(trusted),
+                    Ok((trusted, others, distrusted)) => {
+                        this.trusted = Some(trusted);
+                        this.through_others = Some(others);
+                        this.distrusted = Some(distrusted);
+                    }
                     Err(e) => {
                         this.trust_message = Some(TrustNote::Error(ui::sentence(&e.to_string())))
                     }
@@ -150,7 +176,7 @@ impl Settings {
                             cx.emit(SettingsEvent::TrustChanged);
                             TrustNote::Trusted(author.pubkey, namesakes)
                         } else {
-                            TrustNote::Info(format!("You already trust {}.", who(&author)))
+                            TrustNote::Info(format!("You already trust {}.", ui::who(&author)))
                         }
                     }
                     Err(e) => TrustNote::Error(ui::sentence(&e.to_string())),
@@ -255,6 +281,51 @@ impl Settings {
         cx.notify();
     }
 
+    /// Choose not to trust someone trusted through others (`on`), or undo
+    /// that. Kept on this computer.
+    fn set_distrust(&mut self, pubkey: PublicKey, on: bool, cx: &mut Context<Self>) {
+        let task = self.backend.run(
+            cx,
+            move |k| async move {
+                if on {
+                    k.distrust(pubkey).await
+                } else {
+                    k.undistrust(pubkey).await
+                }
+            },
+            |this, result, cx| {
+                match result {
+                    Ok(_) => {
+                        this.trust_message = None;
+                        cx.emit(SettingsEvent::MarksChanged);
+                    }
+                    Err(e) => {
+                        this.trust_message = Some(TrustNote::Error(ui::sentence(&e.to_string())))
+                    }
+                }
+                this.load_trusted(cx);
+            },
+        );
+        task.detach();
+    }
+
+    /// Change how far trust spreads. Going deeper needs more trust lists,
+    /// so it syncs if syncing on its own; going shallower only redraws.
+    fn set_trust_depth(&mut self, depth: u8, cx: &mut Context<Self>) {
+        let k = self.backend.kremvax();
+        let deeper = depth > k.trust_depth();
+        match k.set_trust_depth(depth) {
+            Ok(()) => cx.emit(if deeper {
+                SettingsEvent::TrustChanged
+            } else {
+                SettingsEvent::MarksChanged
+            }),
+            Err(e) => self.trust_message = Some(TrustNote::Error(ui::sentence(&e.to_string()))),
+        }
+        self.load_trusted(cx);
+        cx.notify();
+    }
+
     fn remove_relay(&mut self, url: &RelayUrl, cx: &mut Context<Self>) {
         if let Err(e) = self.backend.kremvax().remove_relay(url) {
             self.message = Some(Err(ui::sentence(&e.to_string())));
@@ -279,7 +350,7 @@ impl Settings {
                     .iter()
                     .flatten()
                     .find(|e| e.author.pubkey == *pubkey)?;
-                let mut text = format!("You trust {}.", who(&entry.author));
+                let mut text = format!("You trust {}.", ui::who(&entry.author));
                 if !entry.author.is_named() {
                     text.push_str(" Their name shows once a sync brings their profile.");
                 }
@@ -300,16 +371,6 @@ impl Settings {
             TrustNote::Info(text) => ui::hint(text.clone(), cx),
             TrustNote::Error(text) => ui::error_text(text.clone(), cx),
         })
-    }
-}
-
-/// A person as a message names them: their name and short npub, or just
-/// the short npub when no profile has named them.
-fn who(author: &kremvax_client::Author) -> String {
-    if author.is_named() {
-        format!("{} ({})", author.name, view::short_npub(&author.pubkey))
-    } else {
-        author.name.clone()
     }
 }
 
@@ -402,6 +463,80 @@ impl Render for Settings {
                 )
         });
         let nobody_trusted = self.trusted.as_ref().is_some_and(|t| t.is_empty());
+        let depth = k.trust_depth();
+        let others = self.through_others.as_deref().unwrap_or_default();
+        let other_rows = others
+            .iter()
+            .take(MAX_OTHERS)
+            .enumerate()
+            .map(|(i, author)| {
+                let pubkey = author.pubkey;
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(author.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("via {}", author.trust_path().unwrap_or_default())),
+                    )
+                    .child(
+                        Button::new(("distrust", i))
+                            .ghost()
+                            .xsmall()
+                            .label("Don't trust")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_distrust(pubkey, true, cx)
+                            })),
+                    )
+            });
+        let more_others = others.len().saturating_sub(MAX_OTHERS);
+        let distrusted_rows = self
+            .distrusted
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, entry)| {
+                let pubkey = entry.author.pubkey;
+                let detail = if entry.author.is_named() {
+                    view::short_npub(&pubkey)
+                } else {
+                    "no profile yet".to_string()
+                };
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(entry.author.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(detail),
+                    )
+                    .child(
+                        Button::new(("undistrust", i))
+                            .ghost()
+                            .xsmall()
+                            .label("Remove")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_distrust(pubkey, false, cx)
+                            })),
+                    )
+            });
+        let nobody_distrusted = self.distrusted.as_ref().is_some_and(|d| d.is_empty());
 
         v_flex()
             .id("settings")
@@ -478,8 +613,7 @@ impl Render for Settings {
                 "People you trust are marked trusted beside their name. The mark goes by \
                  their key, so someone who copies their name and profile doesn't get it; \
                  their posts say they aren't the person you trust. Your trust list is \
-                 public: Kremvax sends it to your relays, so that trust can spread in a \
-                 later version.",
+                 public: Kremvax sends it to your relays, so that trust can spread.",
                 cx,
             ))
             .children(trusted_rows)
@@ -499,6 +633,59 @@ impl Render for Settings {
                     )),
             )
             .children(self.render_trust_note(cx))
+            .child(ui::section("How far trust spreads", cx))
+            .child(ui::hint(
+                "Through the trust lists of the people you trust, Kremvax also marks the \
+                 people they trust, as far as you choose. Their posts say whom the trust \
+                 came through, such as trusted via bob.",
+                cx,
+            ))
+            .child(
+                RadioGroup::vertical("trust-depth")
+                    .children([
+                        "1: only the people you trust",
+                        "2: and the people they trust",
+                        "3: and the people those trust",
+                    ])
+                    .selected_index(Some(usize::from(depth) - 1))
+                    .on_change(cx.listener(|this, ix: &usize, _, cx| {
+                        this.set_trust_depth(*ix as u8 + 1, cx)
+                    })),
+            )
+            .when(depth > 1, |this| {
+                this.child(ui::section("Trusted through others", cx))
+                    .children(other_rows)
+                    .when(more_others > 0, |this| {
+                        this.child(ui::hint(format!("And {}.", ui::people(more_others)), cx))
+                    })
+                    .when(others.is_empty() && !nobody_trusted, |this| {
+                        this.child(ui::hint(
+                            "Nobody yet. The trust lists of the people you trust are \
+                             fetched at each sync.",
+                            cx,
+                        ))
+                    })
+            })
+            .child(ui::section("Not trusted", cx))
+            .child(ui::hint(
+                "People you chose not to trust aren't trusted through anyone, and their \
+                 trust lists don't count for you. This stays on this computer: nothing \
+                 is published.",
+                cx,
+            ))
+            .children(distrusted_rows)
+            .when(nobody_distrusted, |this| {
+                this.child(ui::hint(
+                    if depth > 1 {
+                        "Nobody. To stop trusting someone trusted through others, use the ⋯ \
+                         menu on one of their posts, or Don't trust above."
+                    } else {
+                        "Nobody. To mark someone as not trusted, use the ⋯ menu on one of \
+                         their posts."
+                    },
+                    cx,
+                ))
+            })
             .child(ui::section("Muted", cx))
             .child(ui::hint(
                 "Muting hides people and threads on this computer only. Nothing is \

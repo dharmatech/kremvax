@@ -9,11 +9,14 @@
 //! threads without subscribing (a peek), scanning it first if it has not
 //! been scanned since Kremvax started.
 //!
-//! Each post has a menu for trusting or muting its author, or muting the
-//! thread. People you trust are marked "trusted" beside their name; the
-//! mark goes by key, so someone who copies their name and profile doesn't
-//! get it, and is tagged "not the NAME you trust" instead. Trusting
-//! publishes your trust list at the next sync. Muted
+//! Each post has a menu for trusting, not trusting or muting its author,
+//! or muting the thread. People you trust are marked "trusted" beside
+//! their name, and people you trust through others "trusted via NAME",
+//! with the whole path in a tooltip; people you chose not to trust are
+//! marked "not trusted". The marks go by key, so someone who copies a
+//! trusted person's name and profile doesn't get them, and is tagged "not
+//! the NAME you trust" instead. Trusting publishes your trust list at the
+//! next sync; not trusting is kept on this computer. Muted
 //! threads move to the end of the thread list, behind a line that shows
 //! them; a muted person's replies become one-line stubs that can be
 //! shown. Muting publishes nothing.
@@ -30,6 +33,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar, h_flex, v_flex,
 };
@@ -102,6 +106,7 @@ enum Tone {
 enum Change {
     Mute(Mute),
     Trust(PublicKey),
+    Distrust(PublicKey),
 }
 
 /// What the notice's Undo button does after a change.
@@ -581,15 +586,17 @@ impl Workspace {
             cx,
             move |k| async move {
                 if on {
+                    // Trusting lifts "don't trust"; Undo puts it back.
+                    let was_distrusted = k.author(&pubkey).await?.distrusted;
                     k.trust(pubkey).await?;
-                    k.namesakes(&pubkey).await
+                    Ok((k.namesakes(&pubkey).await?, was_distrusted))
                 } else {
                     k.untrust(pubkey).await?;
-                    Ok(Vec::new())
+                    Ok((Vec::new(), false))
                 }
             },
-            move |this, result, cx| match result {
-                Ok(namesakes) => {
+            move |this, result: kremvax_client::Result<_>, cx| match result {
+                Ok((namesakes, was_distrusted)) => {
                     // A name can be copied; the key says which person it is.
                     let key = view::short_npub(&pubkey);
                     let who = if label == key {
@@ -609,6 +616,19 @@ impl Workspace {
                         ),
                         (false, _) => format!("You no longer trust {who}."),
                     };
+                    let undo = if was_distrusted {
+                        Undo {
+                            change: Change::Distrust(pubkey),
+                            on: true,
+                            label,
+                        }
+                    } else {
+                        Undo {
+                            change: Change::Trust(pubkey),
+                            on: !on,
+                            label,
+                        }
+                    };
                     this.notice = Some(Notice {
                         text,
                         tone: if warning.is_some() {
@@ -616,13 +636,107 @@ impl Workspace {
                         } else {
                             Tone::Info
                         },
-                        undo: Some(Undo {
-                            change: Change::Trust(pubkey),
-                            on: !on,
-                            label,
-                        }),
+                        undo: Some(undo),
                     });
                     this.trust_changed(cx);
+                }
+                Err(e) => this.report(e, cx),
+            },
+        );
+        task.detach();
+    }
+
+    /// Choose not to trust a person (`on`), or undo that, then redraw the
+    /// marks. Kept on this computer; if they were on the trust list they
+    /// come off it, and the new list is sent if syncing on its own. Undo
+    /// puts them back on the list in that case.
+    fn set_distrust(&mut self, pubkey: PublicKey, on: bool, label: String, cx: &mut Context<Self>) {
+        let task = self.backend.run(
+            cx,
+            move |k| async move {
+                let through_others = || async {
+                    let others = k.trusted_through_others().await?;
+                    Ok::<_, kremvax_client::Error>(
+                        others
+                            .into_iter()
+                            .map(|a| a.pubkey)
+                            .filter(|pk| *pk != pubkey)
+                            .collect::<HashSet<PublicKey>>(),
+                    )
+                };
+                let before = k.author(&pubkey).await?;
+                let others = through_others().await?;
+                if on {
+                    k.distrust(pubkey).await?;
+                } else {
+                    k.undistrust(pubkey).await?;
+                }
+                let after = k.author(&pubkey).await?;
+                let others_now = through_others().await?;
+                // The people whose trust came only through them.
+                let changed = others.symmetric_difference(&others_now).count();
+                Ok::<_, kremvax_client::Error>((before, after, changed))
+            },
+            move |this, result, cx| match result {
+                Ok((before, after, changed)) => {
+                    let who = ui::who(&before);
+                    let was_listed = before.trusted_directly();
+                    let mut text = if on {
+                        format!(
+                            "You don't trust {who}: they aren't trusted through anyone now, \
+                             and their own trust list doesn't count for you."
+                        )
+                    } else {
+                        format!("You no longer distrust {who}.")
+                    };
+                    if on && was_listed {
+                        ui::add_sentence(
+                            &mut text,
+                            "They are off your trust list, which goes to your relays at the \
+                             next sync",
+                        );
+                    } else if on {
+                        ui::add_sentence(&mut text, "This stays on this computer");
+                    } else if let Some(path) = after.trust_path() {
+                        ui::add_sentence(&mut text, &format!("They are trusted via {path} again"));
+                    }
+                    if changed > 0 {
+                        let people = ui::people(changed);
+                        ui::add_sentence(
+                            &mut text,
+                            &if on {
+                                format!("{people} trusted only through them are not trusted now")
+                            } else {
+                                format!("{people} are trusted through them again")
+                            },
+                        );
+                    }
+                    if !text.ends_with('.') {
+                        text.push('.');
+                    }
+                    let undo = if on && was_listed {
+                        Undo {
+                            change: Change::Trust(pubkey),
+                            on: true,
+                            label,
+                        }
+                    } else {
+                        Undo {
+                            change: Change::Distrust(pubkey),
+                            on: !on,
+                            label,
+                        }
+                    };
+                    this.notice = Some(Notice {
+                        text,
+                        tone: Tone::Info,
+                        undo: Some(undo),
+                    });
+                    if was_listed {
+                        this.trust_changed(cx);
+                    } else {
+                        this.marks_changed(cx);
+                    }
                 }
                 Err(e) => this.report(e, cx),
             },
@@ -635,20 +749,28 @@ impl Workspace {
         match undo.change {
             Change::Mute(mute) => self.set_mute(mute, undo.on, undo.label, cx),
             Change::Trust(pubkey) => self.set_trust(pubkey, undo.on, undo.label, cx),
+            Change::Distrust(pubkey) => self.set_distrust(pubkey, undo.on, undo.label, cx),
         }
     }
 
     /// Redraw what trust changes, the marks, and send the new trust list
-    /// if syncing on its own, as after a post.
+    /// if syncing on its own, as after a post. The sync also fetches the
+    /// trust lists a new trust or a deeper trust depth needs.
     fn trust_changed(&mut self, cx: &mut Context<Self>) {
+        self.marks_changed(cx);
+        self.refresh_outbox(cx);
+        if self.backend.kremvax().auto_sync() {
+            self.start_sync(cx);
+        }
+    }
+
+    /// Redraw the marks beside people's names: in the thread list and the
+    /// open thread.
+    fn marks_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh_threads(cx);
         if let Some(open) = &self.open {
             let id = open.view.id;
             self.open_thread(id, cx);
-        }
-        self.refresh_outbox(cx);
-        if self.backend.kremvax().auto_sync() {
-            self.start_sync(cx);
         }
         cx.notify();
     }
@@ -957,6 +1079,7 @@ impl Workspace {
                 }
                 SettingsEvent::MutesChanged => this.mutes_changed(cx),
                 SettingsEvent::TrustChanged => this.trust_changed(cx),
+                SettingsEvent::MarksChanged => this.marks_changed(cx),
             }
             cx.notify();
         });
@@ -1626,6 +1749,14 @@ impl Workspace {
                                 .text_color(theme.success),
                         )
                     })
+                    .when(t.author.distrusted, |d| {
+                        d.child(
+                            Icon::new(IconName::Ban)
+                                .xsmall()
+                                .flex_shrink_0()
+                                .text_color(theme.danger),
+                        )
+                    })
                     .when(t.author.shares_trusted_name, |d| {
                         d.child(
                             Icon::new(IconName::TriangleAlert)
@@ -1982,9 +2113,7 @@ fn render_post(
                 .text_color(color)
                 .child(post.author.name.clone()),
         )
-        .when(post.author.trusted, |meta| {
-            meta.child(ui::tag("trusted", theme.success))
-        })
+        .children(trust_tag(post, cx))
         .when(post.author.shares_trusted_name, |meta| {
             meta.child(ui::tag(
                 format!("not the {} you trust", post.author.name),
@@ -2099,20 +2228,48 @@ fn render_post(
     line.child(content).into_any_element()
 }
 
-/// The ⋯ menu on a post: trust or stop trusting its author, and mute or
-/// unmute them (unless it's the user's), then mute or unmute the thread.
+/// The tag for how the user trusts a post's author: "trusted", "trusted
+/// via bob" with the whole path in a tooltip, or "not trusted".
+fn trust_tag(post: &PostView, cx: &App) -> Option<AnyElement> {
+    let theme = cx.theme();
+    let author = &post.author;
+    if author.distrusted {
+        return Some(ui::tag("not trusted", theme.danger).into_any_element());
+    }
+    if !author.trusted {
+        return None;
+    }
+    let Some(path) = author.trust_path() else {
+        return Some(ui::tag("trusted", theme.success).into_any_element());
+    };
+    let tip = format!("Trusted through others: you → {path} → {}", author.name);
+    Some(
+        ui::tag(format!("trusted via {path}"), theme.success)
+            .id(SharedString::from(format!("via-{}", post.id.to_hex())))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .into_any_element(),
+    )
+}
+
+/// The ⋯ menu on a post: trust or stop trusting its author, not trust
+/// them, and mute or unmute them (unless it's the user's), then mute or
+/// unmute the thread.
 fn post_menu(
     post: &PostView,
     thread: &ThreadContext,
     workspace: &WeakEntity<Workspace>,
 ) -> impl IntoElement {
     let workspace = workspace.clone();
-    let (mine, muted, trusted, pubkey, name) = (
+    let (mine, muted, pubkey, name) = (
         post.mine,
         post.muted,
-        post.author.trusted,
         post.author.pubkey,
         post.author.name.clone(),
+    );
+    let (trusted, through_others, distrusted) = (
+        post.author.trusted_directly(),
+        post.author.trust_path().is_some(),
+        post.author.distrusted,
     );
     let (thread_id, thread_muted) = (thread.id, thread.muted == Some(Muted::Thread));
     let subject = format!("\"{}\"", thread.subject);
@@ -2126,6 +2283,8 @@ fn post_menu(
                 let (workspace, name) = (workspace.clone(), name.clone());
                 let label = if trusted {
                     format!("Untrust {name}")
+                } else if through_others {
+                    format!("Trust {name} yourself")
                 } else {
                     format!("Trust {name}")
                 };
@@ -2134,6 +2293,21 @@ fn post_menu(
                     let _ =
                         workspace.update(cx, |this, cx| this.set_trust(pubkey, !trusted, name, cx));
                 }));
+            }
+            if !mine {
+                // Checked while the user doesn't trust them; choosing it
+                // again undoes that.
+                let (workspace, name) = (workspace.clone(), name.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(format!("Don't trust {name}"))
+                        .checked(distrusted)
+                        .on_click(move |_, _, cx| {
+                            let name = name.clone();
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.set_distrust(pubkey, !distrusted, name, cx)
+                            });
+                        }),
+                );
             }
             if !mine {
                 let (workspace, name) = (workspace.clone(), name.clone());

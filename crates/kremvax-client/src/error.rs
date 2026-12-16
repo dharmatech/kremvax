@@ -46,6 +46,10 @@ pub enum Error {
     MuteSelf,
     /// The user tried to trust themselves.
     TrustSelf,
+    /// The user tried to mark themselves as not trusted.
+    DistrustSelf,
+    /// A trust depth outside 1 to [`crate::trust::MAX_TRUST_DEPTH`].
+    TrustDepth(u8),
     /// A draft that cannot be posted.
     Draft(DraftError),
     /// Reading or writing a file failed.
@@ -109,6 +113,12 @@ impl fmt::Display for Error {
             ),
             Self::MuteSelf => write!(f, "you can't mute yourself"),
             Self::TrustSelf => write!(f, "you can't trust yourself"),
+            Self::DistrustSelf => write!(f, "you can't mark yourself as not trusted"),
+            Self::TrustDepth(depth) => write!(
+                f,
+                "the trust depth goes from 1 to {}, not {depth}",
+                crate::trust::MAX_TRUST_DEPTH
+            ),
             Self::Draft(e) => write!(f, "{e}"),
             Self::Io(e) => write!(f, "{e}"),
             Self::State(e) => write!(f, "state database: {e}"),
