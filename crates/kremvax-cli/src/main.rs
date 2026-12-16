@@ -12,8 +12,8 @@ use std::process::{Command, ExitCode};
 use kremvax_client::nostr_sdk::prelude::ToBech32;
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
-    Activity, Author, BrowseList, Event, GroupName, GroupNode, Kremvax, Mute, Muted, MutedEntry,
-    Paths, ProfileUpdate, RelayReport, ScanReport, ThreadView, compose, config, trust,
+    Activity, Author, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Mute, Muted,
+    MutedEntry, Paths, ProfileUpdate, RelayReport, ScanReport, ThreadView, compose, config, trust,
 };
 
 const USAGE: &str = "\
@@ -75,7 +75,8 @@ copy a name: when you trust someone, check their npub.
 
 `post` and `reply` open your editor ($VISUAL, $EDITOR, or vi) on a draft:
 header lines (Group:, Subject:), a blank line, then the body. With
---file, the draft is read from PATH instead (- for standard input).
+--file, the draft is read from PATH instead (- for standard input), and
+the GROUP of `post` stands in for a missing Group: header.
 
 Files live in ~/.config/kremvax and ~/.local/share/kremvax. With --home
 DIR or KREMVAX_HOME=DIR, everything is kept under DIR instead.
@@ -325,7 +326,7 @@ async fn run(mut args: Vec<String>) -> Res {
             };
             let template = k.thread_draft(group.as_ref());
             let retry = "kremvax post --file";
-            write_post(&k, &template, file.as_deref(), None, retry).await?;
+            write_post(&k, &template, file.as_deref(), group.as_ref(), None, retry).await?;
         }
         "reply" => {
             let file = take_value(&mut args, "--file")?;
@@ -333,7 +334,7 @@ async fn run(mut args: Vec<String>) -> Res {
             let parent = k.resolve(&id).await?;
             let template = k.reply_draft(&parent).await?;
             let retry = format!("kremvax reply {} --file", short_id(&parent));
-            write_post(&k, &template, file.as_deref(), Some(&parent), &retry).await?;
+            write_post(&k, &template, file.as_deref(), None, Some(&parent), &retry).await?;
         }
         "delete" => {
             let yes = take_flag(&mut args, "--yes");
@@ -1013,11 +1014,14 @@ async fn trusted(k: &Kremvax) -> Res {
     Ok(())
 }
 
-/// Get a draft from `--file` or the editor, then post it.
+/// Get a draft from `--file` or the editor, then post it. `group` is the
+/// GROUP of `kremvax post GROUP`: the editor's template has it already,
+/// and a draft from `--file` gets it through [`group_from_argument`].
 async fn write_post(
     k: &Kremvax,
     template: &str,
     file: Option<&str>,
+    group: Option<&GroupName>,
     reply_to: Option<&kremvax_client::EventId>,
     retry: &str,
 ) -> Res {
@@ -1037,7 +1041,12 @@ async fn write_post(
         }
     };
     let posted = match compose::parse(&text) {
-        Ok(draft) => k.post_draft(&draft, reply_to).await,
+        Ok(mut draft) => {
+            if file.is_some() {
+                group_from_argument(&mut draft, group)?;
+            }
+            k.post_draft(&draft, reply_to).await
+        }
         Err(e) => Err(e.into()),
     };
     match posted {
@@ -1061,6 +1070,28 @@ async fn write_post(
             None => Err(e.into()),
         },
     }
+}
+
+/// Give a draft read from `--file` the group named on the command line:
+/// it fills in a missing or empty `Group:` header, and the two must agree
+/// when both are there.
+fn group_from_argument(draft: &mut Draft, arg: Option<&GroupName>) -> Res {
+    let Some(arg) = arg else {
+        return Ok(());
+    };
+    let header = draft.group.as_deref().unwrap_or("").trim();
+    if header.is_empty() {
+        draft.group = Some(arg.to_string());
+        return Ok(());
+    }
+    let header = group(header)?;
+    if header != *arg {
+        return usage(format!(
+            "the draft's Group header says {header} but the command line says {arg}; \
+             remove one or make them match"
+        ));
+    }
+    Ok(())
 }
 
 fn read_input(path: &str) -> Res<String> {
@@ -1283,6 +1314,52 @@ mod tests {
         assert!(matches!(
             take_values(&mut strings(&["--file"]), "--file"),
             Err(Failure::Usage(_))
+        ));
+    }
+
+    #[test]
+    fn post_group_argument_meets_the_drafts_group_header() {
+        let lisp = GroupName::parse("comp.lang.lisp").unwrap();
+        let merged = |text: &str, arg: Option<&GroupName>| {
+            let mut draft = compose::parse(text).unwrap();
+            group_from_argument(&mut draft, arg).map(|()| draft.group)
+        };
+        let subject_only = "Subject: Hi\n\nBody\n";
+
+        // Header only: the draft keeps it.
+        assert!(matches!(
+            merged("Group: comp.lang.rust\nSubject: Hi\n\nBody\n", None),
+            Ok(Some(g)) if g == "comp.lang.rust"
+        ));
+        // Neither: left for post_draft to refuse.
+        assert!(matches!(merged(subject_only, None), Ok(None)));
+
+        // Argument only, with no header or an empty one: the argument fills it.
+        for text in [subject_only, "Group:\nSubject: Hi\n\nBody\n"] {
+            assert!(matches!(
+                merged(text, Some(&lisp)),
+                Ok(Some(g)) if g == "comp.lang.lisp"
+            ));
+        }
+
+        // Both, naming the same group (names are compared normalized).
+        for header in ["comp.lang.lisp", "Comp.Lang.Lisp"] {
+            let text = format!("Group: {header}\nSubject: Hi\n\nBody\n");
+            assert!(matches!(
+                merged(&text, Some(&lisp)),
+                Ok(Some(g)) if g == header
+            ));
+        }
+
+        // Both, naming different groups: a usage error that names both.
+        assert!(matches!(
+            merged("Group: comp.lang.rust\nSubject: Hi\n\nBody\n", Some(&lisp)),
+            Err(Failure::Usage(m)) if m.contains("comp.lang.rust") && m.contains("comp.lang.lisp")
+        ));
+        // A header that is not a group name is refused as before.
+        assert!(matches!(
+            merged("Group: comp..lisp\nSubject: Hi\n\nBody\n", Some(&lisp)),
+            Err(Failure::Error(_))
         ));
     }
 

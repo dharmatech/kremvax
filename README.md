@@ -292,7 +292,9 @@ Do you reach for macros or plain functions when building a DSL?
 
 A reply has only the `Subject:` header, and quotes the post it answers.
 For scripts, `--file PATH` reads the same format from a file (`-` for
-standard input).
+standard input). `kremvax post GROUP --file PATH` uses GROUP when the
+draft has no `Group:` header, and refuses a draft that names another
+group.
 
 Your identity lives in `~/.local/share/kremvax/` (the secret key is in
 `secret.key`, readable only by you) and your relay list in
