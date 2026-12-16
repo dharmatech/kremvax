@@ -20,12 +20,24 @@
 //!   list vouches for two sock puppets, all posting in one thread in
 //!   test.kremvax. Trust Frankie, and Rex is marked through them; "don't
 //!   trust" Rex, and Rex and the puppets lose the mark (step 3).
+//! - `flood`: a thousand new keys each post once: most start threads in
+//!   test.kremvax, the rest reply in threads already on the relay and in a
+//!   newcomer's question, which Frankie (from `bad-vouch`) answers. A
+//!   reading mode collapses or hides the strangers, and the newcomer stays
+//!   because someone trusted replied to them (step 4).
+//!
+//! The named people in `chain`, `bad-vouch` and `flood` have the same keys
+//! every time (made from their names), so one scenario can answer as
+//! someone from another: the flood's Frankie is the one you trusted in
+//! `bad-vouch`. Anyone who reads this file can sign as them, which is fine
+//! on a relay on your own machine and nowhere else.
 //!
 //! Usage: cargo run -p kremvax-client --example sample-bad-actors -- SCENARIO [RELAY] [--copy PERSON]
 //! (default ws://127.0.0.1:7777, as started by the local-relay example).
 //! For `spammer` and `impersonator`, run the sample-groups example first,
 //! so there are threads to spam and people to copy; `chain` and
-//! `bad-vouch` bring their own.
+//! `bad-vouch` bring their own, and `flood` replies in whatever threads
+//! it finds.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -50,6 +62,10 @@ Scenarios:
   bad-vouch      Frankie vouches for Gale and for Rex, a troll who vouches
                  for two sock puppets, all posting in test.kremvax: trust
                  Frankie, then distrust Rex.
+  flood          A thousand new keys each post once, in test.kremvax and in
+                 the threads already on the relay. Nova, a newcomer, asks a
+                 question and Frankie answers: trust Frankie and change the
+                 reading mode.
 
 RELAY defaults to ws://127.0.0.1:7777 and must be on this machine.";
 
@@ -112,6 +128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "impersonator" => impersonator(&client, &url, copy.as_deref()).await?,
         "chain" => chain(&client, &url).await?,
         "bad-vouch" => bad_vouch(&client, &url).await?,
+        "flood" => flood(&client, &url).await?,
         other => {
             eprintln!("sample-bad-actors: no scenario {other:?}\n\n{USAGE}");
             std::process::exit(2);
@@ -157,9 +174,10 @@ struct Person {
 }
 
 impl Person {
+    /// Someone with the key made from `name`: the same every run.
     fn new(name: &'static str, about: &'static str) -> Self {
         Self {
-            keys: Keys::generate(),
+            keys: fixed_keys(name),
             name,
             about,
         }
@@ -184,6 +202,21 @@ impl Person {
         let people: Vec<PublicKey> = people.iter().map(|p| p.keys.public_key()).collect();
         aged(kremvax_client::trust::trust_list(&people), &self.keys, ago)
     }
+}
+
+/// A key made from `name`, the same every run. FNV-1a, four times over,
+/// gives the 32 bytes: not a secret, just a fixed key for a made-up person.
+fn fixed_keys(name: &str) -> Keys {
+    let mut bytes = [0u8; 32];
+    for (i, chunk) in bytes.chunks_mut(8).enumerate() {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in format!("kremvax sample person {i} {name}").bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        chunk.copy_from_slice(&hash.to_be_bytes());
+    }
+    Keys::new(SecretKey::from_slice(&bytes).expect("a valid secret key"))
 }
 
 /// A chain of trust: Avery trusts Blake, Blake trusts Casey, Casey trusts
@@ -632,4 +665,264 @@ async fn spammer(client: &Client, url: &RelayUrl) -> Result<(), Box<dyn std::err
     println!("  kremvax mute author {npub}");
     println!("or use the ⋯ menu on one of their posts in kremvax-gui.");
     Ok(())
+}
+
+/// How many new keys the flood makes; each posts once.
+const FLOOD_KEYS: usize = 1_000;
+
+/// Of them, how many start threads; the rest reply.
+const FLOOD_THREADS: usize = 700;
+
+/// Of the replies, how many go into the newcomer's thread when there are
+/// other threads on the relay to reply in.
+const FLOOD_IN_NEWCOMER: usize = 150;
+
+/// Numbers that look random and are the same every run (xorshift64*), so
+/// the flood lands in the same places each time.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    /// A number from 0 to `n` - 1.
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+}
+
+/// The flood: a thousand new keys, each posting once. Most start threads
+/// in test.kremvax; the rest reply, half in Nova's question and half in
+/// the threads already on the relay, some to the replies there. Two in
+/// three have a made-up profile. Nova, a newcomer nobody trusts, asks a
+/// question in test.kremvax, Frankie (from `bad-vouch`) answers, and Nova
+/// thanks them.
+async fn flood(client: &Client, url: &RelayUrl) -> Result<(), Box<dyn std::error::Error>> {
+    let group = group("test.kremvax");
+    let frankie = Person::new("Frankie", "Friendly, and quick to vouch.");
+    let nova = Person::new("Nova", "New to Emacs, and to Kremvax.");
+
+    // The threads already on the relay, with their posts, before the flood.
+    let existing: Vec<Event> = fetch(client, url, Filter::new().kind(Kind::Comment))
+        .await?
+        .into_iter()
+        .filter(|e| classify(e).is_some())
+        .collect();
+    let mut threads: HashMap<EventId, (Event, Vec<Event>)> = HashMap::new();
+    for e in &existing {
+        if matches!(classify(e), Some(Post::Thread { .. })) {
+            threads.insert(e.id, (e.clone(), vec![e.clone()]));
+        }
+    }
+    for e in &existing {
+        if let Some(Post::Reply { thread, .. }) = classify(e)
+            && let Some((_, posts)) = threads.get_mut(&thread)
+        {
+            posts.push(e.clone());
+        }
+    }
+    let mut others: Vec<(Event, Vec<Event>)> = threads.into_values().collect();
+    others.sort_by_key(|(root, _)| (root.created_at, root.id));
+
+    // Nova's question, Frankie's answer, and Nova's thanks.
+    let question = aged(
+        thread(
+            &group,
+            "New here: where do I start with Emacs?",
+            "I've used vi for years and want to give Emacs a real try. Is the built-in \
+             tutorial the place to start, or a starter kit?",
+        ),
+        &nova.keys,
+        100 * MINUTE,
+    );
+    let answer = aged(
+        reply(
+            &question,
+            &question,
+            "Welcome! Start with the tutorial (C-h t), then try Evil mode if your fingers \
+             miss vi. Ask here whenever you get stuck.",
+            None,
+            None,
+        )?,
+        &frankie.keys,
+        50 * MINUTE,
+    );
+    let thanks = aged(
+        reply(
+            &question,
+            &answer,
+            "Thank you! The tutorial it is.",
+            None,
+            None,
+        )?,
+        &nova.keys,
+        40 * MINUTE,
+    );
+
+    let first = [
+        "lucky", "crypto", "moon", "real", "daily", "free", "alpha", "top", "sats", "best",
+    ];
+    let second = [
+        "deals", "gains", "trader", "news", "bot", "fan", "guru", "king", "hub", "drops",
+    ];
+    let subjects = [
+        "FREE SATS for the first 100 replies",
+        "Emacs is dead, switch now",
+        "You won't believe this config trick",
+        "Earn $500 a day from home",
+        "Who else is here from the giveaway?",
+        "Follow me, I follow back",
+        "Best VPN deal of the year",
+        "Hot take: vim won",
+        "Airdrop live now",
+        "Is this thing on?",
+    ];
+    let bodies = [
+        "Claim yours at https://flood.example before it's gone.",
+        "Seriously, everyone is moving on. https://flood.example/switch",
+        "Click here: https://flood.example/trick",
+        "No experience needed: https://flood.example/money",
+        "Reply with your npub and get 1,000 sats!",
+        "Like and follow for more.",
+    ];
+    let replies = [
+        "First!",
+        "Great post! Check my profile for free sats.",
+        "This.",
+        "+1",
+        "Follow me for more like this.",
+        "Who else is here from the giveaway? https://flood.example",
+        "Emacs is dead anyway.",
+        "Totally agree.",
+    ];
+
+    let mut dice = Dice(0x6b72_656d_7661_78f1);
+    let mut events = vec![nova.profile(3 * 60 * MINUTE)];
+    // Frankie's profile, unless `bad-vouch` already sent a newer one.
+    let frankies = Filter::new()
+        .kind(Kind::Metadata)
+        .author(frankie.keys.public_key());
+    if fetch(client, url, frankies).await?.is_empty() {
+        events.push(frankie.profile(3 * 60 * MINUTE));
+    }
+    events.extend([question.clone(), answer.clone(), thanks]);
+    let in_newcomer = if others.is_empty() {
+        FLOOD_KEYS - FLOOD_THREADS
+    } else {
+        FLOOD_IN_NEWCOMER
+    };
+    // The flood's replies in Nova's thread so far, for replies to replies.
+    let mut in_question: Vec<Event> = Vec::new();
+    let mut profiles = 0;
+    let mut touched: HashMap<EventId, usize> = HashMap::new();
+    for i in 0..FLOOD_KEYS {
+        let keys = Keys::generate();
+        if i % 3 != 0 {
+            let name = format!(
+                "{}{}{}",
+                dice.pick(&first),
+                dice.pick(&second),
+                dice.below(1000)
+            );
+            let profile = Metadata::new().name(&name).about("Here for the giveaway.");
+            events.push(aged(
+                EventBuilder::new(Kind::Metadata, profile.as_json()),
+                &keys,
+                2 * 60 * MINUTE,
+            ));
+            profiles += 1;
+        }
+        let post = if i < FLOOD_THREADS {
+            // Spread over the last 90 minutes.
+            let ago = MINUTE + (dice.below(89 * 60) as u64);
+            aged(
+                thread(&group, dice.pick(&subjects), dice.pick(&bodies)),
+                &keys,
+                ago,
+            )
+        } else if i < FLOOD_THREADS + in_newcomer {
+            // After Nova asked: to Nova, now and then to another flood
+            // reply, and a few to Frankie's answer.
+            let ago = MINUTE + dice.below(98 * 60) as u64;
+            let parent = match dice.below(10) {
+                0..=1 if !in_question.is_empty() => dice.pick(&in_question).clone(),
+                2 => answer.clone(),
+                _ => question.clone(),
+            };
+            let ago = ago.min(parent_age(&parent).saturating_sub(10));
+            let event = aged(
+                reply(&question, &parent, dice.pick(&replies), None, None)?,
+                &keys,
+                ago,
+            );
+            in_question.push(event.clone());
+            event
+        } else {
+            // In a thread already on the relay, to any post in it.
+            let (root, posts) = dice.pick(&others);
+            let parent = dice.pick(posts);
+            *touched.entry(root.id).or_default() += 1;
+            let ago =
+                (MINUTE + dice.below(89 * 60) as u64).min(parent_age(parent).saturating_sub(10));
+            aged(
+                reply(root, parent, dice.pick(&replies), None, None)?,
+                &keys,
+                ago.max(1),
+            )
+        };
+        events.push(post);
+    }
+
+    let sent = send_all(client, url, &events).await;
+    let elsewhere = FLOOD_KEYS - FLOOD_THREADS - in_newcomer;
+    println!(
+        "The flood sent {sent} of {} events to {url}: {FLOOD_KEYS} new keys, each posting \
+         once ({FLOOD_THREADS} threads in {group}, {in_newcomer} replies in Nova's question{}), \
+         {profiles} of them with a profile; and Nova's question, which Frankie answered.",
+        events.len(),
+        if elsewhere > 0 {
+            format!(" and {elsewhere} in {} other threads", touched.len())
+        } else {
+            String::new()
+        }
+    );
+    println!("Frankie is {}.", frankie.npub());
+    println!("Nova is {}.", nova.npub());
+    println!();
+    println!("Subscribe, trust Frankie by key, and sync:");
+    println!("  kremvax subscribe {group}");
+    println!("  kremvax trust {}", frankie.npub());
+    println!("  kremvax sync");
+    println!("Everyone is shown at first. Collapse the people you don't know:");
+    println!("  kremvax reading-mode collapse");
+    println!("  kremvax threads {group}");
+    println!(
+        "Their threads move behind one line at the end, and in Nova's question each run of \
+         their replies is one line. Nova stays: Frankie, whom you trust, answered them."
+    );
+    println!("  kremvax reading-mode trusted");
+    println!(
+        "removes the strangers' posts, leaving a count, and `kremvax reading-mode everyone` \
+         shows them again."
+    );
+    println!(
+        "In kremvax-gui, the switch above the thread list does the same: People you don't \
+         know: Show, Collapse, Hide."
+    );
+    Ok(())
+}
+
+/// How many seconds ago `event` was written.
+fn parent_age(event: &Event) -> u64 {
+    Timestamp::now()
+        .as_secs()
+        .saturating_sub(event.created_at.as_secs())
 }

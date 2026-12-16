@@ -20,6 +20,14 @@
 //! threads move to the end of the thread list, behind a line that shows
 //! them; a muted person's replies become one-line stubs that can be
 //! shown. Muting publishes nothing.
+//!
+//! The reading mode, switched above the thread list or in Settings,
+//! decides what is shown of people you don't know: everyone, or their
+//! posts collapsed into one line for each run (with Show), or only people
+//! you trust and the people they reply to. In the last two, threads
+//! started by people you don't know move behind a line at the end of the
+//! thread list, and what is hidden is counted there, in the thread's
+//! header, in the groups list and in Browse.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -41,7 +49,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
     Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, Mute, Muted, OutboxEntry,
-    PostView, PublicKey, ScanReport, SyncReport, ThreadSummary, ThreadView, Timestamp, text, view,
+    PostView, PublicKey, ReadingMode, ScanReport, Shown, SyncReport, ThreadSummary, ThreadView,
+    Timestamp, text, view,
 };
 
 use crate::backend::Backend;
@@ -87,6 +96,11 @@ pub struct Workspace {
     thread_rows: Vec<ThreadRow>,
     /// The muted threads are listed too.
     show_muted: bool,
+    /// The threads the reading mode moves to the end are listed too.
+    show_unknown: bool,
+    /// Some thread has replies the reading mode hides, so the Replies
+    /// column counts them too.
+    unknown_column: bool,
     thread_scroll: UniformListScrollHandle,
     open: Option<OpenThread>,
     pane: Pane,
@@ -138,6 +152,9 @@ enum ThreadRow {
     Thread(usize),
     /// The line that shows or hides the muted threads, with their number.
     Muted(usize),
+    /// The line that shows or hides the threads started by people the user
+    /// doesn't know, with their number.
+    Unknown(usize),
 }
 
 /// What the right-hand column shows.
@@ -215,11 +232,59 @@ enum LastSync {
 /// The thread being read.
 struct OpenThread {
     view: ThreadView,
+    /// One for each post.
     rows: Rc<Vec<PostRow>>,
+    /// What the list shows: posts, and lines for posts the reading mode
+    /// hides.
+    items: Rc<RefCell<Vec<Item>>>,
     list: ListState,
     seen: Rc<RefCell<Seen>>,
     /// Posts by muted people that the reader chose to show.
     revealed: Rc<RefCell<HashSet<EventId>>>,
+    /// Lines of hidden posts that the reader opened, by their first post.
+    opened: HashSet<EventId>,
+    /// Every post the reading mode hides is shown, as in Show everyone.
+    show_hidden: bool,
+}
+
+/// A line of the open thread.
+#[derive(Clone)]
+enum Item {
+    /// `rows[ix]`.
+    Post(usize),
+    /// Posts the reading mode hides, by their places in `rows`, drawn as
+    /// one line at `depth`. When `open`, the posts follow it.
+    Hidden {
+        posts: Rc<[usize]>,
+        depth: usize,
+        open: bool,
+    },
+}
+
+/// The lines of `view` as the reading mode shows them, with the lines
+/// in `opened` open, or every post when `show_hidden`.
+fn thread_items(view: &ThreadView, opened: &HashSet<EventId>, show_hidden: bool) -> Vec<Item> {
+    if show_hidden {
+        return (0..view.posts.len()).map(Item::Post).collect();
+    }
+    let mut out = Vec::new();
+    for line in view.lines() {
+        match line.shown {
+            Shown::Post(i) => out.push(Item::Post(i)),
+            Shown::Hidden(posts) => {
+                let open = opened.contains(&view.posts[posts[0]].id);
+                out.push(Item::Hidden {
+                    posts: posts.clone().into(),
+                    depth: line.depth,
+                    open,
+                });
+                if open {
+                    out.extend(posts.into_iter().map(Item::Post));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A post with what drawing it needs, worked out once.
@@ -260,6 +325,8 @@ impl Workspace {
             threads: Vec::new(),
             thread_rows: Vec::new(),
             show_muted: false,
+            show_unknown: false,
+            unknown_column: false,
             thread_scroll: UniformListScrollHandle::new(),
             open: None,
             pane: Pane::Thread,
@@ -496,6 +563,7 @@ impl Workspace {
         if self.group.as_ref() != Some(&group) {
             self.group = Some(group);
             self.show_muted = false;
+            self.show_unknown = false;
             self.set_threads(Vec::new());
             self.thread_scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
@@ -526,12 +594,24 @@ impl Workspace {
     }
 
     /// Show `threads` in the thread list: the others first, then a line
-    /// for the muted ones, then the muted ones if asked for.
+    /// for those started by people the reader doesn't know, then a line
+    /// for the muted ones, each followed by its threads if asked for.
     fn set_threads(&mut self, threads: Vec<ThreadSummary>) {
         self.threads = threads;
-        let (muted, shown): (Vec<usize>, Vec<usize>) =
+        self.unknown_column = self.threads.iter().any(|t| t.unknown > 0);
+        let (muted, others): (Vec<usize>, Vec<usize>) =
             (0..self.threads.len()).partition(|&i| self.threads[i].muted.is_some());
+        let (unknown, shown): (Vec<usize>, Vec<usize>) = others
+            .into_iter()
+            .partition(|&i| self.threads[i].unknown_starter);
         self.thread_rows = shown.into_iter().map(ThreadRow::Thread).collect();
+        if !unknown.is_empty() {
+            self.thread_rows.push(ThreadRow::Unknown(unknown.len()));
+            if self.show_unknown {
+                self.thread_rows
+                    .extend(unknown.into_iter().map(ThreadRow::Thread));
+            }
+        }
         if !muted.is_empty() {
             self.thread_rows.push(ThreadRow::Muted(muted.len()));
             if self.show_muted {
@@ -546,6 +626,34 @@ impl Workspace {
         let threads = std::mem::take(&mut self.threads);
         self.set_threads(threads);
         cx.notify();
+    }
+
+    fn toggle_unknown_threads(&mut self, cx: &mut Context<Self>) {
+        self.show_unknown = !self.show_unknown;
+        let threads = std::mem::take(&mut self.threads);
+        self.set_threads(threads);
+        cx.notify();
+    }
+
+    /// Change the reading mode, and redraw everything it changes.
+    fn set_reading_mode(&mut self, mode: ReadingMode, cx: &mut Context<Self>) {
+        let k = self.backend.kremvax();
+        if k.reading_mode() == mode {
+            return;
+        }
+        match k.set_reading_mode(mode) {
+            Ok(()) => self.reading_mode_changed(cx),
+            Err(e) => self.report(e, cx),
+        }
+    }
+
+    /// Redraw what the reading mode changes: counts, lists, the open
+    /// thread, and Settings if open.
+    fn reading_mode_changed(&mut self, cx: &mut Context<Self>) {
+        if let Pane::Settings { view, .. } = &self.pane {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        self.mutes_changed(cx);
     }
 
     /// Mute (`on`) or unmute an author or a thread, then redraw everything
@@ -776,9 +884,11 @@ impl Workspace {
         }
     }
 
-    /// Redraw the marks beside people's names: in the thread list and the
-    /// open thread.
+    /// Redraw the marks beside people's names, in the thread list and the
+    /// open thread, and what the reading mode hides, which trust decides.
     fn marks_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_groups(cx);
+        self.refresh_browse(cx);
         self.refresh_threads(cx);
         if let Some(open) = &self.open {
             let id = open.view.id;
@@ -810,8 +920,62 @@ impl Workspace {
                 revealed.insert(id);
             }
         }
-        if let Some(ix) = open.rows.iter().position(|r| r.post.id == id) {
+        let at = open
+            .rows
+            .iter()
+            .position(|r| r.post.id == id)
+            .and_then(|row| {
+                open.items
+                    .borrow()
+                    .iter()
+                    .position(|item| matches!(item, Item::Post(i) if *i == row))
+            });
+        if let Some(ix) = at {
             open.list.remeasure_items(ix..ix + 1);
+        }
+        cx.notify();
+    }
+
+    /// Open or close a line of posts the reading mode hides, by its first
+    /// post.
+    fn toggle_hidden_line(&mut self, first: EventId, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if !open.opened.remove(&first) {
+            open.opened.insert(first);
+        }
+        let items = thread_items(&open.view, &open.opened, open.show_hidden);
+        let ix = items.iter().position(|item| {
+            matches!(item, Item::Hidden { posts, .. } if open.rows[posts[0]].post.id == first)
+        });
+        let old_len = open.items.borrow().len();
+        *open.items.borrow_mut() = items;
+        let new_len = open.items.borrow().len();
+        match ix {
+            // The line and what it shows: one line before and after,
+            // with its posts after it when open.
+            Some(ix) if new_len >= old_len => open.list.splice(ix..ix + 1, 1 + new_len - old_len),
+            Some(ix) => open.list.splice(ix..ix + 1 + old_len - new_len, 1),
+            None => open.list.reset(new_len),
+        }
+        cx.notify();
+    }
+
+    /// Show every post the reading mode hides in the open thread, or go
+    /// back to the reading mode.
+    fn toggle_show_hidden(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        open.show_hidden = !open.show_hidden;
+        let items = thread_items(&open.view, &open.opened, open.show_hidden);
+        let len = items.len();
+        *open.items.borrow_mut() = items;
+        let top = open.list.logical_scroll_top();
+        open.list.reset_with_uniform_height(len, px(110.));
+        if top.item_ix == 0 {
+            open.list.scroll_to(top);
         }
         cx.notify();
     }
@@ -857,22 +1021,32 @@ impl Workspace {
                 post,
             })
             .collect();
-        let list = ListState::new(rows.len(), ListAlignment::Top, px(100.));
-        // Rows not yet laid out would count as zero height without this.
-        list.reset_with_uniform_height(rows.len(), px(110.));
-        let (seen, revealed) = match &self.open {
-            Some(old) if old.view.id == view.id => {
-                list.scroll_to(old.list.logical_scroll_top());
-                (old.seen.clone(), old.revealed.clone())
-            }
-            _ => (Rc::default(), Rc::default()),
+        let (seen, revealed, opened, show_hidden, top) = match &self.open {
+            Some(old) if old.view.id == view.id => (
+                old.seen.clone(),
+                old.revealed.clone(),
+                old.opened.clone(),
+                old.show_hidden,
+                Some(old.list.logical_scroll_top()),
+            ),
+            _ => (Rc::default(), Rc::default(), HashSet::new(), false, None),
         };
+        let items = thread_items(&view, &opened, show_hidden);
+        let list = ListState::new(items.len(), ListAlignment::Top, px(100.));
+        // Rows not yet laid out would count as zero height without this.
+        list.reset_with_uniform_height(items.len(), px(110.));
+        if let Some(top) = top {
+            list.scroll_to(top);
+        }
         self.open = Some(OpenThread {
             view,
             rows: Rc::new(rows),
+            items: Rc::new(RefCell::new(items)),
             list,
             seen,
             revealed,
+            opened,
+            show_hidden,
         });
         cx.notify();
     }
@@ -1092,6 +1266,7 @@ impl Workspace {
                 SettingsEvent::MutesChanged => this.mutes_changed(cx),
                 SettingsEvent::TrustChanged => this.trust_changed(cx),
                 SettingsEvent::MarksChanged => this.marks_changed(cx),
+                SettingsEvent::ReadingModeChanged => this.mutes_changed(cx),
             }
             cx.notify();
         });
@@ -1239,6 +1414,9 @@ impl Workspace {
                         .when(g.unread > 0, |d| d.font_weight(FontWeight::BOLD))
                         .child(g.group.to_string()),
                 )
+                .when(g.unknown_posts > 0, |row| {
+                    row.child(hidden_count(("group-hidden", i), g.unknown_posts, cx))
+                })
                 .when(g.unread > 0, |row| {
                     row.child(
                         div()
@@ -1463,6 +1641,7 @@ impl Workspace {
         } else {
             ui::activity_brief(&node.total, days)
         };
+        let hidden = self.browse.list.as_ref().map_or(0, |l| l.unknown_in(node));
         let toggle = node.group.clone();
         let chevron = div()
             .id("chevron")
@@ -1511,6 +1690,13 @@ impl Workspace {
                             .gap_2()
                             .items_center()
                             .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
+                            .when(hidden > 0, |row| {
+                                row.child(hidden_count(
+                                    SharedString::from(format!("browse-hidden-{}", node.group)),
+                                    hidden,
+                                    cx,
+                                ))
+                            })
                             .when(subscribed, |row| {
                                 row.child(ui::tag("subscribed", theme.primary))
                             }),
@@ -1558,6 +1744,22 @@ impl Workspace {
             (None, Some(_)) => own.map_or_else(String::new, |a| ui::activity_line(a, RECENT_DAYS)),
             (None, None) => String::new(),
         };
+        // What the reading mode hides here, as the groups list counts it.
+        let hidden: usize = self
+            .threads
+            .iter()
+            .filter(|t| t.muted.is_none())
+            .map(|t| t.unknown + usize::from(t.unknown_starter))
+            .sum();
+        if hidden > 0 {
+            ui::add_sentence(
+                &mut counts,
+                &format!(
+                    "{} from people you don't know hidden.",
+                    ui::plural(hidden, "post")
+                ),
+            );
+        }
         if let Some(node) = browsed {
             let under = node.groups - usize::from(node.own.is_some());
             if under > 0 {
@@ -1626,6 +1828,41 @@ impl Workspace {
             )
             .children(scan)
             .child(button);
+        let mode = self.backend.kremvax().reading_mode();
+        let switch = h_flex()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("People you don't know:"),
+            )
+            .child(
+                TabBar::new("reading-mode")
+                    .segmented()
+                    .xsmall()
+                    .selected_index(
+                        ReadingMode::ALL
+                            .iter()
+                            .position(|m| *m == mode)
+                            .unwrap_or(0),
+                    )
+                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                        this.set_reading_mode(ReadingMode::ALL[*ix], cx)
+                    }))
+                    .child(Tab::new().label("Show"))
+                    .child(Tab::new().label("Collapse"))
+                    .child(Tab::new().label("Hide")),
+            );
+        let replies_width = if self.unknown_column { 72. } else { 44. };
         let columns = h_flex()
             .px_3()
             .h(px(24.))
@@ -1638,7 +1875,7 @@ impl Workspace {
             .child(div().w(px(10.)))
             .child(div().flex_1().child("Subject"))
             .child(div().w(px(120.)).child("From"))
-            .child(div().w(px(44.)).text_right().child("Replies"))
+            .child(div().w(px(replies_width)).text_right().child("Replies"))
             .child(div().w(px(80.)).text_right().child("Latest"));
         let body = if self.threads.is_empty() {
             let only_a_branch = browsed.is_some_and(|node| node.own.is_none());
@@ -1672,6 +1909,7 @@ impl Workspace {
         v_flex()
             .size_full()
             .child(header)
+            .child(switch)
             .child(columns)
             .child(body)
             .into_any_element()
@@ -1681,6 +1919,44 @@ impl Workspace {
         let theme = cx.theme();
         let t = match self.thread_rows[ix] {
             ThreadRow::Thread(i) => &self.threads[i],
+            ThreadRow::Unknown(n) => {
+                let what = match n {
+                    1 => "1 thread started by someone you don't know".to_string(),
+                    n => format!("{n} threads started by people you don't know"),
+                };
+                return h_flex()
+                    .id(("thread", ix))
+                    .w_full()
+                    .h(px(THREAD_ROW))
+                    .px_3()
+                    .gap_2()
+                    .items_center()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(|row| row.bg(theme.list_hover))
+                    .child(div().w(px(10.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(if self.show_unknown {
+                                format!("{what}:")
+                            } else {
+                                format!("{what}, not shown.")
+                            }),
+                    )
+                    .child(div().text_color(theme.link).child(if self.show_unknown {
+                        "Hide"
+                    } else {
+                        "Show"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_unknown_threads(cx)))
+                    .into_any_element();
+            }
             ThreadRow::Muted(n) => {
                 let what = match n {
                     1 => "1 thread you muted".to_string(),
@@ -1716,8 +1992,22 @@ impl Workspace {
         };
         let selected = self.open.as_ref().is_some_and(|o| o.view.id == t.id);
         let muted = t.muted.is_some();
-        let unread = t.unread > 0 && !muted;
+        let unread = t.unread > 0 && !muted && !t.unknown_starter;
         let id = t.id;
+        let replies_width = if self.unknown_column { 72. } else { 44. };
+        let replies = h_flex()
+            .w(px(replies_width))
+            .gap_1()
+            .justify_end()
+            .child(t.replies.to_string())
+            .when(t.unknown > 0, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("+{}", t.unknown)),
+                )
+            });
         h_flex()
             .id(("thread", ix))
             .w_full()
@@ -1729,7 +2019,9 @@ impl Workspace {
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.list_active))
             .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
-            .when(muted, |row| row.text_color(theme.muted_foreground))
+            .when(muted || t.unknown_starter, |row| {
+                row.text_color(theme.muted_foreground)
+            })
             .child(div().w(px(10.)).text_color(theme.primary).child(if unread {
                 "●"
             } else {
@@ -1778,7 +2070,7 @@ impl Workspace {
                         )
                     }),
             )
-            .child(div().w(px(44.)).text_right().child(t.replies.to_string()))
+            .child(replies)
             .child(
                 div()
                     .w(px(80.))
@@ -1835,13 +2127,19 @@ impl Workspace {
                     if muted > 0 {
                         counts.push_str(&format!(", {muted} from people you muted"));
                     }
+                    let hidden = open.view.hidden();
+                    if hidden > 0 {
+                        counts.push_str(&format!(", {hidden} from people you don't know"));
+                    }
                     counts
                 },
                 cx,
             ))
-            .children(self.render_thread_muted(&open.view, cx));
+            .children(self.render_thread_muted(&open.view, cx))
+            .children(self.render_thread_hidden(open, cx));
 
         let rows = open.rows.clone();
+        let items = open.items.clone();
         let seen = open.seen.clone();
         let revealed = open.revealed.clone();
         let thread = ThreadContext {
@@ -1851,7 +2149,15 @@ impl Workspace {
         };
         let workspace = cx.entity().downgrade();
         let posts = list(open.list.clone(), move |ix, window, cx| {
-            let row = &rows[ix];
+            let Some(item) = items.borrow().get(ix).cloned() else {
+                return div().into_any_element();
+            };
+            let row = match item {
+                Item::Post(i) => &rows[i],
+                Item::Hidden { posts, depth, open } => {
+                    return render_hidden_line(&rows, &posts, depth, open, &workspace, cx);
+                }
+            };
             if row.post.unread {
                 let mut s = seen.borrow_mut();
                 if s.marked.insert(row.post.id) {
@@ -1874,6 +2180,49 @@ impl Workspace {
             .child(header)
             .child(div().flex_1().min_h_0().child(posts.size_full()))
             .into_any_element()
+    }
+
+    /// What the reading mode hides in the open thread, with a button that
+    /// shows it all, or goes back to the reading mode.
+    fn render_thread_hidden(
+        &self,
+        open: &OpenThread,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let hidden = open.view.hidden();
+        if hidden == 0 {
+            return None;
+        }
+        let theme = cx.theme();
+        let posts = match hidden {
+            1 => "1 post from someone you don't know".to_string(),
+            n => format!("{n} posts from people you don't know"),
+        };
+        let text = match (open.show_hidden, open.view.mode) {
+            (true, _) => format!("Showing the {posts}, marked unknown."),
+            (false, ReadingMode::Trusted) => format!("Your reading mode leaves out {posts}."),
+            (false, _) => format!("Your reading mode collapses {posts}."),
+        };
+        Some(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+                .child(
+                    Button::new("show-hidden")
+                        .xsmall()
+                        .ghost()
+                        .label(if open.show_hidden {
+                            "Hide them"
+                        } else {
+                            "Show them"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_show_hidden(cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Why an open thread is left out of the thread list, with a button to
@@ -2176,6 +2525,9 @@ fn render_post(
     if post.muted {
         meta = meta.child(ui::tag("muted", theme.muted_foreground));
     }
+    if post.hidden {
+        meta = meta.child(ui::tag("unknown", theme.muted_foreground));
+    }
     meta = meta.child(div().flex_1());
     if post.muted {
         let (workspace, id) = (workspace.clone(), post.id);
@@ -2239,8 +2591,33 @@ fn render_post(
         .child(meta)
         .child(body);
 
+    indented(post.depth, content, cx).into_any_element()
+}
+
+/// How many posts the reading mode hides, small, with an explanation in a
+/// tooltip.
+fn hidden_count(id: impl Into<ElementId>, posts: usize, cx: &App) -> Stateful<Div> {
+    let tip = format!(
+        "{} from people you don't know, hidden by your reading mode",
+        ui::plural(posts, "post")
+    );
+    h_flex()
+        .id(id)
+        .flex_none()
+        .gap_0p5()
+        .items_center()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(IconName::EyeOff).xsmall())
+        .child(posts.to_string())
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+}
+
+/// Guide lines for a post or line `depth` levels deep, then `content`.
+fn indented(depth: usize, content: impl IntoElement, cx: &App) -> Div {
+    let theme = cx.theme();
     let mut line = div().flex().flex_row().w_full().px_4();
-    for _ in 0..post.depth {
+    for _ in 0..depth {
         line = line.child(
             div().w(px(INDENT)).flex_shrink_0().child(
                 div()
@@ -2251,7 +2628,48 @@ fn render_post(
             ),
         );
     }
-    line.child(content).into_any_element()
+    line.child(content)
+}
+
+/// One line for posts the reading mode hides, where they are in the tree:
+/// how many, with a button that shows or hides them.
+fn render_hidden_line(
+    rows: &[PostRow],
+    posts: &[usize],
+    depth: usize,
+    open: bool,
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let first = rows[posts[0]].post.id;
+    let what = match posts.len() {
+        1 => "1 post from someone you don't know".to_string(),
+        n => format!("{n} posts from people you don't know"),
+    };
+    let workspace = workspace.clone();
+    let content = h_flex()
+        .flex_1()
+        .min_w_0()
+        .max_w(px(MAX_BODY_WIDTH))
+        .gap_2()
+        .py_1()
+        .items_center()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .child(Icon::new(IconName::EyeOff).xsmall().flex_shrink_0())
+        .child(div().italic().min_w_0().truncate().child(what))
+        .child(div().flex_1())
+        .child(
+            Button::new(SharedString::from(format!("hidden-{}", first.to_hex())))
+                .ghost()
+                .xsmall()
+                .label(if open { "Hide" } else { "Show" })
+                .on_click(move |_, _, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_hidden_line(first, cx));
+                }),
+        );
+    indented(depth, content, cx).into_any_element()
 }
 
 /// The tag for how the user trusts a post's author: "trusted", "trusted

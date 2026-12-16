@@ -50,6 +50,8 @@ pub enum Error {
     DistrustSelf,
     /// A trust depth outside 1 to [`crate::trust::MAX_TRUST_DEPTH`].
     TrustDepth(u8),
+    /// Not the name of a reading mode.
+    ReadingMode(String),
     /// A draft that cannot be posted.
     Draft(DraftError),
     /// Reading or writing a file failed.
@@ -118,6 +120,10 @@ impl fmt::Display for Error {
                 f,
                 "the trust depth goes from 1 to {}, not {depth}",
                 crate::trust::MAX_TRUST_DEPTH
+            ),
+            Self::ReadingMode(name) => write!(
+                f,
+                "{name:?} is not a reading mode; the modes are everyone, collapse and trusted"
             ),
             Self::Draft(e) => write!(f, "{e}"),
             Self::Io(e) => write!(f, "{e}"),
