@@ -9,7 +9,11 @@
 //! threads without subscribing (a peek), scanning it first if it has not
 //! been scanned since Kremvax started.
 //!
-//! Each post has a menu for muting its author or the thread. Muted
+//! Each post has a menu for trusting or muting its author, or muting the
+//! thread. People you trust are marked "trusted" beside their name; the
+//! mark goes by key, so someone who copies their name and profile doesn't
+//! get it, and is tagged "not the NAME you trust" instead. Trusting
+//! publishes your trust list at the next sync. Muted
 //! threads move to the end of the thread list, behind a line that shows
 //! them; a muted person's replies become one-line stubs that can be
 //! shown. Muting publishes nothing.
@@ -33,7 +37,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
     Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, Mute, Muted, OutboxEntry,
-    PostView, ScanReport, SyncReport, ThreadSummary, ThreadView, Timestamp, text, view,
+    PostView, PublicKey, ScanReport, SyncReport, ThreadSummary, ThreadView, Timestamp, text, view,
 };
 
 use crate::backend::Backend;
@@ -80,15 +84,31 @@ pub struct Workspace {
 /// A message under the top bar.
 struct Notice {
     text: String,
-    error: bool,
-    undo: Option<UndoMute>,
+    tone: Tone,
+    undo: Option<Undo>,
 }
 
-/// What the notice's Undo button does after a mute or an unmute.
+/// How a notice is colored.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Info,
+    /// Done, but worth a second look.
+    Warning,
+    Error,
+}
+
+/// Something the reader can do from a post's menu and undo.
+#[derive(Clone, Copy)]
+enum Change {
+    Mute(Mute),
+    Trust(PublicKey),
+}
+
+/// What the notice's Undo button does after a change.
 #[derive(Clone)]
-struct UndoMute {
-    mute: Mute,
-    /// Mute (true) or unmute (false).
+struct Undo {
+    change: Change,
+    /// Make the change (true) or take it back (false).
     on: bool,
     /// Who or what, for the next notice.
     label: String,
@@ -259,7 +279,7 @@ impl Workspace {
     fn report(&mut self, error: impl ToString, cx: &mut Context<Self>) {
         self.notice = Some(Notice {
             text: ui::sentence(&error.to_string()),
-            error: true,
+            tone: Tone::Error,
             undo: None,
         });
         cx.notify();
@@ -537,9 +557,9 @@ impl Workspace {
                     };
                     this.notice = Some(Notice {
                         text,
-                        error: false,
-                        undo: Some(UndoMute {
-                            mute,
+                        tone: Tone::Info,
+                        undo: Some(Undo {
+                            change: Change::Mute(mute),
                             on: !on,
                             label,
                         }),
@@ -550,6 +570,87 @@ impl Workspace {
             },
         );
         task.detach();
+    }
+
+    /// Trust (`on`) or stop trusting a person, then redraw the marks and
+    /// send the new trust list if syncing on its own. `label` names them,
+    /// for the notice, which warns if the user also trusts someone else
+    /// by that name.
+    fn set_trust(&mut self, pubkey: PublicKey, on: bool, label: String, cx: &mut Context<Self>) {
+        let task = self.backend.run(
+            cx,
+            move |k| async move {
+                if on {
+                    k.trust(pubkey).await?;
+                    k.namesakes(&pubkey).await
+                } else {
+                    k.untrust(pubkey).await?;
+                    Ok(Vec::new())
+                }
+            },
+            move |this, result, cx| match result {
+                Ok(namesakes) => {
+                    // A name can be copied; the key says which person it is.
+                    let key = view::short_npub(&pubkey);
+                    let who = if label == key {
+                        key.clone()
+                    } else {
+                        format!("{label} ({key})")
+                    };
+                    let warning = ui::namesake_warning(&label, &namesakes);
+                    let text = match (on, &warning) {
+                        (true, Some(warning)) => format!(
+                            "You trust {who}. {warning} If {key} isn't the key they gave you, \
+                             choose Undo."
+                        ),
+                        (true, None) => format!(
+                            "You trust {who}: their posts are marked trusted. Your trust list \
+                             is public and goes to your relays at the next sync."
+                        ),
+                        (false, _) => format!("You no longer trust {who}."),
+                    };
+                    this.notice = Some(Notice {
+                        text,
+                        tone: if warning.is_some() {
+                            Tone::Warning
+                        } else {
+                            Tone::Info
+                        },
+                        undo: Some(Undo {
+                            change: Change::Trust(pubkey),
+                            on: !on,
+                            label,
+                        }),
+                    });
+                    this.trust_changed(cx);
+                }
+                Err(e) => this.report(e, cx),
+            },
+        );
+        task.detach();
+    }
+
+    /// Make a change, or take it back.
+    fn apply(&mut self, undo: Undo, cx: &mut Context<Self>) {
+        match undo.change {
+            Change::Mute(mute) => self.set_mute(mute, undo.on, undo.label, cx),
+            Change::Trust(pubkey) => self.set_trust(pubkey, undo.on, undo.label, cx),
+        }
+    }
+
+    /// Redraw what trust changes, the marks, and send the new trust list
+    /// if syncing on its own, as after a post.
+    fn trust_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_threads(cx);
+        if let Some(open) = &self.open {
+            let id = open.view.id;
+            self.open_thread(id, cx);
+        }
+        self.refresh_outbox(cx);
+        if self.backend.kremvax().auto_sync() {
+            self.start_sync(cx);
+        }
+        cx.notify();
     }
 
     /// Redraw what mutes change: counts, lists and the open thread.
@@ -698,7 +799,7 @@ impl Workspace {
                     } else {
                         this.notice = Some(Notice {
                             text: "Subscribed. Sync to fetch the group's posts.".into(),
-                            error: false,
+                            tone: Tone::Info,
                             undo: None,
                         });
                     }
@@ -770,6 +871,9 @@ impl Workspace {
                 if let Some(open) = &this.open {
                     let id = open.view.id;
                     this.open_thread(id, cx);
+                }
+                if let Pane::Settings { view, .. } = &this.pane {
+                    view.update(cx, |settings, cx| settings.refresh(cx));
                 }
                 if std::mem::take(&mut this.sync.again) {
                     this.start_sync(cx);
@@ -852,6 +956,7 @@ impl Workspace {
                     this.refresh_outbox(cx);
                 }
                 SettingsEvent::MutesChanged => this.mutes_changed(cx),
+                SettingsEvent::TrustChanged => this.trust_changed(cx),
             }
             cx.notify();
         });
@@ -914,21 +1019,24 @@ impl Workspace {
                 .py_1()
                 .gap_2()
                 .items_center()
-                .bg(if notice.error {
-                    theme.danger.opacity(0.15)
-                } else {
-                    theme.info.opacity(0.15)
+                .bg(match notice.tone {
+                    Tone::Info => theme.info.opacity(0.15),
+                    Tone::Warning => theme.warning.opacity(0.2),
+                    Tone::Error => theme.danger.opacity(0.15),
                 })
-                .child(div().flex_1().text_sm().child(notice.text.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .child(notice.text.clone()),
+                )
                 .children(notice.undo.clone().map(|undo| {
                     Button::new("undo")
                         .ghost()
                         .xsmall()
                         .label("Undo")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let undo = undo.clone();
-                            this.set_mute(undo.mute, undo.on, undo.label, cx)
-                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.apply(undo.clone(), cx)))
                 }))
                 .child(
                     Button::new("dismiss")
@@ -1504,11 +1612,28 @@ impl Workspace {
                 row.child(ui::tag("muted", theme.muted_foreground))
             })
             .child(
-                div()
+                h_flex()
                     .w(px(120.))
-                    .truncate()
+                    .gap_1()
+                    .items_center()
                     .text_color(theme.muted_foreground)
-                    .child(t.author.name.clone()),
+                    .child(div().min_w_0().truncate().child(t.author.name.clone()))
+                    .when(t.author.trusted, |d| {
+                        d.child(
+                            Icon::new(IconName::Check)
+                                .xsmall()
+                                .flex_shrink_0()
+                                .text_color(theme.success),
+                        )
+                    })
+                    .when(t.author.shares_trusted_name, |d| {
+                        d.child(
+                            Icon::new(IconName::TriangleAlert)
+                                .xsmall()
+                                .flex_shrink_0()
+                                .text_color(theme.warning),
+                        )
+                    }),
             )
             .child(div().w(px(44.)).text_right().child(t.replies.to_string()))
             .child(
@@ -1680,7 +1805,7 @@ impl Workspace {
         };
         let waiting = match self.sync.outbox.len() {
             0 => "Nothing waiting to be sent.".to_string(),
-            n => format!("{} not sent yet.", ui::plural(n, "post")),
+            n => format!("{} not sent yet.", ui::plural(n, "item")),
         };
         h_flex()
             .px_3()
@@ -1739,7 +1864,7 @@ impl Workspace {
                     let state = if r.connected {
                         format!(
                             "{} accepted, {} received, {} new",
-                            ui::plural(r.accepted, "post"),
+                            ui::plural(r.accepted, "item"),
                             r.received,
                             r.new
                         )
@@ -1857,6 +1982,15 @@ fn render_post(
                 .text_color(color)
                 .child(post.author.name.clone()),
         )
+        .when(post.author.trusted, |meta| {
+            meta.child(ui::tag("trusted", theme.success))
+        })
+        .when(post.author.shares_trusted_name, |meta| {
+            meta.child(ui::tag(
+                format!("not the {} you trust", post.author.name),
+                theme.warning,
+            ))
+        })
         .child(
             div()
                 .text_sm()
@@ -1965,17 +2099,18 @@ fn render_post(
     line.child(content).into_any_element()
 }
 
-/// The ⋯ menu on a post: mute or unmute its author (unless it's the
-/// user's), and mute or unmute the thread.
+/// The ⋯ menu on a post: trust or stop trusting its author, and mute or
+/// unmute them (unless it's the user's), then mute or unmute the thread.
 fn post_menu(
     post: &PostView,
     thread: &ThreadContext,
     workspace: &WeakEntity<Workspace>,
 ) -> impl IntoElement {
     let workspace = workspace.clone();
-    let (mine, muted, pubkey, name) = (
+    let (mine, muted, trusted, pubkey, name) = (
         post.mine,
         post.muted,
+        post.author.trusted,
         post.author.pubkey,
         post.author.name.clone(),
     );
@@ -1987,6 +2122,19 @@ fn post_menu(
         .icon(IconName::Ellipsis)
         .tooltip("More")
         .dropdown_menu(move |mut menu, _, _| {
+            if !mine {
+                let (workspace, name) = (workspace.clone(), name.clone());
+                let label = if trusted {
+                    format!("Untrust {name}")
+                } else {
+                    format!("Trust {name}")
+                };
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    let name = name.clone();
+                    let _ =
+                        workspace.update(cx, |this, cx| this.set_trust(pubkey, !trusted, name, cx));
+                }));
+            }
             if !mine {
                 let (workspace, name) = (workspace.clone(), name.clone());
                 let label = if muted {

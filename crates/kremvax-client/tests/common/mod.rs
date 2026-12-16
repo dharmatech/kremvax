@@ -77,3 +77,33 @@ pub fn shape(posts: &[PostView]) -> Vec<String> {
         })
         .collect()
 }
+
+/// Publish `events` to `url` as their authors would.
+pub async fn publish(url: &RelayUrl, events: &[Event]) {
+    let client = Client::default();
+    client.add_relay(url.clone()).await.unwrap();
+    client.connect().await;
+    for event in events {
+        let output = client.send_event(event).to([url.clone()]).await.unwrap();
+        assert!(
+            !output.success.is_empty(),
+            "not accepted: {:?}",
+            output.failed
+        );
+    }
+    client.shutdown().await;
+}
+
+/// Everything on the relay at `url` that matches `filter`.
+pub async fn fetch(url: &RelayUrl, filter: Filter) -> Vec<Event> {
+    let client = Client::default();
+    client.add_relay(url.clone()).await.unwrap();
+    client.connect().await;
+    let events = client
+        .fetch_events(filter)
+        .timeout(opts().timeout)
+        .await
+        .unwrap();
+    client.shutdown().await;
+    events.into_iter().collect()
+}

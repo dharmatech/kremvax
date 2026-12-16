@@ -36,10 +36,16 @@ pub enum Error {
     ThreadMissing(String),
     /// Only the author of a post can delete it.
     NotYourPost,
-    /// Neither a key nor a post whose author could be named.
+    /// Neither a key, a post whose author could be named, nor a name in
+    /// a stored profile.
     NotAPerson(String),
+    /// More than one person's profile has this name: the name and their
+    /// keys (`npub1…`).
+    SeveralPeople(String, Vec<String>),
     /// The user tried to mute themselves.
     MuteSelf,
+    /// The user tried to trust themselves.
+    TrustSelf,
     /// A draft that cannot be posted.
     Draft(DraftError),
     /// Reading or writing a file failed.
@@ -91,9 +97,18 @@ impl fmt::Display for Error {
             Self::NotYourPost => write!(f, "you can only delete your own posts"),
             Self::NotAPerson(input) => write!(
                 f,
-                "{input} is neither a public key (npub1...) nor a post in the local store"
+                "{input} is not a public key (npub1...), a post in the local store, or the \
+                 name of anyone whose profile is stored here"
+            ),
+            Self::SeveralPeople(name, npubs) => write!(
+                f,
+                "{} people are called {name}: {}. Anyone can copy a name, so name the \
+                 one you mean by their public key",
+                npubs.len(),
+                npubs.join(", ")
             ),
             Self::MuteSelf => write!(f, "you can't mute yourself"),
+            Self::TrustSelf => write!(f, "you can't trust yourself"),
             Self::Draft(e) => write!(f, "{e}"),
             Self::Io(e) => write!(f, "{e}"),
             Self::State(e) => write!(f, "state database: {e}"),

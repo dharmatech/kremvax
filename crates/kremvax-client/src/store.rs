@@ -125,23 +125,56 @@ impl Store {
 
     /// The newest stored profile of each person, where one is stored.
     pub async fn profiles(&self, authors: &[PublicKey]) -> Result<HashMap<PublicKey, Metadata>> {
-        let mut newest: HashMap<PublicKey, Event> = HashMap::new();
-        for event in self.query_chunked(authors, profiles_filter).await? {
-            match newest.get(&event.pubkey) {
-                Some(old) if old.created_at >= event.created_at => {}
-                _ => {
-                    newest.insert(event.pubkey, event);
-                }
-            }
-        }
-        Ok(newest
+        Ok(newest_profiles(
+            self.query_chunked(authors, profiles_filter).await?,
+        ))
+    }
+
+    /// The newest stored profile of everyone who has one.
+    pub async fn every_profile(&self) -> Result<HashMap<PublicKey, Metadata>> {
+        Ok(newest_profiles(
+            self.query(Filter::new().kind(Kind::Metadata)).await?,
+        ))
+    }
+
+    /// The newest event of `kind` with the `d` tag `identifier` by
+    /// `author`, if one is stored.
+    pub async fn addressable(
+        &self,
+        kind: Kind,
+        author: &PublicKey,
+        identifier: &str,
+    ) -> Result<Option<Event>> {
+        let filter = Filter::new()
+            .kind(kind)
+            .author(*author)
+            .identifier(identifier);
+        Ok(self
+            .query(filter)
+            .await?
             .into_iter()
-            .filter_map(|(pk, e)| Metadata::from_json(&e.content).ok().map(|m| (pk, m)))
-            .collect())
+            .max_by_key(|e| e.created_at))
     }
 
     /// Every stored comment (kind 1111). Used to look up short ids.
     pub async fn comments(&self) -> Result<Vec<Event>> {
         self.query(Filter::new().kind(Kind::Comment)).await
     }
+}
+
+/// The newest profile of each person among `events`, where it parses.
+fn newest_profiles(events: Vec<Event>) -> HashMap<PublicKey, Metadata> {
+    let mut newest: HashMap<PublicKey, Event> = HashMap::new();
+    for event in events {
+        match newest.get(&event.pubkey) {
+            Some(old) if old.created_at >= event.created_at => {}
+            _ => {
+                newest.insert(event.pubkey, event);
+            }
+        }
+    }
+    newest
+        .into_iter()
+        .filter_map(|(pk, e)| Metadata::from_json(&e.content).ok().map(|m| (pk, m)))
+        .collect()
 }

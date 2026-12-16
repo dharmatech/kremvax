@@ -222,9 +222,15 @@ impl Kremvax {
     }
 
     /// Turn what a person typed into a person: an `npub1` or `nprofile1`
-    /// key, a hex key, or a post (as [`Kremvax::resolve`] reads it), which
-    /// names its author. A 64-digit hex string is a post if one with that
-    /// id is stored, otherwise a key.
+    /// key, a hex key, a post (as [`Kremvax::resolve`] reads it), which
+    /// names its author, or a name. A 64-digit hex string is a post if one
+    /// with that id is stored, otherwise a key.
+    ///
+    /// A name is looked for, without regard to case and with or without a
+    /// leading `@`, among the display names and names of the profiles
+    /// stored here. Anyone can copy anyone's name, so a name that more
+    /// than one person uses is refused with their keys
+    /// ([`Error::SeveralPeople`]).
     pub async fn resolve_author(&self, input: &str) -> Result<PublicKey> {
         let input = input.trim();
         let text = input.strip_prefix("nostr:").unwrap_or(input);
@@ -239,13 +245,45 @@ impl Kremvax {
             }
             return PublicKey::from_hex(text).map_err(|_| Error::NotAPerson(input.to_string()));
         }
-        let id = self.resolve(text).await.map_err(|e| match e {
-            Error::NotFound(_) => Error::NotAPerson(input.to_string()),
-            other => other,
-        })?;
+        let id = match self.resolve(text).await {
+            Ok(id) => id,
+            Err(Error::NotFound(_)) => return self.person_named(input).await,
+            Err(other) => return Err(other),
+        };
         match self.store.event(&id).await? {
             Some(event) => Ok(event.pubkey),
             None => Err(Error::NotFound(view::short_id(&id))),
+        }
+    }
+
+    /// The one person whose stored profile has `name` as its display name
+    /// or name.
+    async fn person_named(&self, name: &str) -> Result<PublicKey> {
+        let wanted = view::fold_name(name.strip_prefix('@').unwrap_or(name));
+        if wanted.is_empty() {
+            return Err(Error::NotAPerson(name.to_string()));
+        }
+        let mut found: Vec<PublicKey> = self
+            .store
+            .every_profile()
+            .await?
+            .into_iter()
+            .filter(|(_, profile)| view::folded_names(profile).contains(&wanted))
+            .map(|(pk, _)| pk)
+            .collect();
+        match found.len() {
+            0 => Err(Error::NotAPerson(name.to_string())),
+            1 => Ok(found[0]),
+            _ => {
+                found.sort();
+                Err(Error::SeveralPeople(
+                    name.to_string(),
+                    found
+                        .iter()
+                        .map(|pk| pk.to_bech32().unwrap_or_else(|_| pk.to_hex()))
+                        .collect(),
+                ))
+            }
         }
     }
 }

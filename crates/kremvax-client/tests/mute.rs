@@ -10,22 +10,6 @@ use kremvax_client::view::short_id;
 use kremvax_client::{Error, Mute, Muted, MutedEntry};
 use nostr_sdk::prelude::*;
 
-/// Publish `events` to `url` as their authors would.
-async fn publish(url: &RelayUrl, events: &[Event]) {
-    let client = Client::default();
-    client.add_relay(url.clone()).await.unwrap();
-    client.connect().await;
-    for event in events {
-        let output = client.send_event(event).to([url.clone()]).await.unwrap();
-        assert!(
-            !output.success.is_empty(),
-            "not accepted: {:?}",
-            output.failed
-        );
-    }
-    client.shutdown().await;
-}
-
 fn profile(name: &str, keys: &Keys) -> Event {
     let metadata = Metadata::new().name(name);
     aged(

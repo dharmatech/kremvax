@@ -12,8 +12,8 @@ use std::process::{Command, ExitCode};
 use kremvax_client::nostr_sdk::prelude::ToBech32;
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
-    Activity, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Mute, Muted, MutedEntry,
-    Paths, ProfileUpdate, RelayReport, ScanReport, ThreadView, compose, config,
+    Activity, Author, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Mute, Muted,
+    MutedEntry, Paths, ProfileUpdate, RelayReport, ScanReport, ThreadView, compose, config, trust,
 };
 
 const USAGE: &str = "\
@@ -44,7 +44,7 @@ Groups:
 Reading (works offline):
   sync                        Send your queued posts, then fetch new ones
   threads GROUP [--all]       List the threads in a group. --all also lists
-                              the threads you muted
+                              the threads you muted. ✓ marks people you trust
   show POST [--all]           Show a thread and mark it read. --all also
                               shows the posts of people you muted
 
@@ -63,9 +63,15 @@ Muting (kept on this machine; nothing is published or deleted):
   unmute thread POST          Show the thread again
   muted                       List what you muted
 
+Trust (your trust list is public: it is published at the next sync):
+  trust PERSON                Mark PERSON as someone you trust (✓)
+  untrust PERSON              Stop trusting PERSON
+  trusted                     List the people you trust
+
 POST is an id from `threads` or `show`: the first 8 or more hex digits,
-a full hex id, or a note1/nevent1 id. PERSON is an npub1 key, or a POST,
-which names its author.
+a full hex id, or a note1/nevent1 id. PERSON is an npub1 key, a POST,
+which names its author, or a name from someone's profile. Anyone can
+copy a name: when you trust someone, check their npub.
 
 `post` and `reply` open your editor ($VISUAL, $EDITOR, or vi) on a draft:
 header lines (Group:, Subject:), a blank line, then the body. With
@@ -300,6 +306,14 @@ async fn run(mut args: Vec<String>) -> Res {
         "muted" => {
             positional(args, [])?;
             muted(&k).await?;
+        }
+        "trust" | "untrust" => {
+            let [target] = positional(args, ["who (a name, a post or an npub)"])?;
+            trust_person(&k, command == "trust", &target).await?;
+        }
+        "trusted" => {
+            positional(args, [])?;
+            trusted(&k).await?;
         }
         "post" => {
             let file = take_value(&mut args, "--file")?;
@@ -652,7 +666,7 @@ async fn threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
         plural(threads.len() - if all { muted } else { 0 }, "thread")
     );
     println!();
-    let names: Vec<String> = threads.iter().map(|t| clean(&t.author.name)).collect();
+    let names: Vec<String> = threads.iter().map(|t| author_name(&t.author)).collect();
     let width = names
         .iter()
         .map(|n| n.chars().count())
@@ -684,6 +698,9 @@ async fn threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
         println!("* has new posts. Read a thread with `kremvax show ID`.");
     } else {
         println!("Read a thread with `kremvax show ID`.");
+    }
+    for line in legend(threads.iter().map(|t| &t.author)) {
+        println!("{line}");
     }
     match (muted, all) {
         (0, _) => {}
@@ -747,7 +764,7 @@ fn render_thread(view: &ThreadView, all: bool) -> String {
         let mut header = format!(
             "{}{}  {}  {}",
             post.prefix,
-            clean(&post.author.name),
+            author_name(&post.author),
             utc_datetime(post.created_at),
             short_id(&post.id)
         );
@@ -783,6 +800,9 @@ fn render_thread(view: &ThreadView, all: bool) -> String {
             None => line("(deleted by its author)"),
         }
         line("");
+    }
+    for line in legend(view.posts.iter().map(|p| &p.author)) {
+        let _ = writeln!(out, "{line}");
     }
     out
 }
@@ -891,6 +911,106 @@ async fn muted(k: &Kremvax) -> Res {
         }
     }
     println!("Unmute with `kremvax unmute author PERSON` or `kremvax unmute thread POST`.");
+    Ok(())
+}
+
+async fn trust_person(k: &Kremvax, on: bool, target: &str) -> Res {
+    let pubkey = k.resolve_author(target).await?;
+    let author = k.author(&pubkey).await?;
+    let npub = author.npub();
+    // Without a profile, the name is a short npub: show the whole key.
+    let who = if author.is_named() {
+        format!("{} ({npub})", clean(&author.name))
+    } else {
+        npub.clone()
+    };
+    let changed = if on {
+        k.trust(pubkey).await?
+    } else {
+        k.untrust(pubkey).await?
+    };
+    // Others trusted under the same name: one of them may be a copy.
+    let namesakes = if on {
+        k.namesakes(&pubkey).await?
+    } else {
+        Vec::new()
+    };
+    match (on, changed) {
+        (true, true) => {
+            println!("You trust {who}. Their posts are marked {TRUSTED}.");
+            println!(
+                "Your trust list is public; it goes to your relays at the next `kremvax sync`."
+            );
+            if namesakes.is_empty() {
+                println!("Undo with `kremvax untrust {npub}`.");
+            }
+        }
+        (true, false) => println!("You already trust {who}."),
+        (false, true) => {
+            println!("You no longer trust {who}.");
+            println!("Your trust list changes on your relays at the next `kremvax sync`.");
+        }
+        (false, false) => println!("You don't trust {who}, so nothing changed."),
+    }
+    if !namesakes.is_empty() {
+        println!();
+        println!(
+            "Careful: you also trust {} called {}:",
+            if namesakes.len() == 1 {
+                "someone else".to_string()
+            } else {
+                format!("{} other people", namesakes.len())
+            },
+            clean(&author.name)
+        );
+        for other in &namesakes {
+            println!("  {}  {}", clean(&other.name), other.npub());
+        }
+        println!(
+            "Anyone can copy a name and a profile. If {npub} is not the key \
+             they gave you, undo with `kremvax untrust {npub}`."
+        );
+    }
+    let muted = k.muted().await?;
+    if on && muted.iter().any(|m| m.mute() == Mute::Author(pubkey)) {
+        println!(
+            "You also muted them, so their posts stay hidden. Unmute with \
+             `kremvax unmute author {npub}`."
+        );
+    }
+    Ok(())
+}
+
+async fn trusted(k: &Kremvax) -> Res {
+    let entries = k.trusted().await?;
+    if entries.is_empty() {
+        println!("You don't trust anyone yet.");
+        println!(
+            "Trust someone with `kremvax trust PERSON`: their npub, one of their posts, or their name."
+        );
+        return Ok(());
+    }
+    println!("People you trust ({TRUSTED}):");
+    let names: Vec<String> = entries.iter().map(|e| clean(&e.author.name)).collect();
+    let width = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+    for (entry, name) in entries.iter().zip(&names) {
+        let pad = width - name.chars().count();
+        println!(
+            "  {name}{:pad$}  {}  trusted {}",
+            "",
+            entry.author.npub(),
+            utc_date(entry.trusted_at)
+        );
+    }
+    let waiting = k.outbox()?.iter().any(|e| trust::is_trust_list(&e.event));
+    if waiting {
+        println!(
+            "Your trust list is public. This version goes to your relays at the next `kremvax sync`."
+        );
+    } else {
+        println!("Your trust list is public: your relays have it as it is here.");
+    }
+    println!("Stop trusting someone with `kremvax untrust PERSON`.");
     Ok(())
 }
 
@@ -1104,6 +1224,40 @@ async fn profile(k: &Kremvax, mut args: Vec<String>) -> Res {
 
 // --- Helpers -----------------------------------------------------------------
 
+/// The mark beside people the user trusts.
+const TRUSTED: &str = "✓";
+
+/// The mark beside people who go by the name of someone the user trusts,
+/// but aren't them.
+const NAMESAKE: &str = "!";
+
+/// A person's name for lists, with the trusted mark or the namesake mark
+/// if they have one.
+fn author_name(author: &Author) -> String {
+    if author.trusted {
+        format!("{} {TRUSTED}", clean(&author.name))
+    } else if author.shares_trusted_name {
+        format!("{} {NAMESAKE}", clean(&author.name))
+    } else {
+        clean(&author.name)
+    }
+}
+
+/// What the marks among `authors` mean, one line each, for the end of a
+/// list.
+fn legend<'a>(authors: impl Iterator<Item = &'a Author> + Clone) -> Vec<String> {
+    let mut lines = Vec::new();
+    if authors.clone().any(|a| a.trusted) {
+        lines.push(format!("{TRUSTED} marks people you trust."));
+    }
+    if authors.clone().any(|a| a.shares_trusted_name) {
+        lines.push(format!(
+            "{NAMESAKE} has the name of someone you trust, but not their key: perhaps a copy."
+        ));
+    }
+    lines
+}
+
 /// What an event is, for messages: `thread in comp.lang.lisp: "Subject"`.
 fn describe(event: &Event) -> String {
     format!("({})", clean(&kremvax_client::view::describe_event(event)))
@@ -1257,13 +1411,15 @@ mod tests {
 
     #[test]
     fn muted_posts_are_one_line_unless_all() {
+        use kremvax_client::PostView;
         use kremvax_client::nostr_sdk::prelude::{EventId, Keys, Timestamp};
-        use kremvax_client::{Author, PostView};
         let post = |n: u8, name: &str, depth: usize, muted: bool, body: &str| PostView {
             id: EventId::from_byte_array([n; 32]),
             author: Author {
                 pubkey: Keys::generate().public_key(),
                 name: name.to_string(),
+                trusted: name == "alice",
+                shares_trusted_name: false,
             },
             created_at: Timestamp::from(1_765_000_000),
             depth,
@@ -1289,6 +1445,8 @@ mod tests {
         };
         let out = render_thread(&view, false);
         assert!(out.contains("comp.lang.lisp, 2 posts, 0 new, 1 from people you muted\n"));
+        assert!(out.contains("\nalice ✓  2025-12-06 05:46 UTC  01010101\n"));
+        assert!(out.ends_with("✓ marks people you trust.\n"));
         assert!(out.contains("└─ spammer  2025-12-06 05:46 UTC  02020202  (muted)\n"));
         assert!(
             out.contains("   (from someone you muted; `kremvax show 01010101 --all` shows it)\n")
@@ -1302,6 +1460,18 @@ mod tests {
                 "You muted this thread. Unmute it with `kremvax unmute thread 01010101`."
             )
         );
+
+        // A copy of alice, with her name but not her key.
+        let mut copy = post(3, "alice", 1, false, "It's me, alice.");
+        copy.author.trusted = false;
+        copy.author.shares_trusted_name = true;
+        view.posts.push(copy);
+        let out = render_thread(&view, false);
+        assert!(out.contains("└─ alice !  2025-12-06 05:46 UTC  03030303\n"));
+        assert!(out.ends_with(
+            "✓ marks people you trust.\n\
+             ! has the name of someone you trust, but not their key: perhaps a copy.\n"
+        ));
     }
 
     #[test]

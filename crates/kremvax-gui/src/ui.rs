@@ -3,7 +3,7 @@
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::*;
-use kremvax_client::{Activity, PublicKey, text, view};
+use kremvax_client::{Activity, Author, PublicKey, text, view};
 
 /// A color for a person, the same every time.
 pub fn person_color(pubkey: &PublicKey) -> Hsla {
@@ -74,6 +74,37 @@ pub fn selectable(id: impl Into<ElementId>, line: &str) -> TextView {
     TextView::markdown(id, text::literal(line))
         .markdown_extensions(MarkdownExtensions::default().raw_html(false))
         .selectable(true)
+}
+
+/// A warning: something to look at twice, not a failure.
+pub fn warning_text(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_sm()
+        .text_color(cx.theme().warning)
+        .child(text.into())
+}
+
+/// The warning after trusting `name` when the user already trusts other
+/// people by that name, one of whom may be a copy; `None` if there are
+/// none. The caller says how to undo it.
+pub fn namesake_warning(name: &str, namesakes: &[Author]) -> Option<String> {
+    let keys: Vec<String> = namesakes
+        .iter()
+        .map(|a| view::short_npub(&a.pubkey))
+        .collect();
+    match keys.as_slice() {
+        [] => None,
+        [key] => Some(format!(
+            "Careful: you also trust someone else called {name} ({key}). Anyone can copy a \
+             name and a profile."
+        )),
+        _ => Some(format!(
+            "Careful: you also trust {} other people called {name} ({}). Anyone can copy a \
+             name and a profile.",
+            keys.len(),
+            keys.join(", ")
+        )),
+    }
 }
 
 /// An error message.
