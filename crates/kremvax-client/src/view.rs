@@ -15,15 +15,43 @@ const MAX_NAME_CHARS: usize = 40;
 pub struct Author {
     pub pubkey: PublicKey,
     /// The profile name (kind 0) when known, otherwise a short npub.
+    /// Anyone can copy anyone's name: only `pubkey` says who this is.
     pub name: String,
+    /// The user trusts this person (Phase 3 design, section 8, step 2).
+    /// Set from the key, never from the name, so a copied profile doesn't
+    /// carry it.
+    pub trusted: bool,
+    /// Not trusted, but goes by a name (display name or name) of someone
+    /// the user trusts: perhaps a copy of them.
+    pub shares_trusted_name: bool,
 }
 
 impl Author {
+    /// An author not trusted; [`crate::Kremvax`] sets `trusted` when it
+    /// names people.
     pub fn new(pubkey: PublicKey, profile: Option<&Metadata>) -> Self {
         let name = profile
             .and_then(profile_name)
             .unwrap_or_else(|| short_npub(&pubkey));
-        Self { pubkey, name }
+        Self {
+            pubkey,
+            name,
+            trusted: false,
+            shares_trusted_name: false,
+        }
+    }
+
+    /// Whether a stored profile gave a name; otherwise `name` is a short
+    /// npub.
+    pub fn is_named(&self) -> bool {
+        self.name != short_npub(&self.pubkey)
+    }
+
+    /// The full `npub1…` key.
+    pub fn npub(&self) -> String {
+        self.pubkey
+            .to_bech32()
+            .unwrap_or_else(|_| self.pubkey.to_hex())
     }
 }
 
@@ -35,6 +63,25 @@ pub fn profile_name(profile: &Metadata) -> Option<String> {
         .flatten()
         .map(|n| one_line(n, MAX_NAME_CHARS))
         .find(|n| !n.is_empty())
+}
+
+/// A name as it is compared: one line, without regard to case.
+pub(crate) fn fold_name(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// A profile's display name and name, as they are compared, leaving out
+/// empty ones.
+pub(crate) fn folded_names(profile: &Metadata) -> Vec<String> {
+    [&profile.display_name, &profile.name]
+        .into_iter()
+        .flatten()
+        .map(|n| fold_name(n))
+        .filter(|n| !n.is_empty())
+        .collect()
 }
 
 /// `npub1abcdefg…wxyz`: enough to tell people apart at a glance.
@@ -119,12 +166,18 @@ pub fn describe_event(event: &Event) -> String {
         },
         Kind::Metadata => "profile".to_string(),
         Kind::EventDeletion => "deletion request".to_string(),
+        Kind::FollowSet if crate::trust::is_trust_list(event) => {
+            match crate::trust::trusted_in(event).len() {
+                1 => "trust list, 1 person".to_string(),
+                n => format!("trust list, {n} people"),
+            }
+        }
         other => format!("kind {}", other.as_u16()),
     }
 }
 
 /// Collapse whitespace and cut to `max` characters.
-fn one_line(text: &str, max: usize) -> String {
+pub(crate) fn one_line(text: &str, max: usize) -> String {
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out: String = joined.chars().take(max).collect();
     if joined.chars().count() > max {
@@ -297,6 +350,9 @@ mod tests {
             .finalize(&keys)
             .unwrap();
         assert_eq!(describe_event(&profile), "profile");
+        let other = Keys::generate().public_key();
+        let list = crate::trust::trust_list(&[other]).finalize(&keys).unwrap();
+        assert_eq!(describe_event(&list), "trust list, 1 person");
     }
 
     #[test]
@@ -306,12 +362,14 @@ mod tests {
         assert!(short.starts_with("npub1"));
         assert_eq!(short.chars().count(), 16);
         assert_eq!(Author::new(pk, None).name, short);
+        assert!(!Author::new(pk, None).is_named());
 
         let blank = Metadata::new().name("  \n ");
         assert_eq!(Author::new(pk, Some(&blank)).name, short);
 
         let named = Metadata::new().name("alice").display_name("Alice\nLiddell");
         assert_eq!(Author::new(pk, Some(&named)).name, "Alice Liddell");
+        assert!(Author::new(pk, Some(&named)).is_named());
 
         let long = Metadata::new().name("x".repeat(60));
         assert_eq!(Author::new(pk, Some(&long)).name.chars().count(), 41);

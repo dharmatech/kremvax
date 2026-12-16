@@ -19,6 +19,7 @@ pub mod state;
 pub mod store;
 mod sync;
 pub mod text;
+pub mod trust;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -40,6 +41,7 @@ pub use crate::mute::{Mute, Muted, MutedEntry};
 pub use crate::paths::Paths;
 pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport};
+pub use crate::trust::TrustedEntry;
 pub use crate::view::{Author, BrowseList, GroupSummary, PostView, ThreadSummary, ThreadView};
 
 use crate::state::State;
@@ -465,30 +467,56 @@ impl Kremvax {
         Ok(out)
     }
 
-    /// Display names for people, from stored profiles.
+    /// People as they are shown: named from stored profiles, marked if
+    /// the user trusts them, and flagged if they aren't trusted but go by
+    /// the name of someone who is.
     async fn authors(
         &self,
         pubkeys: impl IntoIterator<Item = PublicKey>,
     ) -> Result<HashMap<PublicKey, Author>> {
-        let pubkeys: Vec<PublicKey> = pubkeys
-            .into_iter()
-            .collect::<HashSet<_>>()
-            .into_iter()
+        let pubkeys: HashSet<PublicKey> = pubkeys.into_iter().collect();
+        let trusted = self.trusts()?;
+        // The trusted people's profiles too, for their names.
+        let wanted: Vec<PublicKey> = pubkeys.union(&trusted).copied().collect();
+        let profiles = self.store.profiles(&wanted).await?;
+        let trusted_names: HashSet<String> = trusted
+            .iter()
+            .filter_map(|pk| profiles.get(pk))
+            .flat_map(view::folded_names)
             .collect();
-        let profiles = self.store.profiles(&pubkeys).await?;
         Ok(pubkeys
             .into_iter()
-            .map(|pk| (pk, Author::new(pk, profiles.get(&pk))))
+            .map(|pk| {
+                let profile = profiles.get(&pk);
+                let is_trusted = trusted.contains(&pk);
+                let author = Author {
+                    trusted: is_trusted,
+                    shares_trusted_name: !is_trusted
+                        && profile.is_some_and(|p| {
+                            view::folded_names(p)
+                                .iter()
+                                .any(|n| trusted_names.contains(n))
+                        }),
+                    ..Author::new(pk, profile)
+                };
+                (pk, author)
+            })
             .collect())
+    }
+
+    /// Someone as they are shown: named from their stored profile, and
+    /// marked if the user trusts them.
+    pub async fn author(&self, pubkey: &PublicKey) -> Result<Author> {
+        Ok(self
+            .authors([*pubkey])
+            .await?
+            .remove(pubkey)
+            .expect("asked for"))
     }
 
     /// The user, named from their stored profile.
     pub async fn me(&self) -> Result<Author> {
-        Ok(self
-            .authors([self.public_key()])
-            .await?
-            .remove(&self.public_key())
-            .expect("asked for"))
+        self.author(&self.public_key()).await
     }
 
     /// A stored profile.

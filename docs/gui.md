@@ -138,7 +138,18 @@ side of the discussion was the `kremvax` command-line tool. Browse was
 checked against the sample-groups example: the tree folded and
 unfolded by chevron and by selection, compacted lines, a branch with
 threads of its own, Other clients, switching to Subscribed and back,
-the header's Scan, and both themes.
+the header's Scan, and both themes. Trust (step 2 of the trust roadmap)
+was checked against the sample-groups and sample-bad-actors impersonator
+examples: the check beside the real author in the thread list and the
+"trusted" tag on their posts, with neither on the copy; Trust and
+Untrust in the ⋯ menu, the notice with the key and Undo; and in
+Settings, a name two people use refused with both keys, a pasted npub
+shown as "no profile yet" until a sync names it, Untrust on each row,
+and one trust list waiting in Details after several changes. Trusting
+the copy, from its menu or by pasting its npub, warns that another Ada
+is trusted, with both keys; the warning notice wraps and keeps Undo in
+reach. The copy's posts carry "not the Ada you trust", and its thread a
+warning sign in the list.
 
 ## GPUI Kit notes from Phase 2
 

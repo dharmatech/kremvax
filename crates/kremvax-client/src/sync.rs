@@ -25,7 +25,8 @@
 //! one received, until a response comes back smaller.
 //!
 //! Afterwards, sync fetches threads and parents that new replies point to
-//! but that are not stored, and the profiles of people who wrote new posts.
+//! but that are not stored, and the profiles of people who wrote new posts
+//! and of the people the user trusts.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -199,6 +200,9 @@ impl Kremvax {
             };
             pass.fetch_groups().await?;
         }
+        // The people the user trusts, so they are named even when they
+        // were trusted by key and have posted nothing here yet.
+        new_authors.extend(self.trusts()?);
         self.fetch_profiles(client, opts, &mut report.relays, new_authors)
             .await
     }

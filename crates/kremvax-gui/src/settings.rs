@@ -1,5 +1,5 @@
-//! Settings: your name, your relays, background sync, and the people
-//! and threads you muted.
+//! Settings: your name, your relays, background sync, the people you
+//! trust, and the people and threads you muted.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -8,7 +8,10 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kremvax_client::{Mute, MutedEntry, ProfileUpdate, RelayUrl, config, default_relays, view};
+use kremvax_client::{
+    Mute, MutedEntry, ProfileUpdate, PublicKey, RelayUrl, TrustedEntry, config, default_relays,
+    view,
+};
 
 use crate::backend::Backend;
 use crate::ui;
@@ -19,6 +22,8 @@ pub enum SettingsEvent {
     ProfileChanged,
     /// Something was unmuted.
     MutesChanged,
+    /// Someone was trusted or untrusted.
+    TrustChanged,
 }
 
 pub struct Settings {
@@ -29,19 +34,44 @@ pub struct Settings {
     saving: bool,
     /// What the user muted; `None` until read.
     muted: Option<Vec<MutedEntry>>,
+    /// Whom the user trusts; `None` until read.
+    trusted: Option<Vec<TrustedEntry>>,
+    /// A key or name to trust.
+    new_trust: Entity<InputState>,
+    /// What became of the last thing done in the Trusted section.
+    trust_message: Option<TrustNote>,
     _subscriptions: Vec<Subscription>,
     _task: Option<Task<()>>,
     _muted_task: Option<Task<()>>,
+    _trusted_task: Option<Task<()>>,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
+
+/// The line under the field for trusting someone.
+#[derive(Clone)]
+enum TrustNote {
+    /// This person was just trusted, and these other trusted people go by
+    /// the same name. They are named from the list as it is now, so the
+    /// name appears once a sync brings their profile.
+    Trusted(PublicKey, Vec<kremvax_client::Author>),
+    /// Something else to say, such as that they were already trusted.
+    Info(String),
+    Error(String),
+}
 
 impl Settings {
     pub fn new(backend: Backend, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = name.to_string();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let new_relay = cx.new(|cx| InputState::new(window, cx).placeholder("wss://relay.example"));
+        let new_trust = cx.new(|cx| InputState::new(window, cx).placeholder("npub1…"));
         let subscriptions = vec![
+            cx.subscribe_in(&new_trust, window, |this, _, e: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = e {
+                    this.trust_pasted(window, cx);
+                }
+            }),
             cx.subscribe_in(&new_relay, window, |this, _, e: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = e {
                     this.add_relay(window, cx);
@@ -60,12 +90,95 @@ impl Settings {
             message: None,
             saving: false,
             muted: None,
+            trusted: None,
+            new_trust,
+            trust_message: None,
             _subscriptions: subscriptions,
             _task: None,
             _muted_task: None,
+            _trusted_task: None,
         };
         this.load_muted(cx);
+        this.load_trusted(cx);
         this
+    }
+
+    /// Read the lists again, as after a sync, which may have brought the
+    /// names of people trusted by key.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load_trusted(cx);
+        self.load_muted(cx);
+    }
+
+    fn load_trusted(&mut self, cx: &mut Context<Self>) {
+        self._trusted_task = Some(self.backend.run(
+            cx,
+            |k| async move { k.trusted().await },
+            |this, result, cx| {
+                match result {
+                    Ok(trusted) => this.trusted = Some(trusted),
+                    Err(e) => {
+                        this.trust_message = Some(TrustNote::Error(ui::sentence(&e.to_string())))
+                    }
+                }
+                cx.notify();
+            },
+        ));
+    }
+
+    /// Trust whoever the key (or name) in the field names.
+    fn trust_pasted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.new_trust.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        let task = self.backend.run_in(
+            window,
+            cx,
+            move |k| async move {
+                let pubkey = k.resolve_author(&text).await?;
+                let changed = k.trust(pubkey).await?;
+                let namesakes = k.namesakes(&pubkey).await?;
+                Ok::<_, kremvax_client::Error>((k.author(&pubkey).await?, changed, namesakes))
+            },
+            |this, result, window, cx| {
+                this.trust_message = Some(match result {
+                    Ok((author, changed, namesakes)) => {
+                        this.new_trust
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        if changed {
+                            cx.emit(SettingsEvent::TrustChanged);
+                            TrustNote::Trusted(author.pubkey, namesakes)
+                        } else {
+                            TrustNote::Info(format!("You already trust {}.", who(&author)))
+                        }
+                    }
+                    Err(e) => TrustNote::Error(ui::sentence(&e.to_string())),
+                });
+                this.load_trusted(cx);
+            },
+        );
+        task.detach();
+    }
+
+    fn untrust(&mut self, pubkey: PublicKey, cx: &mut Context<Self>) {
+        let task = self.backend.run(
+            cx,
+            move |k| async move { k.untrust(pubkey).await },
+            |this, result, cx| {
+                match result {
+                    Ok(_) => {
+                        this.trust_message = None;
+                        cx.emit(SettingsEvent::TrustChanged);
+                    }
+                    Err(e) => {
+                        this.trust_message = Some(TrustNote::Error(ui::sentence(&e.to_string())))
+                    }
+                }
+                this.load_trusted(cx);
+            },
+        );
+        task.detach();
     }
 
     fn load_muted(&mut self, cx: &mut Context<Self>) {
@@ -157,6 +270,49 @@ impl Settings {
     }
 }
 
+impl Settings {
+    fn render_trust_note(&self, cx: &App) -> Option<Div> {
+        Some(match self.trust_message.as_ref()? {
+            TrustNote::Trusted(pubkey, namesakes) => {
+                let entry = self
+                    .trusted
+                    .iter()
+                    .flatten()
+                    .find(|e| e.author.pubkey == *pubkey)?;
+                let mut text = format!("You trust {}.", who(&entry.author));
+                if !entry.author.is_named() {
+                    text.push_str(" Their name shows once a sync brings their profile.");
+                }
+                match ui::namesake_warning(&entry.author.name, namesakes) {
+                    Some(warning) => {
+                        let key = view::short_npub(pubkey);
+                        ui::warning_text(
+                            format!(
+                                "{text} {warning} If {key} isn't the key they gave you, \
+                                 untrust it above."
+                            ),
+                            cx,
+                        )
+                    }
+                    None => ui::hint(text, cx),
+                }
+            }
+            TrustNote::Info(text) => ui::hint(text.clone(), cx),
+            TrustNote::Error(text) => ui::error_text(text.clone(), cx),
+        })
+    }
+}
+
+/// A person as a message names them: their name and short npub, or just
+/// the short npub when no profile has named them.
+fn who(author: &kremvax_client::Author) -> String {
+    if author.is_named() {
+        format!("{} ({})", author.name, view::short_npub(&author.pubkey))
+    } else {
+        author.name.clone()
+    }
+}
+
 impl Render for Settings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = self.backend.kremvax().clone();
@@ -213,6 +369,39 @@ impl Render for Settings {
                 )
         });
         let nothing_muted = self.muted.as_ref().is_some_and(|m| m.is_empty());
+        let trusted_rows = self.trusted.iter().flatten().enumerate().map(|(i, entry)| {
+            let pubkey = entry.author.pubkey;
+            // Without a profile the name is already the short npub.
+            let detail = if entry.author.is_named() {
+                view::short_npub(&pubkey)
+            } else {
+                "no profile yet".to_string()
+            };
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(entry.author.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(detail),
+                )
+                .child(
+                    Button::new(("untrust", i))
+                        .ghost()
+                        .xsmall()
+                        .label("Untrust")
+                        .on_click(cx.listener(move |this, _, _, cx| this.untrust(pubkey, cx))),
+                )
+        });
+        let nobody_trusted = self.trusted.as_ref().is_some_and(|t| t.is_empty());
 
         v_flex()
             .id("settings")
@@ -284,6 +473,32 @@ impl Render for Settings {
                 Ok(text) => ui::hint(text, cx),
                 Err(text) => ui::error_text(text, cx),
             }))
+            .child(ui::section("Trusted", cx))
+            .child(ui::hint(
+                "People you trust are marked trusted beside their name. The mark goes by \
+                 their key, so someone who copies their name and profile doesn't get it; \
+                 their posts say they aren't the person you trust. Your trust list is \
+                 public: Kremvax sends it to your relays, so that trust can spread in a \
+                 later version.",
+                cx,
+            ))
+            .children(trusted_rows)
+            .when(nobody_trusted, |this| {
+                this.child(ui::hint(
+                    "You don't trust anyone yet. Use the ⋯ menu on one of their posts, or \
+                     paste the npub they gave you below.",
+                    cx,
+                ))
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.new_trust)))
+                    .child(Button::new("trust").label("Trust").on_click(
+                        cx.listener(|this, _, window, cx| this.trust_pasted(window, cx)),
+                    )),
+            )
+            .children(self.render_trust_note(cx))
             .child(ui::section("Muted", cx))
             .child(ui::hint(
                 "Muting hides people and threads on this computer only. Nothing is \

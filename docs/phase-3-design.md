@@ -4,8 +4,9 @@ Date: 2026-12-14. Status: a proposal, with decisions 8 and 9 (section
 7) made on 2026-12-14. Step 3a is built, with Browse as a foldable
 tree of groups. On 2026-12-15, step 3b was replaced by the trust
 roadmap in section 8, which also changes decision 4; its step 1,
-muting, was built and tried on 2026-12-15, and step 2 is next. 3c and
-3d wait. The survey program is in
+muting, was built and tried on 2026-12-15, and step 2, trust, was
+built on 2026-12-15 and tried on 2026-12-16. Step 3 is next. 3c and 3d
+wait. The survey program is in
 `spikes/discovery`; its full output is summarized in section 1 and the
 appendix.
 
@@ -689,8 +690,8 @@ Lobsters does. Anyone can post; each reader chooses what they see.
 - **Trust is published,** so that it can spread: each user's trust list
   is a NIP-51 follow set (kind 30000) with a Kremvax `d` tag, separate
   from any kind 3 follow list, so Kremvax never replaces a list another
-  client keeps. It is public on purpose. The exact `d` value is chosen
-  in step 2.
+  client keeps. It is public on purpose. The `d` value, chosen in step
+  2, is `kremvax-trust` (section 8.5).
 - **Depth is a setting.** An author is trusted if they are within N
   hops of you through trust lists: 1 is only the people you trust
   yourself, 2 (the default) adds the people they trust, and so on, up
@@ -726,7 +727,7 @@ next step is needed, so together they also make a demonstration.
 | Step | In | Scenario |
 |---|---|---|
 | 1 Mute | Mute and unmute an author or a thread; muted posts hidden everywhere with a count, and shown on request; kept locally, publishes nothing. **Built 2026-12-15:** `kremvax mute author\|thread`, `unmute`, `muted`, `--all` on `threads` and `show`; a ⋯ menu on each post, stubs with Show, and a Muted list in Settings; `state.db` schema 2. | **One spammer:** one key floods several groups and replies into real threads. Mute it, and it is gone everywhere. |
-| 2 Trust, one hop | `trust`, `untrust` and `trusted`; trusting from an author's name or a pasted `npub`; the trust list published (section 8.2); a mark beside trusted authors. No filtering yet. | **The impersonator:** someone copies a real person's name and profile, and only the real one has the mark. Also two homes (`KREMVAX_HOME`) swapping `npub`s and trusting each other, as the Reddit bootstrap will. |
+| 2 Trust, one hop | `trust`, `untrust` and `trusted`; trusting from an author's name or a pasted `npub`; the trust list published (section 8.2); a mark beside trusted authors. No filtering yet. **Built 2026-12-15:** `kremvax trust\|untrust PERSON` (an `npub`, a post, or a name that only one person uses) and `trusted`, with ✓ beside trusted authors in `threads` and `show`; Trust and Untrust in the ⋯ menu, a "trusted" mark on posts and a check in the thread list, a flag on authors who copy a trusted person's name (section 8.5), and a Trusted list in Settings with a field for a pasted `npub`; the list published as described in section 8.5; `state.db` schema 3. | **The impersonator:** someone copies a real person's name and profile, and only the real one has the mark. Also two homes (`KREMVAX_HOME`) swapping `npub`s and trusting each other, as the Reddit bootstrap will. `sample-bad-actors impersonator` copies whoever wrote the most posts (or `--copy PERSON`) and asks, in their busiest thread and a new one, to be trusted in their place. |
 | 3 Trust that spreads | Fetching the trust lists of trusted people; the depth setting; "trusted via" paths; private "don't trust". | **The chain and the bad vouch:** A trusts B, B trusts C, C trusts D; changing the depth changes who is marked. Then a friend vouches for a troll, and "don't trust" undoes it. |
 | 4 Reading modes | Show everyone, collapse unknown authors, trusted only; known authors through replies; hidden posts keep their place in the thread as one line; hidden counts in thread lists and groups. | **The flood:** a thousand new keys each post once, some into real threads. Collapse turns them into one line; trusted only removes them; a real newcomer who got a reply stays visible. Also a test of how the GUI copes with a thousand posts. |
 | 5 Later | Only when real spam calls for it: proof of work (decision 6), shared mute lists (NoCeM-style, opt in), a per-group reading mode, a community relay with per-group relays, NIP-42 AUTH, muting words and groups. | Each with its own scenario. |
@@ -743,6 +744,59 @@ addresses flagged. A `sample-bad-actors` example, beside
 `sample-groups`, refuses any relay that isn't on this machine. Real
 identities for trying trust are separate homes, selected with
 `KREMVAX_HOME`.
+
+### 8.5 The trust list (step 2)
+
+The trust list is a NIP-51 follow set with the `d` tag `kremvax-trust`
+and a `title` for clients that show follow sets. Each person is a `p`
+tag, oldest trust first; the content is empty:
+
+```json
+{
+  "kind": 30000,
+  "tags": [
+    ["d", "kremvax-trust"],
+    ["title", "Kremvax trust"],
+    ["p", "<hex key>"],
+    ["p", "<hex key>"]
+  ],
+  "content": ""
+}
+```
+
+How step 2 keeps and publishes it:
+
+- **The list in `state.db` is the one that counts.** Every change signs
+  the whole list again, stores it, and queues it for the next sync in
+  place of any older version still waiting. Untrusting the last person
+  publishes an empty list, so relays don't keep the old one.
+- **Each version is dated after the last,** even within one second: a
+  replaceable event with the same date as the one it replaces may lose
+  to it (NIP-01 keeps the lower id).
+- **Replaced, not merged.** A list published from another computer with
+  the same key is overwritten. Merging lists across devices belongs
+  with section 4.2. Kremvax can't use an existing key yet, so this only
+  happens if a key file is copied by hand.
+- **Profiles of trusted people are fetched at every sync,** so someone
+  trusted by a pasted `npub` is named before they post in a group you
+  follow.
+- **Names are checked, not trusted.** A person can be named by any name
+  in a stored profile, but a name two people use is refused with both
+  keys. After an impersonator copies a profile, trusting by name stops
+  working and the keys show which is which.
+- **A copy is flagged where it posts.** An author you don't trust who
+  goes by a name of someone you do (display name or name, without
+  regard to case) is marked `!` in the CLI and tagged "not the NAME you
+  trust" in the GUI, with a warning sign in the thread list. A real
+  stranger who happens to share a name gets the flag too; it says only
+  that the key differs.
+- **Trusting a second person by the same name warns.** If you already
+  trust someone with a name the new person's profile also uses, the CLI,
+  the notice after the ⋯ menu (which has Undo) and Settings say so, with
+  both keys. Trusting by key or from a post doesn't go through a name,
+  so this is where a copy would slip in.
+- **Trust doesn't undo a mute.** Muted is strongest (section 8.2); a
+  muted person you trust is still hidden, and marked.
 
 ## Appendix: reproducing the survey
 
