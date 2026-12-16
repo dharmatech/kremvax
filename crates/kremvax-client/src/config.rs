@@ -7,6 +7,7 @@ use nostr_sdk::prelude::RelayUrl;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::trust::MAX_TRUST_DEPTH;
 
 const HEADER: &str = "\
 # Kremvax configuration.
@@ -14,6 +15,9 @@ const HEADER: &str = "\
 # relays: the relays Kremvax posts to and reads from, as wss:// URLs.
 # auto_sync: whether the graphical client syncs on its own every few
 #   minutes (default true).
+# trust_depth: how far trust spreads through trust lists: 1 is only the
+#   people you trust, 2 (the default) adds the people they trust, and 3,
+#   the most, the people those trust.
 ";
 
 /// Settings read from `config.toml`.
@@ -24,6 +28,10 @@ pub struct Config {
     /// Whether the graphical client syncs on its own. `None` means yes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_sync: Option<bool>,
+    /// How many hops trust spreads (Phase 3 design, section 8.2), from 1
+    /// to [`MAX_TRUST_DEPTH`]. `None` means the default, 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_depth: Option<u8>,
 }
 
 impl Config {
@@ -37,6 +45,10 @@ impl Config {
         let config: Self =
             toml::from_str(&text).map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
         config.relay_urls()?;
+        if let Some(depth) = config.trust_depth {
+            check_trust_depth(depth)
+                .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
+        }
         Ok(config)
     }
 
@@ -58,6 +70,15 @@ impl Config {
     }
 }
 
+/// Refuse a trust depth outside 1 to [`MAX_TRUST_DEPTH`].
+pub fn check_trust_depth(depth: u8) -> Result<u8> {
+    if (1..=MAX_TRUST_DEPTH).contains(&depth) {
+        Ok(depth)
+    } else {
+        Err(Error::TrustDepth(depth))
+    }
+}
+
 /// Parse a relay URL such as `wss://relay.example`.
 pub fn parse_relay_url(input: &str) -> Result<RelayUrl> {
     RelayUrl::parse(input.trim()).map_err(|_| Error::BadRelayUrl(input.to_string()))
@@ -76,10 +97,12 @@ mod tests {
         let mut config = Config {
             relays: vec!["wss://relay.example".into(), "ws://127.0.0.1:7777".into()],
             auto_sync: None,
+            trust_depth: None,
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
         config.auto_sync = Some(false);
+        config.trust_depth = Some(3);
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
         assert!(fs::read_to_string(&path).unwrap().starts_with("# Kremvax"));
@@ -88,5 +111,12 @@ mod tests {
         assert!(matches!(Config::load(&path), Err(Error::BadRelayUrl(_))));
         fs::write(&path, "relays = 3\n").unwrap();
         assert!(matches!(Config::load(&path), Err(Error::Config(_))));
+        for depth in ["0", "4", "-1", "300"] {
+            fs::write(&path, format!("trust_depth = {depth}\n")).unwrap();
+            assert!(
+                matches!(Config::load(&path), Err(Error::Config(_))),
+                "{depth}"
+            );
+        }
     }
 }

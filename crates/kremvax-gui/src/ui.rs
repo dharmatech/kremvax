@@ -85,12 +85,15 @@ pub fn warning_text(text: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 /// The warning after trusting `name` when the user already trusts other
-/// people by that name, one of whom may be a copy; `None` if there are
-/// none. The caller says how to undo it.
+/// people by that name, directly or through others, one of whom may be a
+/// copy; `None` if there are none. The caller says how to undo it.
 pub fn namesake_warning(name: &str, namesakes: &[Author]) -> Option<String> {
     let keys: Vec<String> = namesakes
         .iter()
-        .map(|a| view::short_npub(&a.pubkey))
+        .map(|a| match a.trust_path() {
+            Some(path) => format!("{}, trusted via {path}", view::short_npub(&a.pubkey)),
+            None => view::short_npub(&a.pubkey),
+        })
         .collect();
     match keys.as_slice() {
         [] => None,
@@ -102,8 +105,18 @@ pub fn namesake_warning(name: &str, namesakes: &[Author]) -> Option<String> {
             "Careful: you also trust {} other people called {name} ({}). Anyone can copy a \
              name and a profile.",
             keys.len(),
-            keys.join(", ")
+            keys.join("; ")
         )),
+    }
+}
+
+/// A person as a message names them: their name and short npub, or just
+/// the short npub when no profile has named them.
+pub fn who(author: &Author) -> String {
+    if author.is_named() {
+        format!("{} ({})", author.name, view::short_npub(&author.pubkey))
+    } else {
+        author.name.clone()
     }
 }
 

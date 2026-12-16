@@ -25,8 +25,12 @@
 //! one received, until a response comes back smaller.
 //!
 //! Afterwards, sync fetches threads and parents that new replies point to
-//! but that are not stored, and the profiles of people who wrote new posts
-//! and of the people the user trusts.
+//! but that are not stored. Then it fetches the trust lists that trust
+//! spreads through (Phase 3 design, section 8, step 3), a hop at a time:
+//! the lists of everyone within the trust depth minus one hop, so at
+//! depth 2 the lists of the people the user trusts. Last, it fetches the
+//! profiles of people who wrote new posts, of everyone trusted, and of
+//! the people the user chose not to trust.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -37,6 +41,7 @@ use nostr_sdk::prelude::*;
 use crate::Kremvax;
 use crate::error::{Error, Result};
 use crate::store::{CHUNK, deletions_filter, group_filter, profiles_filter, replies_filter};
+use crate::trust;
 
 /// Margin for authors' clocks (spec section 7).
 pub const DRIFT_SECS: u64 = 10 * 60;
@@ -200,11 +205,43 @@ impl Kremvax {
             };
             pass.fetch_groups().await?;
         }
-        // The people the user trusts, so they are named even when they
-        // were trusted by key and have posted nothing here yet.
-        new_authors.extend(self.trusts()?);
+        // Everyone trusted, so they are named even when they were trusted
+        // by key or through others and have posted nothing here yet, and
+        // the people the user chose not to trust, for the same reason.
+        new_authors.extend(
+            self.fetch_trust_lists(client, opts, &mut report.relays)
+                .await?,
+        );
+        new_authors.extend(self.state.distrusts()?.into_iter().map(|(pk, _)| pk));
         self.fetch_profiles(client, opts, &mut report.relays, new_authors)
             .await
+    }
+
+    /// Fetch the trust lists that trust spreads through, a hop at a time:
+    /// those of everyone within the trust depth minus one hop whose list
+    /// counts. Returns everyone trusted within the depth.
+    async fn fetch_trust_lists(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        relays: &mut [RelayReport],
+    ) -> Result<Vec<PublicKey>> {
+        let mutes = self.mutes()?;
+        for hop in 1..self.trust_depth() {
+            let web = self.trust_web_to(hop).await?;
+            let vouchers: Vec<PublicKey> = web
+                .at(hop as usize)
+                .filter(|pk| !mutes.author(pk))
+                .copied()
+                .collect();
+            if vouchers.is_empty() {
+                break;
+            }
+            let filters = vouchers.chunks(CHUNK).map(trust::trust_list_filter);
+            self.fetch_everywhere(client, opts, relays, filters.collect())
+                .await?;
+        }
+        Ok(self.trust_web().await?.people().to_vec())
     }
 
     /// Fetch the profiles of `authors` from every connected relay.
@@ -216,7 +253,19 @@ impl Kremvax {
         authors: HashSet<PublicKey>,
     ) -> Result<()> {
         let authors: Vec<PublicKey> = authors.into_iter().collect();
-        if authors.is_empty() {
+        let filters = authors.chunks(CHUNK).map(profiles_filter).collect();
+        self.fetch_everywhere(client, opts, relays, filters).await
+    }
+
+    /// Fetch what `filters` match from every connected relay, and store it.
+    async fn fetch_everywhere(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        relays: &mut [RelayReport],
+        filters: Vec<Filter>,
+    ) -> Result<()> {
+        if filters.is_empty() {
             return Ok(());
         }
         let mut ignored = HashSet::new();
@@ -230,8 +279,8 @@ impl Kremvax {
                 report: relay_report,
                 new_authors: &mut ignored,
             };
-            for chunk in authors.chunks(CHUNK) {
-                let (events, _) = pass.fetch(profiles_filter(chunk)).await;
+            for filter in &filters {
+                let (events, _) = pass.fetch(filter.clone()).await;
                 pass.accept(events).await?;
             }
         }
@@ -585,6 +634,7 @@ impl RelayPass<'_> {
             let useful = match event.kind {
                 Kind::Comment => classify(&event).is_some(),
                 Kind::EventDeletion | Kind::Metadata => true,
+                _ if trust::is_trust_list(&event) => true,
                 _ => false,
             };
             if !useful {

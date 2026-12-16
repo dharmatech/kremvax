@@ -41,8 +41,10 @@ pub use crate::mute::{Mute, Muted, MutedEntry};
 pub use crate::paths::Paths;
 pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport};
-pub use crate::trust::TrustedEntry;
-pub use crate::view::{Author, BrowseList, GroupSummary, PostView, ThreadSummary, ThreadView};
+pub use crate::trust::{DistrustedEntry, TrustedEntry};
+pub use crate::view::{
+    Author, BrowseList, GroupSummary, PostView, ThreadSummary, ThreadView, Voucher,
+};
 
 use crate::state::State;
 use crate::store::Store;
@@ -163,6 +165,11 @@ impl Kremvax {
         &self.paths
     }
 
+    /// The config as it stands.
+    fn config(&self) -> Config {
+        self.settings().config.clone()
+    }
+
     // --- Identity and relays -----------------------------------------------
 
     pub fn public_key(&self) -> PublicKey {
@@ -221,7 +228,7 @@ impl Kremvax {
 
     /// Change the config, save it, and use it from now on. Nothing changes
     /// if saving fails.
-    fn update_config(&self, change: impl FnOnce(&mut Config)) -> Result<()> {
+    pub(crate) fn update_config(&self, change: impl FnOnce(&mut Config)) -> Result<()> {
         let mut settings = self.settings();
         let mut config = settings.config.clone();
         change(&mut config);
@@ -468,35 +475,56 @@ impl Kremvax {
     }
 
     /// People as they are shown: named from stored profiles, marked if
-    /// the user trusts them, and flagged if they aren't trusted but go by
-    /// the name of someone who is.
+    /// the user trusts them (with whom the trust came through) or chose
+    /// not to, and flagged if they go by the name of someone the user
+    /// trusts more closely.
     async fn authors(
         &self,
         pubkeys: impl IntoIterator<Item = PublicKey>,
     ) -> Result<HashMap<PublicKey, Author>> {
         let pubkeys: HashSet<PublicKey> = pubkeys.into_iter().collect();
-        let trusted = self.trusts()?;
-        // The trusted people's profiles too, for their names.
-        let wanted: Vec<PublicKey> = pubkeys.union(&trusted).copied().collect();
+        let web = self.trust_web().await?;
+        // Everyone trusted too, for their names: the people trust came
+        // through are named, and copies of anyone trusted are flagged.
+        let mut wanted = pubkeys.clone();
+        wanted.extend(web.people().iter().copied());
+        let wanted: Vec<PublicKey> = wanted.into_iter().collect();
         let profiles = self.store.profiles(&wanted).await?;
-        let trusted_names: HashSet<String> = trusted
-            .iter()
-            .filter_map(|pk| profiles.get(pk))
-            .flat_map(view::folded_names)
-            .collect();
+        // The fewest hops at which someone trusted goes by each name.
+        let mut closest: HashMap<String, usize> = HashMap::new();
+        for pk in web.people() {
+            let (Some(profile), Some(hops)) = (profiles.get(pk), web.hops(pk)) else {
+                continue;
+            };
+            for name in view::folded_names(profile) {
+                let entry = closest.entry(name).or_insert(hops);
+                *entry = (*entry).min(hops);
+            }
+        }
+        let voucher = |pk: &PublicKey| Voucher {
+            pubkey: *pk,
+            name: Author::new(*pk, profiles.get(pk)).name,
+        };
         Ok(pubkeys
             .into_iter()
             .map(|pk| {
                 let profile = profiles.get(&pk);
-                let is_trusted = trusted.contains(&pk);
+                let hops = web.hops(&pk);
+                // Someone nearer goes by one of this person's names. (This
+                // person's own hops are never fewer than their own.)
+                let copies_nearer = profile.is_some_and(|p| {
+                    view::folded_names(p)
+                        .iter()
+                        .any(|n| closest.get(n).is_some_and(|&c| hops.is_none_or(|h| c < h)))
+                });
                 let author = Author {
-                    trusted: is_trusted,
-                    shares_trusted_name: !is_trusted
-                        && profile.is_some_and(|p| {
-                            view::folded_names(p)
-                                .iter()
-                                .any(|n| trusted_names.contains(n))
-                        }),
+                    trusted: hops.is_some(),
+                    via: web
+                        .path(&pk)
+                        .map(|path| path.iter().map(voucher).collect())
+                        .unwrap_or_default(),
+                    distrusted: web.is_distrusted(&pk),
+                    shares_trusted_name: copies_nearer,
                     ..Author::new(pk, profile)
                 };
                 (pk, author)
@@ -505,7 +533,7 @@ impl Kremvax {
     }
 
     /// Someone as they are shown: named from their stored profile, and
-    /// marked if the user trusts them.
+    /// marked as [`Kremvax::authors`] marks people.
     pub async fn author(&self, pubkey: &PublicKey) -> Result<Author> {
         Ok(self
             .authors([*pubkey])

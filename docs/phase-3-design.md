@@ -4,9 +4,10 @@ Date: 2026-12-14. Status: a proposal, with decisions 8 and 9 (section
 7) made on 2026-12-14. Step 3a is built, with Browse as a foldable
 tree of groups. On 2026-12-15, step 3b was replaced by the trust
 roadmap in section 8, which also changes decision 4; its step 1,
-muting, was built and tried on 2026-12-15, and step 2, trust, was
-built on 2026-12-15 and tried on 2026-12-16. Step 3 is next. 3c and 3d
-wait. The survey program is in
+muting, was built and tried on 2026-12-15, step 2, trust, was
+built on 2026-12-15 and tried on 2026-12-16, and step 3, trust that
+spreads, was built and tried on 2026-12-16. Step 4, reading modes, is
+next. 3c and 3d wait. The survey program is in
 `spikes/discovery`; its full output is summarized in section 1 and the
 appendix.
 
@@ -695,9 +696,9 @@ Lobsters does. Anyone can post; each reader chooses what they see.
 - **Depth is a setting.** An author is trusted if they are within N
   hops of you through trust lists: 1 is only the people you trust
   yourself, 2 (the default) adds the people they trust, and so on, up
-  to a cap of 3 or 4 (chosen in step 3). Trust lists are deliberate
-  vouches and stay small, so a hop costs far less than a hop through
-  follow lists (section 1, finding 9). If borrowed follow lists come
+  to a cap of 3 (chosen in step 3, section 8.6). Trust lists are
+  deliberate vouches and stay small, so a hop costs far less than a hop
+  through follow lists (section 1, finding 9). If borrowed follow lists come
   back as trust roots, they count separately, at most one hop.
 - **"Don't trust" is private** and overrides any inherited trust. The
   people you don't trust don't vouch for anyone on your behalf either:
@@ -728,7 +729,7 @@ next step is needed, so together they also make a demonstration.
 |---|---|---|
 | 1 Mute | Mute and unmute an author or a thread; muted posts hidden everywhere with a count, and shown on request; kept locally, publishes nothing. **Built 2026-12-15:** `kremvax mute author\|thread`, `unmute`, `muted`, `--all` on `threads` and `show`; a ⋯ menu on each post, stubs with Show, and a Muted list in Settings; `state.db` schema 2. | **One spammer:** one key floods several groups and replies into real threads. Mute it, and it is gone everywhere. |
 | 2 Trust, one hop | `trust`, `untrust` and `trusted`; trusting from an author's name or a pasted `npub`; the trust list published (section 8.2); a mark beside trusted authors. No filtering yet. **Built 2026-12-15:** `kremvax trust\|untrust PERSON` (an `npub`, a post, or a name that only one person uses) and `trusted`, with ✓ beside trusted authors in `threads` and `show`; Trust and Untrust in the ⋯ menu, a "trusted" mark on posts and a check in the thread list, a flag on authors who copy a trusted person's name (section 8.5), and a Trusted list in Settings with a field for a pasted `npub`; the list published as described in section 8.5; `state.db` schema 3. | **The impersonator:** someone copies a real person's name and profile, and only the real one has the mark. Also two homes (`KREMVAX_HOME`) swapping `npub`s and trusting each other, as the Reddit bootstrap will. `sample-bad-actors impersonator` copies whoever wrote the most posts (or `--copy PERSON`) and asks, in their busiest thread and a new one, to be trusted in their place. |
-| 3 Trust that spreads | Fetching the trust lists of trusted people; the depth setting; "trusted via" paths; private "don't trust". | **The chain and the bad vouch:** A trusts B, B trusts C, C trusts D; changing the depth changes who is marked. Then a friend vouches for a troll, and "don't trust" undoes it. |
+| 3 Trust that spreads | Fetching the trust lists of trusted people; the depth setting; "trusted via" paths; private "don't trust". **Built 2026-12-16:** each sync fetches the trust lists of everyone within the depth minus one hop; a trust depth from 1 to 3, default 2, in Settings, `config.toml` (`trust_depth`) and `kremvax trust-depth [N]`; `✓ via bob` in `threads` and `show` and "trusted via bob" on posts, with the whole path in a tooltip; `kremvax distrust\|undistrust PERSON`, Don't trust in the ⋯ menu (checked while it holds) and in Settings, marked ✗ and "not trusted"; `kremvax trusted --all` and a Trusted through others list in Settings; `state.db` schema 4. Section 8.6. | **The chain and the bad vouch:** A trusts B, B trusts C, C trusts D; changing the depth changes who is marked. Then a friend vouches for a troll, and "don't trust" undoes it. `sample-bad-actors chain` and `sample-bad-actors bad-vouch` play them, each in a thread of its own in `test.kremvax`. |
 | 4 Reading modes | Show everyone, collapse unknown authors, trusted only; known authors through replies; hidden posts keep their place in the thread as one line; hidden counts in thread lists and groups. | **The flood:** a thousand new keys each post once, some into real threads. Collapse turns them into one line; trusted only removes them; a real newcomer who got a reply stays visible. Also a test of how the GUI copes with a thousand posts. |
 | 5 Later | Only when real spam calls for it: proof of work (decision 6), shared mute lists (NoCeM-style, opt in), a per-group reading mode, a community relay with per-group relays, NIP-42 AUTH, muting words and groups. | Each with its own scenario. |
 
@@ -797,6 +798,60 @@ How step 2 keeps and publishes it:
   so this is where a copy would slip in.
 - **Trust doesn't undo a mute.** Muted is strongest (section 8.2); a
   muted person you trust is still hidden, and marked.
+
+### 8.6 Trust that spreads (step 3)
+
+Decided with the user on 2026-12-16:
+
+- **Depth: default 2, cap 3.** A setting in the GUI's Settings, the
+  config file (`trust_depth`) and the CLI (`kremvax trust-depth [N]`).
+  A depth outside 1 to 3 is refused, in the config file too.
+- **Fetching.** After fetching posts, each sync fetches trust lists a
+  hop at a time: the lists of everyone within the depth minus one hop,
+  so at depth 2 the lists of the people you trust. They are stored
+  like other events, and the newest list of each person counts. Going
+  deeper marks more people after the next sync (the GUI syncs at once
+  when it syncs on its own); going shallower takes effect at once,
+  offline. Sync also fetches the profiles of everyone trusted, so the
+  people trust passes through are named.
+- **Showing why.** Direct trust keeps ✓ and "trusted". Trust through
+  others shows the path after "via": `carol ✓ via bob` in the CLI, or
+  `via alice → bob` three hops out, and a "trusted via bob" tag in the
+  GUI with the whole path, "you → bob → carol", in a tooltip. The
+  shortest path wins; of two as short, the one through whoever you
+  trusted first, then the order of their lists.
+- **"Don't trust": `kremvax distrust` and `undistrust`.** Kept in
+  `state.db` (schema 4, a `distrusts` table) and never published. It
+  overrides trust through others, and the person's own list stops
+  counting, so everyone trusted only through them loses the mark.
+  Trust and "don't trust" exclude each other: not trusting someone you
+  trust takes them off your public list (published at the next sync),
+  and trusting them again lifts it. `kremvax trusted` lists them in a
+  second section; the GUI marks them "not trusted" (✗ in the CLI, a
+  crossed circle in the thread list).
+- **Mutes stop lists too.** Muted is still the strongest standing
+  (section 8.2): a muted person who is trusted keeps the mark, but
+  their list stops counting, as with "don't trust". Muting a troll a
+  friend vouched for also drops the troll's own vouches.
+- **Copies.** The flag on copied names (section 8.5) now compares
+  closeness: an author is flagged when someone trusted more closely
+  goes by one of their names. An untrusted copy of anyone trusted is
+  flagged as before; a copy of someone you trust directly is flagged
+  even when a careless friend vouches for it; two people with the same
+  name, trusted as closely, are not. The warning on trusting a second
+  person by a name counts people trusted through others too, and says
+  whom their trust came through.
+- **Not yet:** nothing is hidden or shown because of trust (reading
+  modes are step 4), and trust lists are fetched in full at each sync,
+  one event per person, without a sync position.
+
+The scenarios: `sample-bad-actors chain` (Avery trusts Blake, Blake
+trusts Casey, Casey trusts Drew, each posting in one thread in
+`test.kremvax`; trust Avery and change the depth) and
+`sample-bad-actors bad-vouch` (Frankie vouches for Gale and for Rex, a
+troll whose list vouches for two sock puppets; trust Frankie, then
+`distrust` Rex). Both were run with the CLI against a local relay, and
+`bad-vouch` in the GUI.
 
 ## Appendix: reproducing the survey
 

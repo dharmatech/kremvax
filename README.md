@@ -24,8 +24,9 @@ What works today (Phase 2): subscribe to groups, read and write threaded
 discussions in the graphical client or the command-line tool, read
 offline, and sync through public relays or your own. New in Phase 3:
 browse the groups on your relays, with how active each one is, and look
-inside a group before subscribing; mute a person or a thread; and mark
-the people you trust. The library has been tested against rust-nostr's relay, khatru, and the strfry relays
+inside a group before subscribing; mute a person or a thread; mark the
+people you trust, and the people they trust in turn; and mark people
+you don't trust. The library has been tested against rust-nostr's relay, khatru, and the strfry relays
 nos.lol and relay.primal.net
 ([docs/relay-testing.md](docs/relay-testing.md)).
 
@@ -33,8 +34,8 @@ nos.lol and relay.primal.net
 config file and the local stores. A new version may ask you to delete
 the local stores in `~/.local/share/kremvax/` (`events.db` and
 `state.db`, never `secret.key`) and sync again. Posts come back from the
-relays; your subscriptions, read marks, mutes, the people you trust and
-anything not sent yet would not.
+relays; your subscriptions, read marks, mutes, the people you trust or
+don't trust, and anything not sent yet would not.
 
 **What we'll try hard to keep:** the post format
 ([docs/spec.md](docs/spec.md), section 4). Posts are signed Nostr events
@@ -56,10 +57,12 @@ Good to know before you start:
   person or a thread; muting is kept on your computer and publishes
   nothing. You can also trust people, which marks their posts; your
   trust list is public (a NIP-51 follow set, never your kind 3 follow
-  list), so that trust can spread later. Trust doesn't hide or show
-  anything yet: trust that spreads and reading modes, which deal with
-  one person using many keys, come next, one step at a time
-  ([docs/phase-3-design.md](docs/phase-3-design.md), section 8).
+  list), so that trust spreads: by default Kremvax also marks the
+  people on the trust lists of the people you trust. Marking someone as
+  not trusted is kept on your computer. Trust doesn't hide or show
+  anything yet: reading modes, which deal with one person using many
+  keys, come next ([docs/phase-3-design.md](docs/phase-3-design.md),
+  section 8).
 - **Where to post.** Talk about Kremvax itself in `nostr.apps.kremvax`:
   groups about Nostr go under `nostr`, and the systems built on it under
   `nostr.apps`. Put test posts in `test.kremvax` or a group under it, so
@@ -144,23 +147,30 @@ screen says so; to stay private, remove them and add
   threads without subscribing, with **Subscribe**, and **Scan** to look
   again in that group and the groups under it.
 - **Threads** (middle): newest activity first. A dot marks threads with
-  posts you haven't read, and a check mark the people you trust.
+  posts you haven't read, a check mark the people you trust, and a
+  crossed circle the people you don't.
   Threads you muted, or started by someone you muted, wait behind a line
   at the end that shows them.
 - **The thread** (right): the whole discussion as a tree. Posts are
   marked read as they scroll into view. A reply that changes the subject
   shows the new one; a deleted post keeps its place as a placeholder;
   your own posts say "not sent yet" until a relay has them. The **⋯**
-  menu on a post trusts or mutes its author, or mutes the thread. People
-  you trust are marked **trusted** beside their name; the mark goes by
-  their key, so someone who copies their name and profile doesn't get
-  it: their posts say **not the NAME you trust** instead, and the
+  menu on a post trusts, doesn't trust or mutes its author, or mutes
+  the thread. People you trust are marked **trusted** beside their
+  name, and people you trust through them **trusted via bob**, with the
+  whole path (you → alice → bob → carol) in a tooltip. **Don't trust**
+  marks someone **not trusted**: nobody's vouch counts for them, and
+  their own trust list stops counting for you. The marks go by key, so
+  someone who copies a trusted person's name and profile doesn't get
+  them: their posts say **not the NAME you trust** instead, and the
   thread list puts a warning sign beside them. Trusting a second person
   by a name you already trust warns you. A muted person's replies
   shrink to one line that keeps its place, with **Show**. The notice at
-  the top can undo a trust or a mute.
+  the top can undo a trust, a don't-trust or a mute.
   Settings lists everyone you trust, with a field to paste the `npub`
-  someone gave you, and everything you muted.
+  someone gave you; how far trust spreads (1, 2 or 3 hops); everyone
+  you trust through others, each with **Don't trust**; the people you
+  don't trust; and everything you muted.
 - **New thread** and **Reply** open a form in the right-hand column. A
   reply starts with the post it answers quoted.
 - **Sync** sends what you wrote and fetches new posts. The client also
@@ -196,6 +206,21 @@ cargo run -p kremvax-client --example sample-bad-actors -- impersonator ws://127
 
 Both of them now have the same name and profile; trust the real one by
 their `npub`, which the example prints, and only their posts are marked.
+
+Two more scenarios show trust spreading. Each starts a thread of its
+own in `test.kremvax` and prints what to do next:
+
+```sh
+cargo run -p kremvax-client --example sample-bad-actors -- chain ws://127.0.0.1:7777
+cargo run -p kremvax-client --example sample-bad-actors -- bad-vouch ws://127.0.0.1:7777
+```
+
+In the chain, Avery trusts Blake, Blake trusts Casey and Casey trusts
+Drew. Trust Avery, and the trust depth decides who else is marked. In
+the bad vouch, Frankie vouches for Gale and for Rex, a troll whose own
+list vouches for two sock puppets. Trust Frankie, and Rex is marked
+"via Frankie"; don't trust Rex, and Rex and the puppets lose the mark
+while Gale keeps it.
 
 These examples refuse any relay that isn't on your machine: never point
 simulated spam at a public relay.
@@ -259,12 +284,26 @@ public: `sync` publishes it to your relays as a NIP-51 follow set (kind
 30000, `d` tag `kremvax-trust`), never as your kind 3 follow list.
 Trust only marks people for now; it doesn't hide or show anything.
 
+Trust spreads through trust lists. At trust depth 2, the default, the
+people on the trust lists of the people you trust are marked too, as
+`carol ✓ via bob`; at depth 3, the most, so are the people on their
+lists (`✓ via alice → bob`). Each sync fetches the lists that takes.
+When a vouch goes wrong, `distrust` the person: nobody's vouch counts
+for them, and their own list stops counting for you, so everyone
+trusted only through them loses the mark. `distrust` is kept on your
+computer and never published; they are marked `✗`. Muting someone stops
+their list counting too.
+
 ```sh
 kremvax trust npub1...                     # a key someone gave you
 kremvax trust 7f3e78f7                     # the author of this post
 kremvax trust alice                        # a name, if only one person uses it
-kremvax trusted                            # whom you trust
+kremvax trusted                            # whom you trust, and don't
+kremvax trusted --all                      # also whom you trust through them
 kremvax untrust npub1...
+kremvax trust-depth 3                      # 1, 2 (the default) or 3
+kremvax distrust 7f3e78f7                  # undo a bad vouch, privately
+kremvax undistrust npub1...
 ```
 
 To try this with a friend before inviting anyone, keep two identities
@@ -337,12 +376,13 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
   tool and the graphical client: identity, the local stores, reading, writing,
   the outbox, sync, scanning and browsing groups, muting, and trust.
   Events are kept in a `nostr-sqlite` file; subscriptions, read marks,
-  the outbox, sync positions, mutes and trust in a separate SQLite file.
+  the outbox, sync positions, mutes, trust and distrust in a separate
+  SQLite file.
   Its tests run two people through rust-nostr's in-process relay.
   `examples/local-relay.rs` runs a relay on your machine,
   `examples/sample-groups.rs` fills it with sample groups, and
-  `examples/sample-bad-actors.rs` plays spammers and impersonators
-  against it.
+  `examples/sample-bad-actors.rs` plays spammers, impersonators, a
+  chain of trust and a bad vouch against it.
 - `crates/kremvax-cli`: the `kremvax` command, a thin layer over the
   library
 - `crates/kremvax-gui`: the graphical client, `kremvax-gui`, built with

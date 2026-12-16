@@ -13,11 +13,19 @@
 //!   trusted instead. Only the real person has the trusted mark (step 2).
 //!   It copies whoever wrote the most posts on the relay, or the person
 //!   named with `--copy` (a name or an npub).
+//! - `chain`: Avery trusts Blake, Blake trusts Casey, and Casey trusts
+//!   Drew; each posts in one thread in test.kremvax. Trust Avery, and the
+//!   trust depth decides who else is marked (step 3).
+//! - `bad-vouch`: Frankie vouches for Gale and for Rex, a troll whose own
+//!   list vouches for two sock puppets, all posting in one thread in
+//!   test.kremvax. Trust Frankie, and Rex is marked through them; "don't
+//!   trust" Rex, and Rex and the puppets lose the mark (step 3).
 //!
 //! Usage: cargo run -p kremvax-client --example sample-bad-actors -- SCENARIO [RELAY] [--copy PERSON]
 //! (default ws://127.0.0.1:7777, as started by the local-relay example).
-//! Run the sample-groups example first, so there are threads to spam and
-//! people to copy.
+//! For `spammer` and `impersonator`, run the sample-groups example first,
+//! so there are threads to spam and people to copy; `chain` and
+//! `bad-vouch` bring their own.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -36,6 +44,12 @@ Scenarios:
   impersonator   A new key copies a real person's profile, name and all,
                  and asks to be trusted in their place. It copies whoever
                  wrote the most posts, or PERSON (a name or an npub).
+  chain          Avery trusts Blake, Blake trusts Casey, Casey trusts
+                 Drew, and each posts in test.kremvax: trust Avery and
+                 change the trust depth.
+  bad-vouch      Frankie vouches for Gale and for Rex, a troll who vouches
+                 for two sock puppets, all posting in test.kremvax: trust
+                 Frankie, then distrust Rex.
 
 RELAY defaults to ws://127.0.0.1:7777 and must be on this machine.";
 
@@ -96,6 +110,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match scenario {
         "spammer" => spammer(&client, &url).await?,
         "impersonator" => impersonator(&client, &url, copy.as_deref()).await?,
+        "chain" => chain(&client, &url).await?,
+        "bad-vouch" => bad_vouch(&client, &url).await?,
         other => {
             eprintln!("sample-bad-actors: no scenario {other:?}\n\n{USAGE}");
             std::process::exit(2);
@@ -130,6 +146,222 @@ async fn fetch(
         .await?
         .into_iter()
         .collect())
+}
+
+/// Someone made up for a scenario: a key, and a profile with a name and a
+/// line about them.
+struct Person {
+    keys: Keys,
+    name: &'static str,
+    about: &'static str,
+}
+
+impl Person {
+    fn new(name: &'static str, about: &'static str) -> Self {
+        Self {
+            keys: Keys::generate(),
+            name,
+            about,
+        }
+    }
+
+    fn npub(&self) -> String {
+        self.keys.public_key().to_bech32().expect("keys encode")
+    }
+
+    /// Their profile, dated `ago` seconds back.
+    fn profile(&self, ago: u64) -> Event {
+        let profile = Metadata::new().name(self.name).about(self.about);
+        aged(
+            EventBuilder::new(Kind::Metadata, profile.as_json()),
+            &self.keys,
+            ago,
+        )
+    }
+
+    /// Their Kremvax trust list, naming `people`, dated `ago` seconds back.
+    fn trusts(&self, people: &[&Person], ago: u64) -> Event {
+        let people: Vec<PublicKey> = people.iter().map(|p| p.keys.public_key()).collect();
+        aged(kremvax_client::trust::trust_list(&people), &self.keys, ago)
+    }
+}
+
+/// A chain of trust: Avery trusts Blake, Blake trusts Casey, Casey trusts
+/// Drew. Each replies to the one before in a thread Avery starts, and
+/// Emery, whom nobody trusts, replies too.
+async fn chain(client: &Client, url: &RelayUrl) -> Result<(), Box<dyn std::error::Error>> {
+    let avery = Person::new("Avery", "Started the chain.");
+    let blake = Person::new("Blake", "Trusted by Avery.");
+    let casey = Person::new("Casey", "Trusted by Blake.");
+    let drew = Person::new("Drew", "Trusted by Casey.");
+    let emery = Person::new("Emery", "Trusted by nobody yet.");
+    let group = group("test.kremvax");
+    let root = aged(
+        thread(
+            &group,
+            "How far should trust go?",
+            "I trust Blake. Blake trusts Casey, and Casey trusts Drew. Which of us \
+             does your Kremvax mark?",
+        ),
+        &avery.keys,
+        50 * MINUTE,
+    );
+    let b = aged(
+        reply(
+            &root,
+            &root,
+            "Avery vouched for me, and I vouch for Casey.",
+            None,
+            None,
+        )?,
+        &blake.keys,
+        40 * MINUTE,
+    );
+    let c = aged(
+        reply(
+            &root,
+            &b,
+            "Blake vouched for me, and I vouch for Drew.",
+            None,
+            None,
+        )?,
+        &casey.keys,
+        30 * MINUTE,
+    );
+    let d = aged(
+        reply(
+            &root,
+            &c,
+            "Casey vouched for me. Am I trusted where you sit?",
+            None,
+            None,
+        )?,
+        &drew.keys,
+        20 * MINUTE,
+    );
+    let e = aged(
+        reply(&root, &root, "Nobody has vouched for me yet.", None, None)?,
+        &emery.keys,
+        10 * MINUTE,
+    );
+    let mut events: Vec<Event> = [&avery, &blake, &casey, &drew, &emery]
+        .iter()
+        .map(|p| p.profile(2 * 60 * MINUTE))
+        .collect();
+    events.push(avery.trusts(&[&blake], 60 * MINUTE));
+    events.push(blake.trusts(&[&casey], 60 * MINUTE));
+    events.push(casey.trusts(&[&drew], 60 * MINUTE));
+    events.extend([root, b, c, d, e]);
+
+    let sent = send_all(client, url, &events).await;
+    println!(
+        "The chain sent {sent} of {} events to {url}: five profiles, three trust lists \
+         (Avery trusts Blake, Blake trusts Casey, Casey trusts Drew) and a thread in {group}.",
+        events.len()
+    );
+    println!("Avery is {}.", avery.npub());
+    println!();
+    println!("Subscribe, trust Avery by key, and sync:");
+    println!("  kremvax subscribe {group}");
+    println!("  kremvax trust {}", avery.npub());
+    println!("  kremvax sync");
+    println!(
+        "At trust depth 2, the default, Avery is marked ✓ and Blake ✓ via Avery. Raise the \
+         depth and sync again:"
+    );
+    println!("  kremvax trust-depth 3");
+    println!("  kremvax sync");
+    println!(
+        "and Casey is marked ✓ via Avery → Blake. Drew, four hops away, is past the cap, and \
+         Emery is trusted by nobody. `kremvax trust-depth 1` leaves only Avery."
+    );
+    Ok(())
+}
+
+/// A bad vouch: Frankie vouches for Gale and for Rex, a troll, whose own
+/// list vouches for two sock puppets. They all post in a thread Frankie
+/// starts.
+async fn bad_vouch(client: &Client, url: &RelayUrl) -> Result<(), Box<dyn std::error::Error>> {
+    let frankie = Person::new("Frankie", "Friendly, and quick to vouch.");
+    let gale = Person::new("Gale", "Emacs since 1998.");
+    let rex = Person::new("Rex", "Says what everyone thinks.");
+    let echo1 = Person::new("Echo One", "Agrees with Rex.");
+    let echo2 = Person::new("Echo Two", "Also agrees with Rex.");
+    let group = group("test.kremvax");
+    let root = aged(
+        thread(
+            &group,
+            "Say hello to some friends",
+            "I've added Gale and Rex to my trust list. Say hi!",
+        ),
+        &frankie.keys,
+        50 * MINUTE,
+    );
+    let g = aged(
+        reply(
+            &root,
+            &root,
+            "Hi all! Happy to help anyone getting started with Emacs.",
+            None,
+            None,
+        )?,
+        &gale.keys,
+        40 * MINUTE,
+    );
+    let r = aged(
+        reply(
+            &root,
+            &root,
+            "Emacs is bloated junk, and so is everyone who uses it.",
+            None,
+            None,
+        )?,
+        &rex.keys,
+        30 * MINUTE,
+    );
+    let e1 = aged(
+        reply(&root, &r, "Rex is right.", None, None)?,
+        &echo1.keys,
+        20 * MINUTE,
+    );
+    let e2 = aged(
+        reply(&root, &r, "Totally agree with Rex.", None, None)?,
+        &echo2.keys,
+        10 * MINUTE,
+    );
+    let mut events: Vec<Event> = [&frankie, &gale, &rex, &echo1, &echo2]
+        .iter()
+        .map(|p| p.profile(2 * 60 * MINUTE))
+        .collect();
+    events.push(frankie.trusts(&[&gale, &rex], 60 * MINUTE));
+    events.push(rex.trusts(&[&echo1, &echo2], 60 * MINUTE));
+    events.extend([root, g, r, e1, e2]);
+
+    let sent = send_all(client, url, &events).await;
+    println!(
+        "The bad vouch sent {sent} of {} events to {url}: five profiles, two trust lists \
+         (Frankie trusts Gale and Rex; Rex trusts Echo One and Echo Two) and a thread in {group}.",
+        events.len()
+    );
+    println!("Frankie is {}.", frankie.npub());
+    println!("Rex is {}.", rex.npub());
+    println!();
+    println!("Subscribe, trust Frankie by key, and sync:");
+    println!("  kremvax subscribe {group}");
+    println!("  kremvax trust {}", frankie.npub());
+    println!("  kremvax sync");
+    println!(
+        "Frankie vouches for Gale and Rex, so both are marked ✓ via Frankie. At trust depth 3 \
+         (`kremvax trust-depth 3`, then sync), Rex's own list marks the echoes ✓ via \
+         Frankie → Rex. Then don't trust Rex:"
+    );
+    println!("  kremvax distrust {}", rex.npub());
+    println!(
+        "Rex is marked ✗, and the echoes lose the mark too; Gale keeps it. Nothing is \
+         published. `kremvax undistrust {}` undoes it.",
+        rex.npub()
+    );
+    Ok(())
 }
 
 /// The name a profile shows: its display name, then its name.

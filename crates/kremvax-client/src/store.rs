@@ -156,6 +156,28 @@ impl Store {
             .max_by_key(|e| e.created_at))
     }
 
+    /// The newest stored trust list of each of `authors` who has one
+    /// (Phase 3 design, section 8.5). Of two lists with the same date,
+    /// the one with the lower id wins, as NIP-01 says for replaceable
+    /// events.
+    pub async fn trust_lists(&self, authors: &[PublicKey]) -> Result<HashMap<PublicKey, Event>> {
+        let mut newest: HashMap<PublicKey, Event> = HashMap::new();
+        for event in self
+            .query_chunked(authors, crate::trust::trust_list_filter)
+            .await?
+        {
+            match newest.get(&event.pubkey) {
+                Some(old)
+                    if (old.created_at, std::cmp::Reverse(old.id))
+                        >= (event.created_at, std::cmp::Reverse(event.id)) => {}
+                _ => {
+                    newest.insert(event.pubkey, event);
+                }
+            }
+        }
+        Ok(newest)
+    }
+
     /// Every stored comment (kind 1111). Used to look up short ids.
     pub async fn comments(&self) -> Result<Vec<Event>> {
         self.query(Filter::new().kind(Kind::Comment)).await

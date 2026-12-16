@@ -9,6 +9,8 @@
 //!   relay, so later syncs can ask only for what is new.
 //! - `mutes`: authors and threads the user muted (schema version 2).
 //! - `trusts`: people the user trusts (schema version 3).
+//! - `distrusts`: people the user chose not to trust (schema version 4).
+//!   Private: never published.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -21,7 +23,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::{Error, Result};
 use crate::mute::Mute;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE subscriptions (
@@ -55,7 +57,7 @@ CREATE TABLE relay_threads (
 /// What takes a database from each version to the next: `MIGRATIONS[0]`
 /// from version 1 to 2, and so on. A new database gets `SCHEMA` and then
 /// every migration.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "
 CREATE TABLE mutes (
     kind TEXT NOT NULL,
@@ -68,6 +70,12 @@ CREATE TABLE mutes (
 CREATE TABLE trusts (
     pubkey TEXT PRIMARY KEY,
     trusted_at INTEGER NOT NULL
+);
+",
+    "
+CREATE TABLE distrusts (
+    pubkey TEXT PRIMARY KEY,
+    distrusted_at INTEGER NOT NULL
 );
 ",
 ];
@@ -402,9 +410,39 @@ impl State {
 
     /// Everyone trusted, with when, in the order they were trusted.
     pub fn trusts(&self) -> Result<Vec<(PublicKey, Timestamp)>> {
+        self.people("SELECT pubkey, trusted_at FROM trusts ORDER BY trusted_at, pubkey")
+    }
+
+    // --- Don't trust -------------------------------------------------------
+
+    /// Returns false if already not trusted.
+    pub fn distrust(&self, pubkey: &PublicKey) -> Result<bool> {
+        let n = self.conn().execute(
+            "INSERT OR IGNORE INTO distrusts (pubkey, distrusted_at) VALUES (?1, ?2)",
+            params![pubkey.to_hex(), now()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Returns false if they were not marked as not trusted.
+    pub fn undistrust(&self, pubkey: &PublicKey) -> Result<bool> {
+        let n = self.conn().execute(
+            "DELETE FROM distrusts WHERE pubkey = ?1",
+            params![pubkey.to_hex()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Everyone not trusted, with when, in the order they were marked.
+    pub fn distrusts(&self) -> Result<Vec<(PublicKey, Timestamp)>> {
+        self.people("SELECT pubkey, distrusted_at FROM distrusts ORDER BY distrusted_at, pubkey")
+    }
+
+    /// Rows of a hex key and a time, as people and timestamps. Keys that
+    /// no longer parse are left out.
+    fn people(&self, query: &str) -> Result<Vec<(PublicKey, Timestamp)>> {
         let conn = self.conn();
-        let mut stmt =
-            conn.prepare("SELECT pubkey, trusted_at FROM trusts ORDER BY trusted_at, pubkey")?;
+        let mut stmt = conn.prepare(query)?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -550,6 +588,48 @@ mod tests {
     }
 
     #[test]
+    fn distrusts() {
+        let s = State::open_in_memory().unwrap();
+        let (a, b) = (Keys::generate().public_key(), Keys::generate().public_key());
+        assert!(s.distrust(&a).unwrap());
+        assert!(!s.distrust(&a).unwrap());
+        assert!(s.distrust(&b).unwrap());
+        assert_eq!(s.distrusts().unwrap().len(), 2);
+        assert!(s.undistrust(&a).unwrap());
+        assert!(!s.undistrust(&a).unwrap());
+        assert_eq!(s.distrusts().unwrap()[0].0, b);
+        // Kept apart from trust.
+        assert!(s.trusts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_version_3_database_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let k = Keys::generate();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute_batch(MIGRATIONS[1]).unwrap();
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.execute(
+                "INSERT INTO trusts (pubkey, trusted_at) VALUES (?1, 1)",
+                params![k.public_key().to_hex()],
+            )
+            .unwrap();
+        }
+        let s = State::open(&path).unwrap();
+        assert_eq!(s.trusts().unwrap()[0].0, k.public_key());
+        assert!(s.distrust(&Keys::generate().public_key()).unwrap());
+        let version: i64 = s
+            .conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
     fn unqueue_drops_a_post_unsent() {
         let s = State::open_in_memory().unwrap();
         let e = event(&Keys::generate(), "old list");
@@ -606,6 +686,7 @@ mod tests {
         let k = Keys::generate();
         assert!(s.mute(&Mute::Author(k.public_key())).unwrap());
         assert!(s.trust(&k.public_key()).unwrap());
+        assert!(s.distrust(&k.public_key()).unwrap());
         let version: i64 = s
             .conn()
             .pragma_query_value(None, "user_version", |r| r.get(0))
