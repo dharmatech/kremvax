@@ -13,6 +13,14 @@ It is inspired by Usenet, [Org Social](https://org-social.org/) and
 - local first: everything you have fetched can be read and answered offline
 - no central server: signed events are carried by many independent relays
 
+![The graphical client: subscribed groups on the left, the threads of
+comp.lang.lisp in the middle, and a nested thread on the
+right](docs/images/kremvax-gui.png)
+
+*The graphical client reading a thread in `comp.lang.lisp`. The groups,
+people and posts are a made-up sample, from the `sample-showcase`
+example on a local relay.*
+
 ## Status: alpha
 
 Kremvax is an experimental alpha. It works well enough for real
@@ -196,6 +204,15 @@ groups (it refuses any relay that isn't on your machine):
 
 ```sh
 cargo run -p kremvax-client --example sample-groups ws://127.0.0.1:7777
+```
+
+For the fuller sample in the screenshot above, about twenty groups in
+the classic hierarchies and a long thread in `comp.lang.lisp`, run
+`sample-showcase` the same way. It prints the keys of two people to
+trust, so the trust marks show:
+
+```sh
+cargo run -p kremvax-client --example sample-showcase ws://127.0.0.1:7777
 ```
 
 To see muting at work, let a made-up spammer loose on the same local

@@ -127,6 +127,14 @@ the mouse over the Xwayland window, or start Xwayland again.
 logical size (1920×940 here) and the window is cut down. Coordinates for
 `drive-x11.py` are window pixels, the same as in its screenshots.
 
+The README's screenshot (`docs/images/kremvax-gui.png`, 2026-12-16) was
+taken this way against the `sample-showcase` example on a local relay,
+with a new home subscribed to ten of its groups, Theo and Ines trusted
+(the example prints their keys), and a few older threads read with
+`kremvax show`. Clicking comp.lang.lisp at (140, 334), then the first
+thread at (800, 334), gives the picture; `--light` keeps the theme
+fixed.
+
 Checked this way, against a local relay with throwaway identities: first
 run with the public relays removed, subscribe, sync, the thread list, a
 28-post thread eight levels deep (guide lines, changed subject, quotes,
