@@ -11,8 +11,8 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
-    Author, DistrustedEntry, Mute, MutedEntry, ProfileUpdate, PublicKey, RelayUrl, TrustedEntry,
-    config, default_relays, view,
+    Author, DistrustedEntry, Mute, MutedEntry, ProfileUpdate, PublicKey, ReadingMode, RelayUrl,
+    TrustedEntry, config, default_relays, view,
 };
 
 use crate::backend::Backend;
@@ -33,6 +33,8 @@ pub enum SettingsEvent {
     /// Who is trusted changed without the trust list changing: the marks
     /// need drawing again.
     MarksChanged,
+    /// The reading mode changed: what is hidden needs working out again.
+    ReadingModeChanged,
 }
 
 pub struct Settings {
@@ -326,6 +328,14 @@ impl Settings {
         cx.notify();
     }
 
+    fn set_reading_mode(&mut self, mode: ReadingMode, cx: &mut Context<Self>) {
+        match self.backend.kremvax().set_reading_mode(mode) {
+            Ok(()) => cx.emit(SettingsEvent::ReadingModeChanged),
+            Err(e) => self.trust_message = Some(TrustNote::Error(ui::sentence(&e.to_string()))),
+        }
+        cx.notify();
+    }
+
     fn remove_relay(&mut self, url: &RelayUrl, cx: &mut Context<Self>) {
         if let Err(e) = self.backend.kremvax().remove_relay(url) {
             self.message = Some(Err(ui::sentence(&e.to_string())));
@@ -464,6 +474,7 @@ impl Render for Settings {
         });
         let nobody_trusted = self.trusted.as_ref().is_some_and(|t| t.is_empty());
         let depth = k.trust_depth();
+        let reading = k.reading_mode();
         let others = self.through_others.as_deref().unwrap_or_default();
         let other_rows = others
             .iter()
@@ -652,6 +663,36 @@ impl Render for Settings {
                         this.set_trust_depth(*ix as u8 + 1, cx)
                     })),
             )
+            .child(ui::section("People you don't know", cx))
+            .child(ui::hint(
+                "How the posts of people you don't know are shown. People you trust, as \
+                 far as trust spreads, and the people they or you reply to in a thread, are \
+                 always shown. The switch above the thread list changes this too.",
+                cx,
+            ))
+            .child(
+                RadioGroup::vertical("reading-mode")
+                    .children(ReadingMode::ALL.map(|m| match m {
+                        ReadingMode::Everyone => "Show everyone",
+                        ReadingMode::Collapse => {
+                            "Collapse them: each run of their posts is one line you can open"
+                        }
+                        ReadingMode::Trusted => {
+                            "Hide them: only people you trust, and the people they reply to"
+                        }
+                    }))
+                    .selected_index(ReadingMode::ALL.iter().position(|m| *m == reading))
+                    .on_change(cx.listener(|this, ix: &usize, _, cx| {
+                        this.set_reading_mode(ReadingMode::ALL[*ix], cx)
+                    })),
+            )
+            .when(reading.hides(), |this| {
+                this.child(ui::hint(
+                    "Threads they start move behind a line at the end of the thread list, \
+                     and what is hidden is counted.",
+                    cx,
+                ))
+            })
             .when(depth > 1, |this| {
                 this.child(ui::section("Trusted through others", cx))
                     .children(other_rows)

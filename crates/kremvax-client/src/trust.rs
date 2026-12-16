@@ -29,8 +29,9 @@
 //! strongest standing (section 8.2). A muted person who is trusted keeps
 //! the mark.
 //!
-//! Trust only marks people, by key: a copied name and profile don't carry
-//! the mark. Nothing is hidden or shown because of it yet.
+//! Trust marks people by key: a copied name and profile don't carry the
+//! mark. Reading modes (step 4, [`crate::reading`]) use it to decide whose
+//! posts to show.
 
 use std::collections::{HashMap, HashSet};
 

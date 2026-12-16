@@ -28,7 +28,7 @@
 //! that new replies point to are fetched by id, and the profiles of
 //! people who wrote new posts.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
 use kremvax_core::{Activity, GroupName, Post, classify, index_group};
@@ -36,6 +36,7 @@ use nostr_sdk::prelude::*;
 
 use crate::Kremvax;
 use crate::error::Result;
+use crate::reading::Reading;
 use crate::store::group_filter;
 use crate::sync::{DRIFT_SECS, RelayPass, RelayReport, SyncOptions, back};
 use crate::view::BrowseList;
@@ -229,6 +230,10 @@ impl Kremvax {
     /// Posts written in the last `recent_days` days count as recent. Reads
     /// only the local store.
     ///
+    /// Muted posts are left out. Posts the reading mode hides are counted
+    /// all the same, and also in [`BrowseList::unknown`]: Browse is for
+    /// finding groups, and in a new group everyone is unknown.
+    ///
     /// Groups go in [`BrowseList::groups`] when any of their posts carries
     /// index tags, which Kremvax writes; otherwise in
     /// [`BrowseList::other_clients`]. Subscribed groups with no posts yet
@@ -239,12 +244,21 @@ impl Kremvax {
         let recent = back(Timestamp::now(), recent_days.saturating_mul(DAY));
         let events = self.store.comments().await?;
         let mutes = self.mutes()?;
-        let mut activity = kremvax_core::activity(mutes.visible(&events), recent);
+        let visible = mutes.visible(&events);
+        let mode = self.reading_mode();
+        let mut unknown = if mode.hides() {
+            let web = self.trust_web().await?;
+            Reading::new(mode, self.public_key(), &web, &mutes).hidden_by_group(&visible)
+        } else {
+            BTreeMap::new()
+        };
+        let mut activity = kremvax_core::activity(visible, recent);
         let subscribed: BTreeSet<GroupName> = self.subscriptions()?.into_iter().collect();
         for group in &subscribed {
             activity.entry(group.clone()).or_default();
         }
         activity.retain(|group, _| prefix.is_none_or(|p| group.is_within(p)));
+        unknown.retain(|group, _| activity.contains_key(group));
 
         let mut kremvax: BTreeSet<GroupName> = activity
             .iter()
@@ -276,6 +290,8 @@ impl Kremvax {
             groups: branch(groups),
             other_clients: branch(other_clients),
             subscribed,
+            mode,
+            unknown,
         })
     }
 }

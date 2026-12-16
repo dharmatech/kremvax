@@ -730,7 +730,7 @@ next step is needed, so together they also make a demonstration.
 | 1 Mute | Mute and unmute an author or a thread; muted posts hidden everywhere with a count, and shown on request; kept locally, publishes nothing. **Built 2026-12-15:** `kremvax mute author\|thread`, `unmute`, `muted`, `--all` on `threads` and `show`; a ⋯ menu on each post, stubs with Show, and a Muted list in Settings; `state.db` schema 2. | **One spammer:** one key floods several groups and replies into real threads. Mute it, and it is gone everywhere. |
 | 2 Trust, one hop | `trust`, `untrust` and `trusted`; trusting from an author's name or a pasted `npub`; the trust list published (section 8.2); a mark beside trusted authors. No filtering yet. **Built 2026-12-15:** `kremvax trust\|untrust PERSON` (an `npub`, a post, or a name that only one person uses) and `trusted`, with ✓ beside trusted authors in `threads` and `show`; Trust and Untrust in the ⋯ menu, a "trusted" mark on posts and a check in the thread list, a flag on authors who copy a trusted person's name (section 8.5), and a Trusted list in Settings with a field for a pasted `npub`; the list published as described in section 8.5; `state.db` schema 3. | **The impersonator:** someone copies a real person's name and profile, and only the real one has the mark. Also two homes (`KREMVAX_HOME`) swapping `npub`s and trusting each other, as the Reddit bootstrap will. `sample-bad-actors impersonator` copies whoever wrote the most posts (or `--copy PERSON`) and asks, in their busiest thread and a new one, to be trusted in their place. |
 | 3 Trust that spreads | Fetching the trust lists of trusted people; the depth setting; "trusted via" paths; private "don't trust". **Built 2026-12-16:** each sync fetches the trust lists of everyone within the depth minus one hop; a trust depth from 1 to 3, default 2, in Settings, `config.toml` (`trust_depth`) and `kremvax trust-depth [N]`; `✓ via bob` in `threads` and `show` and "trusted via bob" on posts, with the whole path in a tooltip; `kremvax distrust\|undistrust PERSON`, Don't trust in the ⋯ menu (checked while it holds) and in Settings, marked ✗ and "not trusted"; `kremvax trusted --all` and a Trusted through others list in Settings; `state.db` schema 4. Section 8.6. | **The chain and the bad vouch:** A trusts B, B trusts C, C trusts D; changing the depth changes who is marked. Then a friend vouches for a troll, and "don't trust" undoes it. `sample-bad-actors chain` and `sample-bad-actors bad-vouch` play them, each in a thread of its own in `test.kremvax`. |
-| 4 Reading modes | Show everyone, collapse unknown authors, trusted only; known authors through replies; hidden posts keep their place in the thread as one line; hidden counts in thread lists and groups. | **The flood:** a thousand new keys each post once, some into real threads. Collapse turns them into one line; trusted only removes them; a real newcomer who got a reply stays visible. Also a test of how the GUI copes with a thousand posts. |
+| 4 Reading modes | Show everyone, collapse unknown authors, trusted only; known authors through replies; hidden posts keep their place in the thread as one line; hidden counts in thread lists and groups. **Built 2026-12-16:** one mode for every group, in `config.toml` (`reading_mode`), `kremvax reading-mode [everyone\|collapse\|trusted]`, a Show / Collapse / Hide switch above the GUI's thread list and radio buttons in Settings; known means replied to by the user or someone trusted within the depth, in that thread; collapse makes each run of hidden posts one line (with Show), trusted only leaves them out (Show them in the thread's header) and draws the tree again; strangers' threads behind a line at the end of thread lists; hidden counts in thread lists, `groups` and the groups list, and Browse; reading a group went from 1.35 s to 0.02 s under the flood. Section 8.7. | **The flood:** a thousand new keys each post once, some into real threads. Collapse turns them into one line; trusted only removes them; a real newcomer who got a reply stays visible. Also a test of how the GUI copes with a thousand posts. |
 | 5 Later | Only when real spam calls for it: proof of work (decision 6), shared mute lists (NoCeM-style, opt in), a per-group reading mode, a community relay with per-group relays, NIP-42 AUTH, muting words and groups. | Each with its own scenario. |
 
 The invitation to the Emacs community follows step 4.
@@ -852,6 +852,87 @@ trusts Casey, Casey trusts Drew, each posting in one thread in
 troll whose list vouches for two sock puppets; trust Frankie, then
 `distrust` Rex). Both were run with the CLI against a local relay, and
 `bad-vouch` in the GUI.
+
+### 8.7 Reading modes (step 4)
+
+Decided with the user on 2026-12-16:
+
+- **Three modes, one setting.** Show everyone (the default), collapse
+  unknown authors, and trusted only, for every group; a mode per group
+  waits for step 5. The names are `everyone`, `collapse` and `trusted`,
+  in the config file (`reading_mode`, where another name is refused)
+  and in `kremvax reading-mode [MODE]`. The GUI has a switch above the
+  thread list, "People you don't know: Show, Collapse, Hide", and the
+  same choice in Settings, under the trust depth. There is no one-off
+  flag, and `--all` on `threads` and `show` still shows only what was
+  muted.
+- **Known, in that thread only.** An author is known in a thread when
+  the user, or someone they trust within the trust depth, replied to
+  one of their posts there. It doesn't pass on: a known person's reply
+  makes nobody else known. The user's own replies count, so a newcomer
+  they answer stays. The order of section 8.2 holds: someone the user
+  chose not to trust is unknown even where someone trusted replied to
+  them, and a muted person's replies make nobody known.
+- **What hidden looks like.** In collapse mode each run of hidden posts
+  keeps its place in the thread as one line, "3 posts from people you
+  don't know", with Show in the GUI. A run is a hidden post and the
+  hidden posts after it at its depth or deeper, so a line never
+  spans two places in the tree. In trusted mode hidden posts are left
+  out and counted in the thread's header, where the GUI's "Show them"
+  shows them all, tagged "unknown"; a hidden post with a shown reply
+  under it stays as a line of its own, and the tree is drawn again for
+  the posts left in, so no branch leads nowhere. In both modes threads
+  started by people the user doesn't know move behind a line at the end
+  of thread lists, as muted threads do (`threads` counts them below the
+  list). Hidden posts are counted in thread lists (`HIDDEN` in the CLI,
+  "+150" beside Replies in the GUI), in `groups` and the GUI's groups
+  list, and in Browse.
+
+Decided while building it:
+
+- **A thread's first post is always shown** when the thread is opened:
+  it is what the reader chose to open, from behind the line or not.
+- **Behind the line** goes a thread whose starter is unknown and which
+  has no reply left to show. A thread where the user or someone trusted
+  posted has something to show, so it stays listed.
+- **Hidden posts are like muted ones:** never unread, never moving a
+  thread up the list, and marked read only when shown (in the GUI,
+  when a revealed post scrolls into view; the CLI doesn't show them).
+  Muted posts count as muted, not as unknown, in every mode.
+- **Browse keeps counting everything,** and says beside each group how
+  many of its posts the mode hides. Browse is for finding groups, and
+  in a group the user has never read, everyone is unknown: counting
+  only what the mode shows would make every new group look empty.
+- **Sample people keep their keys.** The named people in the `chain`,
+  `bad-vouch` and `flood` scenarios get keys made from their names, so
+  the flood's Frankie is the one trusted in `bad-vouch`. Anyone can
+  sign as them, which only matters on a relay on this machine.
+
+**Speed.** The flood was measured before anything was built: with 704
+threads in `test.kremvax` (about 1,500 events synced), `kremvax threads`
+took 1.35 s (5.2 s in a debug build) and `kremvax groups` 1.36 s, while
+`show` on the 153-post thread took 0.02 s. The trust web was not the
+cause: building it and naming the authors took about 5 ms. The cause
+was the store: asked for the replies to a list of threads by their ids,
+nostr-sqlite joins every stored comment with its tags and looks for
+each id in each, so the cost grew with the number of threads times the
+number of comments. Reading a group now reads every comment once and
+sorts the replies into threads in memory: `threads` and `groups` take
+0.02 s (0.08 s in a debug build) in every mode, `show` 0.02 s. With the
+web this cheap, it isn't kept in memory between calls. The GUI reads
+the thread list and the groups again each time posts are marked read,
+so this mattered most there.
+
+The scenario: `sample-bad-actors flood` makes a thousand new keys, two
+in three with a made-up profile, each posting once: 700 threads in
+`test.kremvax`, 150 replies in Nova's question (some to each other,
+some to Frankie's answer), and 150 in the threads already on the relay.
+Nova, a newcomer nobody trusts, asks in `test.kremvax`; Frankie answers
+and Nova thanks them. With Frankie trusted, collapse lists two threads
+and puts 702 behind the line, and Nova's question shows Nova, Frankie
+and Nova's thanks between lines of 67, 9, 13 and 61 posts from people
+you don't know; trusted only leaves the three. It was run with the CLI
+and in the GUI against a local relay.
 
 ## Appendix: reproducing the survey
 

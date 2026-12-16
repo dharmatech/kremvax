@@ -3,7 +3,6 @@
 //! A thin layer over `kremvax-client`: it parses arguments, runs the
 //! editor, and prints. All behavior lives in the library.
 
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,7 +12,8 @@ use kremvax_client::nostr_sdk::prelude::ToBech32;
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
     Activity, Author, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Mute, Muted,
-    MutedEntry, Paths, ProfileUpdate, RelayReport, ScanReport, ThreadView, compose, config, trust,
+    MutedEntry, Paths, ProfileUpdate, ReadingMode, RelayReport, ScanReport, Shown, ThreadView,
+    compose, config, trust,
 };
 
 const USAGE: &str = "\
@@ -49,6 +49,13 @@ Reading (works offline):
                               through bob
   show POST [--all]           Show a thread and mark it read. --all also
                               shows the posts of people you muted
+  reading-mode [MODE]         Show or set how posts from people you don't
+                              know are shown: everyone (the default),
+                              collapse (each run of them is one line, and
+                              their threads go to the end of the list), or
+                              trusted (left out, and counted). People you
+                              trust, and the people they or you reply to
+                              in a thread, are always shown
 
 Writing (posts are sent at the next sync):
   post [GROUP] [--file PATH]  Start a new thread
@@ -302,11 +309,12 @@ async fn run(mut args: Vec<String>) -> Res {
             let id = k.resolve(&id).await?;
             let view = k.thread(&id).await?;
             print!("{}", render_thread(&view, all));
-            // Posts of muted people are marked read only when shown.
+            // Posts of muted people are marked read only when shown, and
+            // posts the reading mode hides aren't.
             let ids: Vec<_> = view
                 .posts
                 .iter()
-                .filter(|p| all || !p.muted)
+                .filter(|p| (all || !p.muted) && !p.hidden)
                 .map(|p| p.id)
                 .collect();
             k.mark_read(&ids)?;
@@ -331,6 +339,19 @@ async fn run(mut args: Vec<String>) -> Res {
         "distrust" | "undistrust" => {
             let [target] = positional(args, ["who (a name, a post or an npub)"])?;
             distrust_person(&k, command == "distrust", &target).await?;
+        }
+        "reading-mode" => {
+            let mode = match args.len() {
+                0 => None,
+                _ => {
+                    let [mode] = positional(args, ["mode"])?;
+                    match mode.parse::<ReadingMode>() {
+                        Ok(m) => Some(m),
+                        Err(e) => return usage(e.to_string()),
+                    }
+                }
+            };
+            reading_mode(&k, mode)?;
         }
         "trust-depth" => {
             let depth = match args.len() {
@@ -424,13 +445,27 @@ async fn groups(k: &Kremvax) -> Res {
         .map(|g| g.group.as_str().len())
         .max()
         .unwrap_or(0);
-    for g in groups {
-        println!(
+    let mut hidden = false;
+    for g in &groups {
+        let mut line = format!(
             "{:width$}  {}, {}, {} new",
             g.group.as_str(),
             plural(g.threads, "thread"),
             plural(g.posts, "post"),
             g.unread
+        );
+        if g.unknown_posts > 0 {
+            hidden = true;
+            let _ = write!(line, ", {} hidden", g.unknown_posts);
+        }
+        println!("{line}");
+    }
+    if hidden {
+        println!();
+        println!(
+            "Hidden: posts from people you don't know, which your reading mode ({}) hides. \
+             `kremvax reading-mode everyone` shows them.",
+            k.reading_mode()
         );
     }
     Ok(())
@@ -552,14 +587,16 @@ struct BrowseRow<'a> {
     label: String,
     activity: &'a Activity,
     subscribed: bool,
+    /// Posts the reading mode hides.
+    unknown: usize,
 }
 
 /// The lines for `tree`, indented by depth. A branch counts everything
 /// under it, and says how many groups that is.
 fn browse_rows<'a>(
+    list: &BrowseList,
     tree: &'a [GroupNode],
     depth: usize,
-    subscribed: &BTreeSet<GroupName>,
     out: &mut Vec<BrowseRow<'a>>,
 ) {
     for node in tree {
@@ -571,10 +608,19 @@ fn browse_rows<'a>(
         out.push(BrowseRow {
             label,
             activity: &node.total,
-            subscribed: subscribed.contains(&node.group),
+            subscribed: list.subscribed.contains(&node.group),
+            unknown: list.unknown_in(node),
         });
-        browse_rows(&node.children, depth + 1, subscribed, out);
+        browse_rows(list, &node.children, depth + 1, out);
     }
+}
+
+/// The Browse rows listed.
+fn shown_rows<'r, 'a>(
+    groups: &'r [BrowseRow<'a>],
+    others: &'r [BrowseRow<'a>],
+) -> impl Iterator<Item = &'r BrowseRow<'a>> {
+    groups.iter().chain(others)
 }
 
 /// How many groups are in `tree`.
@@ -587,11 +633,14 @@ fn count_groups(tree: &[GroupNode]) -> usize {
 fn render_browse(list: &BrowseList, other: bool) -> String {
     let mut out = String::new();
     let mut groups = Vec::new();
-    browse_rows(&list.groups, 0, &list.subscribed, &mut groups);
+    browse_rows(list, &list.groups, 0, &mut groups);
     let mut others = Vec::new();
     if other {
-        browse_rows(&list.other_clients, 0, &list.subscribed, &mut others);
+        browse_rows(list, &list.other_clients, 0, &mut others);
     }
+    // Posts the reading mode hides, in a column of their own when there
+    // are any.
+    let hidden = shown_rows(&groups, &others).any(|r| r.unknown > 0);
     let shown = || groups.iter().chain(&others);
     let width = shown().map(|r| r.label.len()).max().unwrap_or(0).max(5);
     let pair = |recent: usize, all: usize| format!("{recent} / {all}");
@@ -607,15 +656,23 @@ fn render_browse(list: &BrowseList, other: bool) -> String {
         .max(5);
     let header = || {
         format!(
-            "  {:width$}  {:>threads_w$}  {:>posts_w$}  PEOPLE  LATEST\n",
-            "GROUP", "THREADS", "POSTS"
+            "  {:width$}  {:>threads_w$}  {:>posts_w$}{}  PEOPLE  LATEST\n",
+            "GROUP",
+            "THREADS",
+            "POSTS",
+            if hidden { "  HIDDEN" } else { "" }
         )
     };
     let row = |r: &BrowseRow| {
         let a = r.activity;
         let latest = a.last_post_at.map(utc_date).unwrap_or_else(|| "-".into());
+        let unknown = match (hidden, r.unknown) {
+            (false, _) => String::new(),
+            (true, 0) => format!("  {:>6}", ""),
+            (true, n) => format!("  {n:>6}"),
+        };
         format!(
-            "{} {:width$}  {:>threads_w$}  {:>posts_w$}  {:>6}  {latest}\n",
+            "{} {:width$}  {:>threads_w$}  {:>posts_w$}{unknown}  {:>6}  {latest}\n",
             if r.subscribed { '*' } else { ' ' },
             r.label,
             pair(a.recent_threads, a.threads),
@@ -629,6 +686,14 @@ fn render_browse(list: &BrowseList, other: bool) -> String {
         "Threads and posts: in the last {days} / in all stored here. A line with\n\
          groups under it counts them too."
     );
+    if hidden {
+        let _ = writeln!(
+            out,
+            "Hidden: of those posts, how many are from people you don't know, which\n\
+             your reading mode ({}) hides when you read the group.",
+            list.mode
+        );
+    }
     let _ = writeln!(out);
     if !groups.is_empty() {
         out.push_str(&header());
@@ -659,20 +724,35 @@ fn render_browse(list: &BrowseList, other: bool) -> String {
 
 async fn threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
     let mut threads = k.threads(group).await?;
+    let mode = k.reading_mode();
     let muted = threads.iter().filter(|t| t.muted.is_some()).count();
-    let hidden: usize = threads
-        .iter()
-        .filter(|t| t.muted.is_none())
-        .map(|t| t.hidden)
-        .sum();
-    if !all {
-        threads.retain(|t| t.muted.is_none());
-    }
-    if threads.is_empty() && muted > 0 {
-        println!(
-            "{group}: {} you muted, and nothing else. List them with --all.",
-            plural(muted, "thread")
-        );
+    // Threads the reading mode moves to the end: counted, not listed.
+    let unknown_threads = threads.iter().filter(|t| t.unknown_starter).count();
+    let listed = |t: &&kremvax_client::ThreadSummary| t.muted.is_none() && !t.unknown_starter;
+    let hidden: usize = threads.iter().filter(listed).map(|t| t.hidden).sum();
+    let unknown: usize = threads.iter().filter(listed).map(|t| t.unknown).sum();
+    threads.retain(|t| !t.unknown_starter && (all || t.muted.is_none()));
+    if threads.is_empty() && muted + unknown_threads > 0 {
+        let mut what = Vec::new();
+        if muted > 0 {
+            what.push(format!("{} you muted", plural(muted, "thread")));
+        }
+        if unknown_threads > 0 {
+            what.push(format!(
+                "{} started by people you don't know",
+                plural(unknown_threads, "thread")
+            ));
+        }
+        println!("{group}: {}, and nothing else.", what.join(" and "));
+        if muted > 0 {
+            println!("List the muted ones with --all.");
+        }
+        if unknown_threads > 0 {
+            println!(
+                "Your reading mode ({mode}) hides the threads of people you don't know; \
+                 `kremvax reading-mode everyone` lists them."
+            );
+        }
         return Ok(());
     }
     if threads.is_empty() {
@@ -703,9 +783,25 @@ async fn threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
         .max()
         .unwrap_or(0)
         .max(6);
+    // Replies the reading mode hides, in a column of their own when there
+    // are any.
+    let hidden_column = threads.iter().any(|t| t.unknown > 0);
+    let column = |n: usize| {
+        if !hidden_column {
+            String::new()
+        } else if n == 0 {
+            format!("  {:>6}", "")
+        } else {
+            format!("  {n:>6}")
+        }
+    };
     println!(
-        "  {:8}  {:10}  {:width$}  {:>7}  SUBJECT",
-        "ID", "LATEST", "AUTHOR", "REPLIES"
+        "  {:8}  {:10}  {:width$}  {:>7}{}  SUBJECT",
+        "ID",
+        "LATEST",
+        "AUTHOR",
+        "REPLIES",
+        if hidden_column { "  HIDDEN" } else { "" }
     );
     for (t, name) in threads.iter().zip(&names) {
         let mark = match (t.muted, t.unread) {
@@ -715,11 +811,12 @@ async fn threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
         };
         let pad = width - name.chars().count();
         println!(
-            "{mark} {}  {}  {name}{:pad$}  {:>7}  {}",
+            "{mark} {}  {}  {name}{:pad$}  {:>7}{}  {}",
             short_id(&t.id),
             utc_date(t.last_post_at),
             "",
             t.replies,
+            column(t.unknown),
             clean(&t.subject),
         );
     }
@@ -740,15 +837,28 @@ async fn threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
             plural(n, "thread")
         ),
     }
-    if hidden > 0 {
+    if hidden_column {
         println!(
-            "Not counted: {} by people you muted.",
-            if hidden == 1 {
-                "1 reply".to_string()
-            } else {
-                format!("{hidden} replies")
-            }
+            "HIDDEN counts replies from people you don't know, which your reading mode \
+             ({mode}) hides."
         );
+    }
+    if unknown_threads > 0 {
+        println!(
+            "{} started by people you don't know not listed: your reading mode ({mode}) \
+             hides them. `kremvax reading-mode everyone` lists them.",
+            plural(unknown_threads, "thread")
+        );
+    }
+    let mut uncounted = Vec::new();
+    if hidden > 0 {
+        uncounted.push(format!("{} by people you muted", replies(hidden)));
+    }
+    if unknown > 0 {
+        uncounted.push(format!("{} from people you don't know", replies(unknown)));
+    }
+    if !uncounted.is_empty() {
+        println!("Not counted: {}.", uncounted.join(", and "));
     }
     if !k.subscriptions()?.contains(group) {
         println!("You don't follow {group}. Subscribe with `kremvax subscribe {group}`.");
@@ -756,12 +866,23 @@ async fn threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
     Ok(())
 }
 
+/// `1 reply`, `2 replies`.
+fn replies(n: usize) -> String {
+    if n == 1 {
+        "1 reply".to_string()
+    } else {
+        format!("{n} replies")
+    }
+}
+
 /// A thread as text. Posts by people the user muted are one line each,
-/// unless `all` is true.
+/// unless `all` is true. Posts the reading mode hides are one line for
+/// each run of them in collapse mode, and left out in trusted mode.
 fn render_thread(view: &ThreadView, all: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "{}", clean(&view.subject));
     let muted = view.posts.iter().filter(|p| p.muted).count();
+    let hidden = view.hidden();
     let mut counts = format!(
         "{}, {}, {} new",
         view.group,
@@ -770,6 +891,9 @@ fn render_thread(view: &ThreadView, all: bool) -> String {
     );
     if muted > 0 {
         let _ = write!(counts, ", {muted} from people you muted");
+    }
+    if hidden > 0 {
+        let _ = write!(counts, ", {hidden} from people you don't know");
     }
     let _ = writeln!(out, "{counts}");
     let root = short_id(&view.id);
@@ -789,11 +913,44 @@ fn render_thread(view: &ThreadView, all: bool) -> String {
         }
         None => {}
     }
+    if hidden > 0 {
+        let _ = writeln!(
+            out,
+            "{}",
+            match view.mode {
+                ReadingMode::Trusted => format!(
+                    "Your reading mode (trusted) leaves out the {}. `kremvax reading-mode \
+                     collapse` shows where they are; `kremvax reading-mode everyone` shows them.",
+                    from_strangers(hidden)
+                ),
+                _ => format!(
+                    "Your reading mode ({}) folds the {} into one line for each run. \
+                     `kremvax reading-mode everyone` shows them.",
+                    view.mode,
+                    from_strangers(hidden)
+                ),
+            }
+        );
+    }
     let _ = writeln!(out);
-    for post in &view.posts {
+    let lines = view.lines();
+    for line in &lines {
+        let cont = &line.continuation;
+        let post = match &line.shown {
+            Shown::Post(i) => &view.posts[*i],
+            Shown::Hidden(posts) => {
+                let what = match posts.len() {
+                    1 => "1 post from someone you don't know".to_string(),
+                    n => format!("{n} posts from people you don't know"),
+                };
+                let _ = writeln!(out, "{}({what})", line.prefix);
+                let _ = writeln!(out, "{}", cont.trim_end());
+                continue;
+            }
+        };
         let mut header = format!(
             "{}{}  {}  {}",
-            post.prefix,
+            line.prefix,
             author_name(&post.author),
             utc_datetime(post.created_at),
             short_id(&post.id)
@@ -808,33 +965,81 @@ fn render_thread(view: &ThreadView, all: bool) -> String {
             header.push_str("  (muted)");
         }
         let _ = writeln!(out, "{header}");
-        let cont = &post.continuation;
-        let mut line = |text: &str| {
+        let mut text = |text: &str| {
             let _ = writeln!(out, "{}", format!("{cont}{text}").trim_end());
         };
         if post.muted && !all {
-            line(&format!(
+            text(&format!(
                 "(from someone you muted; `kremvax show {root} --all` shows it)"
             ));
-            line("");
+            text("");
             continue;
         }
         if let Some(subject) = &post.changed_subject {
-            line(&format!("Subject: {}", clean(subject)));
+            text(&format!("Subject: {}", clean(subject)));
         }
         if post.missing_parent {
-            line("(a reply to a post that is not available here)");
+            text("(a reply to a post that is not available here)");
         }
         match &post.body {
-            Some(body) => body.lines().for_each(|l| line(&clean(l))),
-            None => line("(deleted by its author)"),
+            Some(body) => body.lines().for_each(|l| text(&clean(l))),
+            None => text("(deleted by its author)"),
         }
-        line("");
+        text("");
     }
-    for line in legend(view.posts.iter().map(|p| &p.author)) {
+    let shown = lines.iter().filter_map(|l| match l.shown {
+        Shown::Post(i) => Some(&view.posts[i].author),
+        Shown::Hidden(_) => None,
+    });
+    for line in legend(shown) {
         let _ = writeln!(out, "{line}");
     }
     out
+}
+
+/// `1 post from someone you don't know`, `2 posts from people you don't
+/// know`, without the number for one: `post from someone you don't know`.
+fn from_strangers(n: usize) -> String {
+    if n == 1 {
+        "post from someone you don't know".to_string()
+    } else {
+        format!("{n} posts from people you don't know")
+    }
+}
+
+/// `kremvax reading-mode [MODE]`.
+fn reading_mode(k: &Kremvax, mode: Option<ReadingMode>) -> Res {
+    let old = k.reading_mode();
+    let always = format!(
+        "People you trust (at trust depth {}), and the people they or you reply to in a \
+         thread, are always shown.",
+        k.trust_depth()
+    );
+    let Some(mode) = mode else {
+        println!("Reading mode: {old} ({}).", old.label().to_lowercase());
+        println!("{}", old.meaning());
+        if old.hides() {
+            println!("{always}");
+        }
+        println!();
+        println!("The modes:");
+        for m in ReadingMode::ALL {
+            println!("  {:9} {}", m.as_str(), m.label());
+        }
+        println!("Change it with `kremvax reading-mode MODE`.");
+        return Ok(());
+    };
+    k.set_reading_mode(mode)?;
+    if mode == old {
+        println!("The reading mode is already {mode}. {}", mode.meaning());
+        return Ok(());
+    }
+    println!("Reading mode: {mode} ({}).", mode.label().to_lowercase());
+    println!("{}", mode.meaning());
+    if mode.hides() {
+        println!("{always}");
+    }
+    Ok(())
 }
 
 async fn mute(k: &Kremvax, on: bool, what: &str, target: &str) -> Res {
@@ -1669,6 +1874,8 @@ mod tests {
                 Activity::default(),
             )]),
             subscribed: [name("comp.lang.rust")].into(),
+            mode: ReadingMode::Everyone,
+            unknown: Default::default(),
         };
         let out = render_browse(&list, false);
         let table: Vec<&str> = out.lines().skip(3).take(5).collect();
@@ -1687,6 +1894,25 @@ mod tests {
         );
         assert!(!out.contains("asknostr"));
         assert!(render_browse(&list, true).contains("  asknostr "));
+
+        // Posts a reading mode hides get a column, and a branch counts
+        // those under it.
+        let list = BrowseList {
+            mode: ReadingMode::Collapse,
+            unknown: [(name("comp.lang.lisp"), 2)].into(),
+            ..list
+        };
+        let out = render_browse(&list, false);
+        let table: Vec<&str> = out.lines().skip(5).take(3).collect();
+        assert_eq!(
+            table,
+            [
+                "  GROUP                 THREADS  POSTS  HIDDEN  PEOPLE  LATEST",
+                "  comp.lang (2 groups)    2 / 2  5 / 5       2       2  2025-12-06",
+                "    comp.lang.lisp        1 / 1  3 / 3       2       1  2025-12-06",
+            ]
+        );
+        assert!(out.contains("your reading mode (collapse) hides"));
     }
 
     #[test]
@@ -1711,6 +1937,7 @@ mod tests {
             mine: false,
             pending: false,
             muted,
+            hidden: false,
         };
         let mut view = ThreadView {
             id: EventId::from_byte_array([1; 32]),
@@ -1721,6 +1948,7 @@ mod tests {
                 post(2, "spammer", 1, true, "Cheap watches"),
             ],
             muted: None,
+            mode: ReadingMode::Everyone,
         };
         let out = render_thread(&view, false);
         assert!(out.contains("comp.lang.lisp, 2 posts, 0 new, 1 from people you muted\n"));
@@ -1751,6 +1979,57 @@ mod tests {
             "✓ marks people you trust.\n\
              ! has the name of someone you trust, but not their key: perhaps a copy.\n"
         ));
+    }
+
+    #[test]
+    fn posts_from_people_you_dont_know_fold_or_go() {
+        use kremvax_client::PostView;
+        use kremvax_client::nostr_sdk::prelude::{EventId, Keys, Timestamp};
+        let post = |n: u8, name: &str, depth: usize, prefix: &str, hidden: bool| PostView {
+            id: EventId::from_byte_array([n; 32]),
+            author: Author {
+                name: name.to_string(),
+                ..Author::new(Keys::generate().public_key(), None)
+            },
+            created_at: Timestamp::from(1_765_000_000),
+            depth,
+            prefix: prefix.to_string(),
+            continuation: String::new(),
+            changed_subject: None,
+            body: Some(format!("By {name}.")),
+            missing_parent: false,
+            unread: !hidden,
+            mine: false,
+            pending: false,
+            muted: false,
+            hidden,
+        };
+        let mut view = ThreadView {
+            id: EventId::from_byte_array([1; 32]),
+            group: GroupName::parse("test.kremvax").unwrap(),
+            subject: "New here".into(),
+            posts: vec![
+                post(1, "nova", 0, "", false),
+                post(2, "s1", 1, "├─ ", true),
+                post(3, "s2", 1, "├─ ", true),
+                post(4, "frankie", 1, "├─ ", false),
+                post(5, "s3", 1, "└─ ", true),
+            ],
+            muted: None,
+            mode: ReadingMode::Collapse,
+        };
+        let out = render_thread(&view, false);
+        assert!(out.contains("test.kremvax, 5 posts, 2 new, 3 from people you don't know\n"));
+        assert!(out.contains("\n├─ (2 posts from people you don't know)\n"));
+        assert!(out.contains("\n├─ frankie  "));
+        assert!(out.contains("\n└─ (1 post from someone you don't know)\n"));
+        assert!(!out.contains("By s1."));
+
+        view.mode = ReadingMode::Trusted;
+        let out = render_thread(&view, false);
+        assert!(out.contains("leaves out the 3 posts from people you don't know"));
+        assert!(!out.contains("people you don't know)"));
+        assert!(out.contains("\n└─ frankie  "));
     }
 
     #[test]

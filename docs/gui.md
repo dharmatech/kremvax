@@ -158,7 +158,16 @@ crossed circle in the thread list; Undo after trusting someone not
 trusted puts the "don't trust" back; and in Settings the depth radio
 buttons (going deeper syncs), Trusted through others with Don't trust
 on each row, and Not trusted with Remove. Trusting a copy of someone
-trusted through Frankie warns with "trusted via Frankie".
+trusted through Frankie warns with "trusted via Frankie". Reading modes
+(step 4) were checked against the sample-bad-actors flood example, with
+Frankie trusted: 704 threads in Show; in Collapse two threads, a line
+for the 702 started by people you don't know (Show lists them, dimmed),
+"+150" beside Replies and crossed-eye counts in the groups list; Nova's
+question with each run as one line in its place, and Show opening a run
+of nine posts tagged "unknown"; Hide leaving Nova, Frankie and Nova's
+thanks, with Show them revealing all 150 and scrolling through them;
+the reading mode changed from Settings moving the switch; and Browse
+counting the hidden posts beside each group and branch.
 
 ## GPUI Kit notes from Phase 2
 

@@ -7,6 +7,7 @@ use nostr_sdk::prelude::RelayUrl;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::reading::ReadingMode;
 use crate::trust::MAX_TRUST_DEPTH;
 
 const HEADER: &str = "\
@@ -18,6 +19,10 @@ const HEADER: &str = "\
 # trust_depth: how far trust spreads through trust lists: 1 is only the
 #   people you trust, 2 (the default) adds the people they trust, and 3,
 #   the most, the people those trust.
+# reading_mode: how posts from people you don't know are shown:
+#   everyone (the default) shows them, collapse folds each run of them
+#   into one line, and trusted leaves them out. People you trust, and the
+#   people they reply to, are always shown.
 ";
 
 /// Settings read from `config.toml`.
@@ -32,6 +37,10 @@ pub struct Config {
     /// to [`MAX_TRUST_DEPTH`]. `None` means the default, 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_depth: Option<u8>,
+    /// How posts by people the user doesn't know are shown (Phase 3
+    /// design, section 8, step 4). `None` means show everyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_mode: Option<ReadingMode>,
 }
 
 impl Config {
@@ -98,13 +107,20 @@ mod tests {
             relays: vec!["wss://relay.example".into(), "ws://127.0.0.1:7777".into()],
             auto_sync: None,
             trust_depth: None,
+            reading_mode: None,
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
         config.auto_sync = Some(false);
         config.trust_depth = Some(3);
+        config.reading_mode = Some(ReadingMode::Collapse);
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("reading_mode = \"collapse\"")
+        );
         assert!(fs::read_to_string(&path).unwrap().starts_with("# Kremvax"));
 
         fs::write(&path, "relays = [\"not a url\"]\n").unwrap();
@@ -116,6 +132,13 @@ mod tests {
             assert!(
                 matches!(Config::load(&path), Err(Error::Config(_))),
                 "{depth}"
+            );
+        }
+        for mode in ["\"strangers\"", "\"Collapse\"", "2"] {
+            fs::write(&path, format!("reading_mode = {mode}\n")).unwrap();
+            assert!(
+                matches!(Config::load(&path), Err(Error::Config(_))),
+                "{mode}"
             );
         }
     }

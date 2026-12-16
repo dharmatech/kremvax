@@ -15,6 +15,7 @@ mod explore;
 pub mod identity;
 pub mod mute;
 pub mod paths;
+pub mod reading;
 pub mod state;
 pub mod store;
 mod sync;
@@ -39,6 +40,7 @@ pub use crate::error::{Error, Result};
 pub use crate::explore::{ScanOptions, ScanReport};
 pub use crate::mute::{Mute, Muted, MutedEntry};
 pub use crate::paths::Paths;
+pub use crate::reading::{ReadingMode, Shown, ThreadLine};
 pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
@@ -46,8 +48,11 @@ pub use crate::view::{
     Author, BrowseList, GroupSummary, PostView, ThreadSummary, ThreadView, Voucher,
 };
 
+use crate::mute::Mutes;
+use crate::reading::Reading;
 use crate::state::State;
 use crate::store::Store;
+use crate::trust::TrustWeb;
 
 /// Shortest id prefix accepted when looking up a post.
 pub const MIN_ID_PREFIX: usize = 4;
@@ -255,16 +260,26 @@ impl Kremvax {
     }
 
     /// Subscribed groups with what is stored locally for each, muted
-    /// threads and posts left out.
+    /// threads and posts, and those the reading mode hides, left out.
     pub async fn groups(&self) -> Result<Vec<GroupSummary>> {
+        let groups = self.subscriptions()?;
+        let mut trees = self.load_groups(&groups).await?;
+        let (web, mutes) = self.standings().await?;
         let mut out = Vec::new();
-        for group in self.subscriptions()? {
-            let mut threads = self.threads(&group).await?;
-            threads.retain(|t| t.muted.is_none());
+        for group in groups {
+            let trees = trees.remove(&group).unwrap_or_default();
+            let threads = self.summaries(&group, &trees, &web, &mutes).await?;
+            let (listed, behind): (Vec<&ThreadSummary>, Vec<&ThreadSummary>) = threads
+                .iter()
+                .filter(|t| t.muted.is_none())
+                .partition(|t| !t.unknown_starter);
             out.push(GroupSummary {
-                threads: threads.len(),
-                posts: threads.iter().map(|t| t.replies + 1).sum(),
-                unread: threads.iter().map(|t| t.unread).sum(),
+                threads: listed.len(),
+                posts: listed.iter().map(|t| t.replies + 1).sum(),
+                unread: listed.iter().map(|t| t.unread).sum(),
+                unknown_threads: behind.len(),
+                unknown_posts: listed.iter().map(|t| t.unknown).sum::<usize>()
+                    + behind.iter().map(|t| t.unknown + 1).sum::<usize>(),
                 group,
             });
         }
@@ -273,39 +288,81 @@ impl Kremvax {
 
     // --- Reading -----------------------------------------------------------
 
-    /// Every thread in `group` that is stored locally, as trees.
-    async fn load_group(&self, group: &GroupName) -> Result<Vec<ThreadTree>> {
-        let mut roots = Vec::new();
-        let mut loose = Vec::new();
-        for event in self.store.group_events(group).await? {
-            match classify(&event) {
-                Some(Post::Thread { group: g }) if &g == group => roots.push(event),
-                Some(Post::LooseReply { group: g, .. }) if &g == group => loose.push(event),
+    /// Every thread stored locally in each of `groups`, as trees, from one
+    /// read of the store.
+    ///
+    /// The store is read once, for every comment, rather than for the
+    /// replies to the threads by their ids: in the store, a query for a
+    /// list of thread ids goes through every comment's tags once for each
+    /// id, which took over a second for a group flooded with 700 threads.
+    async fn load_groups(
+        &self,
+        groups: &[GroupName],
+    ) -> Result<HashMap<GroupName, Vec<ThreadTree>>> {
+        let wanted: HashSet<&GroupName> = groups.iter().collect();
+        let comments = self.store.comments().await?;
+        let mut roots: HashMap<GroupName, Vec<&Event>> = HashMap::new();
+        let mut loose: HashMap<GroupName, Vec<&Event>> = HashMap::new();
+        let mut replies: HashMap<EventId, Vec<&Event>> = HashMap::new();
+        for event in &comments {
+            match classify(event) {
+                Some(Post::Thread { group }) if wanted.contains(&group) => {
+                    roots.entry(group).or_default().push(event);
+                }
+                Some(Post::LooseReply { group, .. }) if wanted.contains(&group) => {
+                    loose.entry(group).or_default().push(event);
+                }
+                Some(Post::Reply { thread, .. }) => replies.entry(thread).or_default().push(event),
                 _ => {}
             }
         }
-        let ids: Vec<EventId> = roots.iter().map(|e| e.id).collect();
-        let mut by_thread: HashMap<EventId, Vec<Event>> = HashMap::new();
-        for event in self.store.replies_to(&ids).await? {
-            if let Some(Post::Reply { thread, .. }) = classify(&event) {
-                by_thread.entry(thread).or_default().push(event);
-            }
-        }
-        Ok(roots
+        Ok(groups
             .iter()
-            .map(|root| {
-                let replies = by_thread.get(&root.id).into_iter().flatten();
-                ThreadTree::build(root, replies.chain(loose.iter()))
+            .map(|group| {
+                let trees = roots
+                    .get(group)
+                    .into_iter()
+                    .flatten()
+                    .map(|root| {
+                        let theirs = replies.get(&root.id).into_iter().flatten().copied();
+                        let strict = loose.get(group).into_iter().flatten().copied();
+                        ThreadTree::build(root, theirs.chain(strict))
+                    })
+                    .collect();
+                (group.clone(), trees)
             })
             .collect())
     }
 
     /// The threads in `group`, most recently active first. Reads only the
-    /// local store. Muted threads are included, marked with why; callers
-    /// leave them out unless asked to show them.
+    /// local store. Muted threads are included, marked with why, and so
+    /// are threads the reading mode moves to the end
+    /// ([`ThreadSummary::unknown_starter`]); callers leave them out, or
+    /// put them behind a line, unless asked to show them.
     pub async fn threads(&self, group: &GroupName) -> Result<Vec<ThreadSummary>> {
-        let mutes = self.mutes()?;
-        let trees = self.load_group(group).await?;
+        let trees = self
+            .load_groups(std::slice::from_ref(group))
+            .await?
+            .remove(group)
+            .unwrap_or_default();
+        let (web, mutes) = self.standings().await?;
+        self.summaries(group, &trees, &web, &mutes).await
+    }
+
+    /// The trust web and the mutes, which decide how people are shown.
+    async fn standings(&self) -> Result<(TrustWeb, Mutes)> {
+        Ok((self.trust_web().await?, self.mutes()?))
+    }
+
+    /// A thread list line for each of `trees`, most recently active first.
+    async fn summaries(
+        &self,
+        group: &GroupName,
+        trees: &[ThreadTree],
+        web: &TrustWeb,
+        mutes: &Mutes,
+    ) -> Result<Vec<ThreadSummary>> {
+        let reading = Reading::new(self.reading_mode(), self.public_key(), web, mutes);
         let events: Vec<&Event> = trees
             .iter()
             .flat_map(|t| t.lines().into_iter().map(|l| &l.node.event))
@@ -317,19 +374,24 @@ impl Kremvax {
             .iter()
             .filter_map(|t| t.get(&t.root).map(|n| &n.event))
             .collect();
-        let names = self.authors(roots.iter().map(|e| e.pubkey)).await?;
+        let names = self
+            .authors_with(web, roots.iter().map(|e| e.pubkey))
+            .await?;
 
         let mut out: Vec<ThreadSummary> = trees
             .iter()
             .map(|tree| {
                 let lines = tree.lines();
                 let root = &lines[0].node.event;
-                let shown: Vec<&Event> = lines
-                    .iter()
-                    .map(|l| &l.node.event)
+                let replies: Vec<&Event> = lines[1..].iter().map(|l| &l.node.event).collect();
+                let judged = reading.judge(root, &replies);
+                let shown: Vec<&Event> = std::iter::once(root)
                     .filter(|e| !mutes.author(&e.pubkey))
+                    .chain(replies.iter().copied().filter(|e| {
+                        !judged.muted.contains(&e.id) && !judged.hidden.contains(&e.id)
+                    }))
                     .collect();
-                let shown_replies = shown.iter().filter(|e| e.id != root.id).count();
+                let muted = mutes.thread(root);
                 ThreadSummary {
                     id: root.id,
                     group: group.clone(),
@@ -345,10 +407,12 @@ impl Kremvax {
                     } else {
                         display_subject(root)
                     },
-                    replies: shown_replies,
+                    replies: shown.iter().filter(|e| e.id != root.id).count(),
                     unread: shown.iter().filter(|e| !read.contains(&e.id)).count(),
-                    hidden: tree.len() - 1 - shown_replies,
-                    muted: mutes.thread(root),
+                    hidden: judged.muted.len(),
+                    unknown: judged.hidden.len(),
+                    muted,
+                    unknown_starter: muted.is_none() && judged.starter_hidden,
                 }
             })
             .collect();
@@ -384,9 +448,13 @@ impl Kremvax {
         let read = self.state.read_among(&ids)?;
         let pending = self.state.outbox_ids()?;
         let deleted = self.deleted_among(&events).await?;
-        let names = self.authors(events.iter().map(|e| e.pubkey)).await?;
-        let mutes = self.mutes()?;
+        let (web, mutes) = self.standings().await?;
+        let names = self
+            .authors_with(&web, events.iter().map(|e| e.pubkey))
+            .await?;
         let me = self.public_key();
+        let reading = Reading::new(self.reading_mode(), me, &web, &mutes);
+        let known = reading.known(&events);
         let subject = if deleted.contains(&root.id) {
             "(deleted)".to_string()
         } else {
@@ -399,6 +467,8 @@ impl Kremvax {
                 let event = &line.node.event;
                 let is_deleted = deleted.contains(&event.id);
                 let muted = mutes.author(&event.pubkey);
+                // The first post is shown: it is what was opened.
+                let hidden = line.depth > 0 && reading.hides(&event.pubkey, &known);
                 let changed_subject = match subject_tag(event) {
                     Some(s) if line.depth > 0 && !is_deleted && s != subject => Some(s.to_string()),
                     _ => None,
@@ -413,10 +483,11 @@ impl Kremvax {
                     changed_subject,
                     body: (!is_deleted).then(|| event.content.clone()),
                     missing_parent: line.node.missing_parent,
-                    unread: !read.contains(&event.id) && !muted,
+                    unread: !read.contains(&event.id) && !muted && !hidden,
                     mine: event.pubkey == me,
                     pending: pending.contains(&event.id),
                     muted,
+                    hidden,
                 }
             })
             .collect();
@@ -427,6 +498,7 @@ impl Kremvax {
             subject,
             posts,
             muted: mutes.thread(&root),
+            mode: reading.mode,
         })
     }
 
@@ -482,8 +554,17 @@ impl Kremvax {
         &self,
         pubkeys: impl IntoIterator<Item = PublicKey>,
     ) -> Result<HashMap<PublicKey, Author>> {
-        let pubkeys: HashSet<PublicKey> = pubkeys.into_iter().collect();
         let web = self.trust_web().await?;
+        self.authors_with(&web, pubkeys).await
+    }
+
+    /// [`Kremvax::authors`], with the trust web already worked out.
+    async fn authors_with(
+        &self,
+        web: &TrustWeb,
+        pubkeys: impl IntoIterator<Item = PublicKey>,
+    ) -> Result<HashMap<PublicKey, Author>> {
+        let pubkeys: HashSet<PublicKey> = pubkeys.into_iter().collect();
         // Everyone trusted too, for their names: the people trust came
         // through are named, and copies of anyone trusted are flagged.
         let mut wanted = pubkeys.clone();

@@ -1,11 +1,12 @@
 //! Plain data for screens: what the CLI prints and the GUI will draw.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kremvax_core::{GroupName, GroupNode};
 use nostr_sdk::prelude::*;
 
 use crate::mute::Muted;
+use crate::reading::ReadingMode;
 
 /// Longest profile name shown.
 const MAX_NAME_CHARS: usize = 40;
@@ -228,13 +229,20 @@ pub(crate) fn one_line(text: &str, max: usize) -> String {
 }
 
 /// A subscribed group and how much is in it locally, muted threads and
-/// posts left out.
+/// posts, and those the reading mode hides, left out.
 #[derive(Debug, Clone)]
 pub struct GroupSummary {
     pub group: GroupName,
     pub threads: usize,
     pub posts: usize,
     pub unread: usize,
+    /// Threads the reading mode moves behind the line at the end of the
+    /// thread list: started by people the user doesn't know, with nothing
+    /// else to show.
+    pub unknown_threads: usize,
+    /// Posts the reading mode hides: those threads, and replies by people
+    /// the user doesn't know in the others.
+    pub unknown_posts: usize,
 }
 
 /// What Browse shows: the groups with posts stored locally, and the
@@ -250,6 +258,14 @@ pub struct BrowseList {
     pub other_clients: Vec<GroupNode>,
     /// The groups you subscribe to.
     pub subscribed: BTreeSet<GroupName>,
+    /// The reading mode the counts below were made for.
+    pub mode: ReadingMode,
+    /// For each group, how many of its posts the reading mode hides (as
+    /// [`GroupSummary::unknown_posts`]). Groups where it hides none are
+    /// left out. The activity counts include them: Browse is for finding
+    /// groups, and in a group nobody you know posts in, everyone is
+    /// unknown.
+    pub unknown: BTreeMap<GroupName, usize>,
 }
 
 impl BrowseList {
@@ -267,6 +283,15 @@ impl BrowseList {
     pub fn is_empty(&self) -> bool {
         self.groups.is_empty() && self.other_clients.is_empty()
     }
+
+    /// How many posts the reading mode hides in `node` and every group
+    /// under it.
+    pub fn unknown_in(&self, node: &GroupNode) -> usize {
+        node.walk()
+            .into_iter()
+            .map(|n| self.unknown.get(&n.group).copied().unwrap_or(0))
+            .sum()
+    }
 }
 
 /// One line of a newsreader-style thread list.
@@ -280,16 +305,25 @@ pub struct ThreadSummary {
     pub last_post_at: Timestamp,
     /// The thread's subject (spec section 5.5).
     pub subject: String,
-    /// Replies, apart from those by muted authors.
+    /// Replies, apart from those by muted authors and those the reading
+    /// mode hides.
     pub replies: usize,
     /// Posts in the thread not yet read, the first post included and
-    /// posts by muted authors left out.
+    /// posts by muted authors, or hidden by the reading mode, left out.
     pub unread: usize,
     /// Replies by muted authors. They don't count as replies or unread,
     /// and don't move the thread up the list.
     pub hidden: usize,
+    /// Replies the reading mode hides: by people the user doesn't know.
+    /// Like muted replies, they don't count as replies or unread, and
+    /// don't move the thread up the list.
+    pub unknown: usize,
     /// Why the thread is hidden from thread lists, if it is.
     pub muted: Option<Muted>,
+    /// The reading mode moves the thread behind a line at the end of
+    /// thread lists: someone the user doesn't know started it, and no
+    /// reply is left to show. Never set for a muted thread.
+    pub unknown_starter: bool,
 }
 
 /// A whole thread, ready to draw.
@@ -303,6 +337,9 @@ pub struct ThreadView {
     /// Why the thread is hidden from thread lists, if it is. Its posts are
     /// shown all the same when it is opened.
     pub muted: Option<Muted>,
+    /// The reading mode the thread was read in; [`ThreadView::lines`]
+    /// shows it that way.
+    pub mode: ReadingMode,
 }
 
 impl ThreadView {
@@ -337,6 +374,11 @@ pub struct PostView {
     /// place in the tree, with the body still here for showing on request.
     /// Never unread.
     pub muted: bool,
+    /// Hidden by the reading mode: written by someone the user doesn't
+    /// know (not trusted, and not replied to by the user or anyone they
+    /// trust in this thread). The body is still here for showing on
+    /// request. Never unread, and never set on the thread's first post.
+    pub hidden: bool,
 }
 
 impl PostView {

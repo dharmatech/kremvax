@@ -25,8 +25,9 @@ discussions in the graphical client or the command-line tool, read
 offline, and sync through public relays or your own. New in Phase 3:
 browse the groups on your relays, with how active each one is, and look
 inside a group before subscribing; mute a person or a thread; mark the
-people you trust, and the people they trust in turn; and mark people
-you don't trust. The library has been tested against rust-nostr's relay, khatru, and the strfry relays
+people you trust, and the people they trust in turn; mark people you
+don't trust; and choose a reading mode that collapses or hides the
+posts of people you don't know. The library has been tested against rust-nostr's relay, khatru, and the strfry relays
 nos.lol and relay.primal.net
 ([docs/relay-testing.md](docs/relay-testing.md)).
 
@@ -53,15 +54,18 @@ Good to know before you start:
 - **Posts are public.** On the default relays, nos.lol and
   relay.primal.net, anyone can read what you post. `kremvax delete` asks
   relays to drop a post, but copies may survive.
-- **Muting and trust, but no spam filtering yet.** You can mute a
-  person or a thread; muting is kept on your computer and publishes
-  nothing. You can also trust people, which marks their posts; your
-  trust list is public (a NIP-51 follow set, never your kind 3 follow
-  list), so that trust spreads: by default Kremvax also marks the
-  people on the trust lists of the people you trust. Marking someone as
-  not trusted is kept on your computer. Trust doesn't hide or show
-  anything yet: reading modes, which deal with one person using many
-  keys, come next ([docs/phase-3-design.md](docs/phase-3-design.md),
+- **Muting, trust and reading modes, but no spam filtering on the
+  relays.** You can mute a person or a thread; muting is kept on your
+  computer and publishes nothing. You can also trust people, which
+  marks their posts; your trust list is public (a NIP-51 follow set,
+  never your kind 3 follow list), so that trust spreads: by default
+  Kremvax also marks the people on the trust lists of the people you
+  trust. Marking someone as not trusted is kept on your computer. The
+  reading mode decides what you see of everyone else: show everyone
+  (the default), collapse the people you don't know, or show only the
+  people you trust and the people they reply to. That is the answer to
+  one person with a thousand keys: a thousand new keys are a thousand
+  people you don't know ([docs/phase-3-design.md](docs/phase-3-design.md),
   section 8).
 - **Where to post.** Talk about Kremvax itself in `nostr.apps.kremvax`:
   groups about Nostr go under `nostr`, and the systems built on it under
@@ -150,7 +154,15 @@ screen says so; to stay private, remove them and add
   posts you haven't read, a check mark the people you trust, and a
   crossed circle the people you don't.
   Threads you muted, or started by someone you muted, wait behind a line
-  at the end that shows them.
+  at the end that shows them. Above the list, **People you don't know:
+  Show, Collapse, Hide** is the reading mode. Collapse folds each run
+  of posts by people you don't know into one line with **Show**; Hide
+  leaves them out, and the thread's header counts them, with **Show
+  them**. People you trust, and the people they (or you) reply to in a
+  thread, are always shown, so a newcomer someone answered stays. In
+  both, threads started by people you don't know wait behind a line at
+  the end of the list, a number beside Replies counts what is hidden,
+  and a crossed eye in the groups list and in Browse counts it too.
 - **The thread** (right): the whole discussion as a tree. Posts are
   marked read as they scroll into view. A reply that changes the subject
   shows the new one; a deleted post keeps its place as a placeholder;
@@ -168,9 +180,9 @@ screen says so; to stay private, remove them and add
   shrink to one line that keeps its place, with **Show**. The notice at
   the top can undo a trust, a don't-trust or a mute.
   Settings lists everyone you trust, with a field to paste the `npub`
-  someone gave you; how far trust spreads (1, 2 or 3 hops); everyone
-  you trust through others, each with **Don't trust**; the people you
-  don't trust; and everything you muted.
+  someone gave you; how far trust spreads (1, 2 or 3 hops); the reading
+  mode; everyone you trust through others, each with **Don't trust**;
+  the people you don't trust; and everything you muted.
 - **New thread** and **Reply** open a form in the right-hand column. A
   reply starts with the post it answers quoted.
 - **Sync** sends what you wrote and fetches new posts. The client also
@@ -221,6 +233,21 @@ the bad vouch, Frankie vouches for Gale and for Rex, a troll whose own
 list vouches for two sock puppets. Trust Frankie, and Rex is marked
 "via Frankie"; don't trust Rex, and Rex and the puppets lose the mark
 while Gale keeps it.
+
+The flood shows reading modes: a thousand new keys each post once, 700
+of them starting threads in `test.kremvax` and the rest replying in the
+threads already on the relay. Nova, a newcomer, asks a question there
+that the flood piles into, and Frankie (the same Frankie as in the bad
+vouch: the people in these scenarios keep their keys) answers:
+
+```sh
+cargo run -p kremvax-client --example sample-bad-actors -- flood ws://127.0.0.1:7777
+```
+
+Trust Frankie and sync, then switch the reading mode. Collapse turns
+each run of the flood into one line and moves its threads to the end;
+Hide leaves only Frankie, Nova and the people Frankie vouches for. Nova
+stays in both, because Frankie answered them.
 
 These examples refuse any relay that isn't on your machine: never point
 simulated spam at a public relay.
@@ -282,7 +309,6 @@ can pick the right one. Trusting someone who goes by the same name as
 someone you already trust warns you, with both keys. Your trust list is
 public: `sync` publishes it to your relays as a NIP-51 follow set (kind
 30000, `d` tag `kremvax-trust`), never as your kind 3 follow list.
-Trust only marks people for now; it doesn't hide or show anything.
 
 Trust spreads through trust lists. At trust depth 2, the default, the
 people on the trust lists of the people you trust are marked too, as
@@ -304,6 +330,23 @@ kremvax untrust npub1...
 kremvax trust-depth 3                      # 1, 2 (the default) or 3
 kremvax distrust 7f3e78f7                  # undo a bad vouch, privately
 kremvax undistrust npub1...
+```
+
+The reading mode decides what you see of the people you don't know:
+everyone but the people you trust, within your trust depth, and the
+people they or you replied to in that thread. `everyone`, the default,
+shows them. `collapse` folds each run of their posts in a thread into
+one line, such as `(3 posts from people you don't know)`, and `trusted`
+leaves them out. In both, the threads they start aren't listed but
+counted, `threads` counts the replies hidden in a HIDDEN column, and
+`groups` and `browse` say how many posts are hidden. People you chose
+not to trust count as people you don't know, even where someone you
+trust replied to them. The mode is kept in `config.toml`
+(`reading_mode`):
+
+```sh
+kremvax reading-mode                       # the mode, and what it does
+kremvax reading-mode collapse              # everyone, collapse or trusted
 ```
 
 To try this with a friend before inviting anyone, keep two identities
