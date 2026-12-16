@@ -61,6 +61,18 @@ const THREAD_ROW: f32 = 30.0;
 const RECENT_DAYS: u64 = 30;
 /// Indentation per level of the Browse tree.
 const BROWSE_INDENT: f32 = 16.0;
+/// The narrowest the three columns get, whether the window is narrowed
+/// or a divider dragged. Together they make the window's minimum width
+/// (900, in lib.rs), so all three always fit. The groups column keeps
+/// the Subscribed/Browse switch whole, and a name like
+/// nostr.apps.kremvax with its count.
+const GROUPS_MIN_WIDTH: f32 = 220.0;
+/// The thread list's From, Replies and Latest columns take 310 of this,
+/// leaving the subject some room.
+const THREADS_MIN_WIDTH: f32 = 380.0;
+/// Room for a post's header line: picture, name, date, "new", Reply and
+/// the menu.
+const THREAD_MIN_WIDTH: f32 = 300.0;
 
 pub struct Workspace {
     backend: Backend,
@@ -2066,9 +2078,23 @@ impl Render for Workspace {
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("columns")
-                        .child(resizable_panel().size(px(240.)).child(groups))
-                        .child(resizable_panel().size(px(520.)).child(threads))
-                        .child(resizable_panel().child(right)),
+                        .child(
+                            resizable_panel()
+                                .size(px(240.))
+                                .size_range(px(GROUPS_MIN_WIDTH)..Pixels::MAX)
+                                .child(groups),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size(px(520.))
+                                .size_range(px(THREADS_MIN_WIDTH)..Pixels::MAX)
+                                .child(threads),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(px(THREAD_MIN_WIDTH)..Pixels::MAX)
+                                .child(right),
+                        ),
                 ),
             )
             .children(details)
