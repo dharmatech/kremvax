@@ -12,9 +12,21 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// Where [`Paths::standard`] keeps the files, written for help text.
+    #[cfg(target_os = "macos")]
+    pub const STANDARD_PLACES: &str = "~/Library/Application Support/kremvax";
+    /// Where [`Paths::standard`] keeps the files, written for help text.
+    #[cfg(windows)]
+    pub const STANDARD_PLACES: &str = r"%APPDATA%\kremvax";
+    /// Where [`Paths::standard`] keeps the files, written for help text.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    pub const STANDARD_PLACES: &str = "~/.config/kremvax and ~/.local/share/kremvax";
+
     /// The usual per-user places. On Linux these are
     /// `~/.config/kremvax/config.toml` and `~/.local/share/kremvax/`,
-    /// following `XDG_CONFIG_HOME` and `XDG_DATA_HOME` when set.
+    /// following `XDG_CONFIG_HOME` and `XDG_DATA_HOME` when set. On macOS
+    /// both are in `~/Library/Application Support/kremvax/`, and on Windows
+    /// in `%APPDATA%\kremvax\`.
     pub fn standard() -> Option<Self> {
         Some(Self {
             config_file: dirs::config_dir()?.join("kremvax").join("config.toml"),

@@ -104,9 +104,6 @@ copy a name: when you trust someone, check their npub.
 header lines (Group:, Subject:), a blank line, then the body. With
 --file, the draft is read from PATH instead (- for standard input), and
 the GROUP of `post` stands in for a missing Group: header.
-
-Files live in ~/.config/kremvax and ~/.local/share/kremvax. With --home
-DIR or KREMVAX_HOME=DIR, everything is kept under DIR instead.
 ";
 
 /// A failure, and whether it was the command line's fault.
@@ -219,6 +216,11 @@ async fn run(mut args: Vec<String>) -> Res {
         || take_flag(&mut args, "--help")
     {
         print!("{USAGE}");
+        println!(
+            "\nFiles live in {}.\n\
+             With --home DIR or KREMVAX_HOME=DIR, everything is kept under DIR instead.",
+            Paths::STANDARD_PLACES
+        );
         return Ok(());
     }
     let command = args.remove(0);
