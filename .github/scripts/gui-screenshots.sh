@@ -33,12 +33,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# What the machine says about its displays and graphics, to explain a
-# blank or missing window.
-if command -v system_profiler >/dev/null; then
-    system_profiler SPDisplaysDataType >"$out/displays.txt" 2>&1 || true
-fi
-
 "$bin/examples/local-relay" "$port" >"$out/relay.log" 2>&1 &
 pids+=($!)
 for _ in $(seq 50); do
