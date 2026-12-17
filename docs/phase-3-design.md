@@ -776,8 +776,10 @@ How step 2 keeps and publishes it:
   to it (NIP-01 keeps the lower id).
 - **Replaced, not merged.** A list published from another computer with
   the same key is overwritten. Merging lists across devices belongs
-  with section 4.2. Kremvax can't use an existing key yet, so this only
-  happens if a key file is copied by hand.
+  with section 4.2. An imported key (spec section 8) is the exception:
+  the trust list can't change until a sync has fetched the version
+  already on relays, and that sync takes it on. After that, a list
+  published from another computer is overwritten as above.
 - **Profiles of trusted people are fetched at every sync,** so someone
   trusted by a pasted `npub` is named before they post in a group you
   follow.

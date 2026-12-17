@@ -23,6 +23,14 @@ Getting started:
   init [--relay URL]...       Create your identity and config. Without
                               --relay, it uses public relays (nos.lol,
                               relay.primal.net)
+  init --import [--relay URL]...
+                              Use a key you already have from another
+                              Nostr client: give its secret key (nsec1...
+                              or hex) on standard input, typed or pasted
+                              at the prompt or piped in, never as an
+                              argument. Then fetches your profile and trust
+                              list, which Kremvax won't change before it
+                              has them
   whoami                      Show your public key (npub)
   relays                      List your relays
   relay add URL               Add a relay
@@ -221,8 +229,21 @@ async fn run(mut args: Vec<String>) -> Res {
             .iter()
             .map(|r| config::parse_relay_url(r))
             .collect::<Result<Vec<_>, _>>()?;
+        let import = take_flag(&mut args, "--import");
+        if import && !args.is_empty() && !args.iter().any(|a| a.starts_with("--")) {
+            // Don't repeat the argument: it may be the key.
+            return usage(
+                "give the key on standard input, not as an argument: a key on the \
+                 command line is kept in your shell history and other users can \
+                 see it while the command runs",
+            );
+        }
         positional(args, [])?;
-        return init(paths, &relays).await;
+        return if import {
+            import_key(paths, &relays).await
+        } else {
+            init(paths, &relays).await
+        };
     }
 
     let k = Kremvax::open(paths).await?;
@@ -404,18 +425,118 @@ async fn run(mut args: Vec<String>) -> Res {
 
 async fn init(paths: Paths, relays: &[kremvax_client::RelayUrl]) -> Res {
     let k = Kremvax::init(paths, relays).await?;
-    let p = k.paths();
     println!("Created a new identity.");
     println!();
+    print_identity(&k, "only you can read it; keep a backup");
+    next_steps(&k, relays);
+    Ok(())
+}
+
+/// `init --import`: set up an identity with a key from another client.
+async fn import_key(paths: Paths, relays: &[kremvax_client::RelayUrl]) -> Res {
+    if paths.has_identity() {
+        // Say so before asking for the key.
+        return Err(kremvax_client::Error::AlreadyInitialized(paths.secret_key_file()).into());
+    }
+    let secret = read_secret_key()?;
+    let k = Kremvax::import(paths, &secret, relays).await?;
+    drop(secret);
+    println!("Using the key you gave.");
+    println!();
+    print_identity(&k, "a copy only you can read");
+    println!("Check that this is your public key. If it isn't, you gave another key:");
+    println!(
+        "remove {} and run `kremvax init --import` again.",
+        k.paths().secret_key_file().display()
+    );
+    println!();
+    println!("Fetching your profile and trust list from your relays...");
+    let synced = k.sync().await;
+    if k.own_events_fetched()? {
+        match k.profile(&k.public_key()).await? {
+            Some(p) => {
+                let name = p.display_name.or(p.name).unwrap_or_default();
+                println!("Found your profile: {}", clean(&name));
+            }
+            None => println!(
+                "No profile found on these relays. Set one with: kremvax profile set --name NAME"
+            ),
+        }
+        let trusted = k.trusted().await?.len();
+        if trusted > 0 {
+            let people = if trusted == 1 {
+                "1 person".to_string()
+            } else {
+                format!("{trusted} people")
+            };
+            println!("Found your trust list: {people} (see `kremvax trusted`)");
+        }
+    } else {
+        if let Err(e) = synced {
+            println!("  {}", clean(&e.to_string()));
+        }
+        println!("No relay answered. Until a sync reaches one, Kremvax won't change your");
+        println!("profile or trust list, since that would replace the versions there.");
+        println!("Reading and posting work as usual.");
+    }
+    println!();
+    next_steps(&k, relays);
+    Ok(())
+}
+
+/// Read a secret key from standard input: from a prompt that hides what
+/// is typed, on a terminal, or else the first line that isn't blank.
+fn read_secret_key() -> Res<String> {
+    let mut stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        let mut text = String::new();
+        stdin.by_ref().take(64 * 1024).read_to_string(&mut text)?;
+        let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+        return Ok(line.to_string());
+    }
+    let hidden = set_echo(false);
+    if hidden {
+        eprint!("Secret key (nsec1... or hex; it won't show as you type or paste): ");
+    } else {
+        eprint!("Secret key (nsec1... or hex): ");
+    }
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    let read = stdin.read_line(&mut line);
+    if hidden {
+        set_echo(true);
+        eprintln!();
+    }
+    read?;
+    Ok(line)
+}
+
+/// Turn the terminal's echo on or off with `stty`. Returns whether it
+/// worked.
+fn set_echo(on: bool) -> bool {
+    Command::new("stty")
+        .arg(if on { "echo" } else { "-echo" })
+        .stdin(std::process::Stdio::inherit())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The new identity's key, files and relays.
+fn print_identity(k: &Kremvax, key_note: &str) {
+    let p = k.paths();
     println!("  Public key:  {}", k.npub());
     println!(
-        "  Secret key:  {} (only you can read it; keep a backup)",
+        "  Secret key:  {} ({key_note})",
         p.secret_key_file().display()
     );
     println!("  Config:      {}", p.config_file.display());
     let list: Vec<String> = k.relays().iter().map(|r| r.to_string()).collect();
     println!("  Relays:      {}", list.join(", "));
     println!();
+}
+
+/// What to do after `init`.
+fn next_steps(k: &Kremvax, relays: &[kremvax_client::RelayUrl]) {
     if relays.is_empty() && k.relays() == kremvax_client::default_relays() {
         println!("These are public relays: anyone can read what you post to them.");
         println!("To use your own relays, edit the list with `kremvax relay add` and");
@@ -430,7 +551,6 @@ async fn init(paths: Paths, relays: &[kremvax_client::RelayUrl]) -> Res {
     }
     println!("  kremvax subscribe comp.lang.lisp");
     println!("  kremvax sync");
-    Ok(())
 }
 
 async fn groups(k: &Kremvax) -> Res {
@@ -490,7 +610,7 @@ async fn sync(k: &Kremvax) -> Res {
     }
     print_relays(&report.relays);
     if k.subscriptions()?.is_empty() {
-        println!("You are not subscribed to any groups, so nothing was fetched.");
+        println!("You are not subscribed to any groups, so no posts were fetched.");
     }
     if report.relays.iter().all(|r| !r.connected) {
         return fail("no relay could be reached");

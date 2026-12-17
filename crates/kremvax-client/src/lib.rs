@@ -42,7 +42,7 @@ pub use crate::mute::{Mute, Muted, MutedEntry};
 pub use crate::paths::Paths;
 pub use crate::reading::{ReadingMode, Shown, ThreadLine};
 pub use crate::state::{OutboxEntry, SyncPosition};
-pub use crate::sync::{RelayReport, SyncOptions, SyncReport};
+pub use crate::sync::{RelayReport, SyncOptions, SyncReport, lookup_profile};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{
     Author, BrowseList, GroupSummary, PostView, ThreadSummary, ThreadView, Voucher,
@@ -117,6 +117,28 @@ impl Kremvax {
     /// empty and the config lists none, the identity starts with
     /// [`DEFAULT_RELAYS`].
     pub async fn init(paths: Paths, relays: &[RelayUrl]) -> Result<Self> {
+        Self::start(paths, relays, Keys::generate(), false).await
+    }
+
+    /// Set up an identity with a key the user already has, from another
+    /// Nostr client: `secret` is the key as they pasted it or read it from
+    /// a file (see [`identity::parse_secret_key`]). Otherwise as
+    /// [`Kremvax::init`]. Nothing is written if `secret` is not a key.
+    ///
+    /// The key may already have a profile and a trust list on relays, and
+    /// publishing either replaces the whole event. So until a sync has
+    /// fetched them ([`Kremvax::own_events_fetched`]), changing the profile
+    /// or the trust list fails with [`Error::OwnEventsNotFetched`]. That
+    /// sync takes on the trust list it finds.
+    pub async fn import(paths: Paths, secret: &str, relays: &[RelayUrl]) -> Result<Self> {
+        let keys = identity::parse_secret_key(secret)?;
+        Self::start(paths, relays, keys, true).await
+    }
+
+    /// Write the config and the key file, then open the identity.
+    /// `imported` marks the user's own events as still to be fetched,
+    /// before the key file is written, so a key is never there unmarked.
+    async fn start(paths: Paths, relays: &[RelayUrl], keys: Keys, imported: bool) -> Result<Self> {
         let key_file = paths.secret_key_file();
         if key_file.exists() {
             return Err(Error::AlreadyInitialized(key_file));
@@ -135,7 +157,8 @@ impl Kremvax {
             }
         }
         config.save(&paths.config_file)?;
-        let keys = identity::create(&key_file)?;
+        State::open(&paths.state_db())?.set_own_events_unfetched(imported)?;
+        identity::save(&key_file, &keys)?;
         Self::open_with(paths, keys, config).await
     }
 
@@ -185,6 +208,23 @@ impl Kremvax {
         self.public_key()
             .to_bech32()
             .unwrap_or_else(|_| self.public_key().to_hex())
+    }
+
+    /// Whether the user's own profile and trust list can be changed: true
+    /// for a key made here, and for an imported key once a sync has
+    /// fetched them from at least one relay (see [`Kremvax::import`]).
+    pub fn own_events_fetched(&self) -> Result<bool> {
+        Ok(!self.state.own_events_unfetched()?)
+    }
+
+    /// Fail with [`Error::OwnEventsNotFetched`] unless
+    /// [`Kremvax::own_events_fetched`].
+    pub(crate) fn check_own_events_fetched(&self) -> Result<()> {
+        if self.own_events_fetched()? {
+            Ok(())
+        } else {
+            Err(Error::OwnEventsNotFetched)
+        }
     }
 
     /// The configured relays, in config order.
@@ -782,8 +822,11 @@ impl Kremvax {
         Ok(request)
     }
 
-    /// Change the user's profile (kind 0, spec section 4.6).
+    /// Change the user's profile (kind 0, spec section 4.6), starting from
+    /// the newest version stored here, so fields Kremvax doesn't edit,
+    /// such as `nip05` or `lud16`, are kept.
     pub async fn set_profile(&self, update: &ProfileUpdate) -> Result<Event> {
+        self.check_own_events_fetched()?;
         let mut profile = self.profile(&self.public_key()).await?.unwrap_or_default();
         let set = |field: &mut Option<String>, value: &Option<String>| {
             if let Some(v) = value {

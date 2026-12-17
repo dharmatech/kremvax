@@ -32,6 +32,13 @@ thread in three resizable columns, with a status line underneath. The
 right-hand column also holds the compose form (`compose.rs`) and settings
 (`settings.rs`).
 
+The first-run screen makes a new key, or takes a key from another
+client: pasted into a masked field, or read from a file picked in the
+desktop's file chooser (its first line that isn't blank). As soon as the
+text is a key, it shows the key's npub and looks up its profile on the
+relays listed (`lookup_profile`), before anything is saved. Errors about
+the key never repeat it.
+
 ### Browse (Phase 3a)
 
 The left column switches between **Subscribed** and **Browse**. Browse
@@ -216,3 +223,7 @@ counting the hidden posts beside each group and branch.
 - Background sync every five minutes was not watched running; the timer
   code is small, and syncs at startup and after posting were seen.
 - Windows and Mac (Phase 5).
+- **Choose file…** on the first-run screen was not tried: under the
+  private Xwayland used for screenshots, the desktop portal's file
+  chooser would open on the desktop instead. Reading the chosen file has
+  a unit test, and pasting was seen working.

@@ -25,7 +25,11 @@
 //! one received, until a response comes back smaller.
 //!
 //! Afterwards, sync fetches threads and parents that new replies point to
-//! but that are not stored. Then it fetches the trust lists that trust
+//! but that are not stored. Then it fetches the user's own profile and
+//! trust list, which may have changed elsewhere: after a key is imported,
+//! the first relay to answer both lets the user change them (see
+//! [`Kremvax::import`]), and the trust list found is taken on. Then it
+//! fetches the trust lists that trust
 //! spreads through (Phase 3 design, section 8, step 3), a hop at a time:
 //! the lists of everyone within the trust depth minus one hop, so at
 //! depth 2 the lists of the people the user trusts. Last, it fetches the
@@ -134,6 +138,56 @@ impl RelayReport {
     }
 }
 
+/// The newest profile `relays` have for `pubkey`, without an identity or
+/// a store: to show whose key the user is about to import. `Ok(None)` if
+/// a relay was reached but no profile came back; an error if no relay
+/// could be reached.
+pub async fn lookup_profile(
+    relays: &[RelayUrl],
+    pubkey: PublicKey,
+    timeout: Duration,
+) -> Result<Option<Metadata>> {
+    if relays.is_empty() {
+        return Err(Error::NoRelays);
+    }
+    let client = Client::default();
+    for url in relays {
+        client.add_relay(url.clone()).await?;
+    }
+    let attempt = client.try_connect().timeout(timeout).await;
+    if attempt.success.is_empty() {
+        client.shutdown().await;
+        return Err(Error::Relay("could not reach any of the relays".into()));
+    }
+    // Each relay that connected on its own, as sync does, so one that
+    // didn't can't hold up or fail the others.
+    let filter = profiles_filter(&[pubkey]);
+    let mut events = Vec::new();
+    let mut last_error = None;
+    let mut answered = false;
+    for url in attempt.success.keys() {
+        let request = client
+            .fetch_events(ReqTarget::single(url, [filter.clone()]))
+            .timeout(timeout);
+        match request.await {
+            Ok(found) => {
+                answered = true;
+                events.extend(found);
+            }
+            Err(e) => last_error = Some(e),
+        }
+    }
+    client.shutdown().await;
+    if let (false, Some(e)) = (answered, last_error) {
+        return Err(e.into());
+    }
+    Ok(events
+        .into_iter()
+        .filter(|e| e.verify().is_ok() && filter.match_event(e, MatchEventOptions::new()))
+        .max_by_key(|e| e.created_at)
+        .and_then(|e| Metadata::from_json(&e.content).ok()))
+}
+
 impl Kremvax {
     /// Sync with the default options.
     pub async fn sync(&self) -> Result<SyncReport> {
@@ -205,6 +259,8 @@ impl Kremvax {
             };
             pass.fetch_groups().await?;
         }
+        self.fetch_own_events(client, opts, &mut report.relays)
+            .await?;
         // Everyone trusted, so they are named even when they were trusted
         // by key or through others and have posted nothing here yet, and
         // the people the user chose not to trust, for the same reason.
@@ -215,6 +271,45 @@ impl Kremvax {
         new_authors.extend(self.state.distrusts()?.into_iter().map(|(pk, _)| pk));
         self.fetch_profiles(client, opts, &mut report.relays, new_authors)
             .await
+    }
+
+    /// Fetch the user's own profile and trust list from every connected
+    /// relay. If they were still to be fetched (after an import) and a
+    /// relay answered both queries in full, take on the trust list found
+    /// and allow changes from now on.
+    async fn fetch_own_events(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        relays: &mut [RelayReport],
+    ) -> Result<()> {
+        let me = [self.public_key()];
+        let filters = [profiles_filter(&me), trust::trust_list_filter(&me)];
+        let mut answered = false;
+        let mut ignored = HashSet::new();
+        for relay_report in relays.iter_mut().filter(|r| r.connected) {
+            let url = relay_report.url.clone();
+            let mut pass = RelayPass {
+                kremvax: self,
+                client,
+                url: &url,
+                opts,
+                report: relay_report,
+                new_authors: &mut ignored,
+            };
+            let mut complete = true;
+            for filter in &filters {
+                let (events, finished) = pass.fetch(filter.clone()).await;
+                complete &= finished;
+                pass.accept(events).await?;
+            }
+            answered |= complete;
+        }
+        if answered && self.state.own_events_unfetched()? {
+            self.take_on_own_trust_list().await?;
+            self.state.set_own_events_unfetched(false)?;
+        }
+        Ok(())
     }
 
     /// Fetch the trust lists that trust spreads through, a hop at a time:

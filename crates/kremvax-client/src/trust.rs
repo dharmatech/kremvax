@@ -14,6 +14,11 @@
 //! a list published from another computer with the same key is replaced,
 //! not merged (merging lists across devices is section 4.2).
 //!
+//! The exception is a key just imported ([`Kremvax::import`]): its list
+//! may already be on relays, from Kremvax on another computer. The trust
+//! list can't change until a sync has fetched it, and that sync takes on
+//! the list it finds ([`Kremvax::take_on_own_trust_list`]).
+//!
 //! Trust spreads through the trust lists of trusted people, as far as the
 //! trust depth goes (step 3): at depth 1 only the people the user trusts
 //! are trusted, at depth 2 (the default) also the people on their lists,
@@ -217,6 +222,7 @@ impl Kremvax {
         if pubkey == self.public_key() {
             return Err(Error::TrustSelf);
         }
+        self.check_own_events_fetched()?;
         self.state.undistrust(&pubkey)?;
         let changed = self.state.trust(&pubkey)?;
         if changed {
@@ -228,6 +234,7 @@ impl Kremvax {
     /// Stop trusting a person, and queue the new trust list for the next
     /// sync. Returns false, publishing nothing, if they were not trusted.
     pub async fn untrust(&self, pubkey: PublicKey) -> Result<bool> {
+        self.check_own_events_fetched()?;
         let changed = self.state.untrust(&pubkey)?;
         if changed {
             self.publish_trust_list().await?;
@@ -244,6 +251,10 @@ impl Kremvax {
     pub async fn distrust(&self, pubkey: PublicKey) -> Result<bool> {
         if pubkey == self.public_key() {
             return Err(Error::DistrustSelf);
+        }
+        if self.state.trusts()?.iter().any(|(pk, _)| *pk == pubkey) {
+            // Taking them off the trust list publishes it.
+            self.check_own_events_fetched()?;
         }
         let changed = self.state.distrust(&pubkey)?;
         if self.state.untrust(&pubkey)? {
@@ -393,11 +404,32 @@ impl Kremvax {
         Ok(same.iter().map(|pk| authors[pk].clone()).collect())
     }
 
-    /// The user's trust list as last published from here, if it ever was.
+    /// The newest version of the user's trust list stored here: as last
+    /// published from here, or fetched from relays if that is newer.
     pub async fn trust_list_event(&self) -> Result<Option<Event>> {
         self.store
             .addressable(TRUST_LIST_KIND, &self.public_key(), TRUST_LIST_ID)
             .await
+    }
+
+    /// Trust everyone on the newest stored version of the user's own
+    /// trust list, dated as the list is, in its order. For the first sync
+    /// after a key is imported. Publishes nothing: the list is already on
+    /// relays.
+    pub(crate) async fn take_on_own_trust_list(&self) -> Result<()> {
+        let Some(list) = self.trust_list_event().await? else {
+            return Ok(());
+        };
+        let me = self.public_key();
+        let people: Vec<PublicKey> = trusted_in(&list)
+            .into_iter()
+            .filter(|pk| *pk != me)
+            .collect();
+        self.state.trust_all(&people, list.created_at)?;
+        for pk in &people {
+            self.state.undistrust(pk)?;
+        }
+        Ok(())
     }
 
     /// Sign the trust list as it stands, store it, and queue it in place

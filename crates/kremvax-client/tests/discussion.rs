@@ -235,10 +235,12 @@ async fn sync_positions_windows_and_duplicates() {
     let report = sync(&alice).await;
 
     // Both relays return the same two posts; the old one is outside the
-    // first 30-day window. The second relay's copies are duplicates.
+    // first 30-day window. The second relay's copies are duplicates, and
+    // so is Alice's own profile, sent first and fetched back at every
+    // sync.
     assert_eq!(report.relays[0].new, 2);
     assert_eq!(report.relays[1].new, 0);
-    assert_eq!(report.relays[1].duplicates, 2);
+    assert_eq!(report.relays[1].duplicates, 3);
     let threads = alice.threads(&lisp()).await.unwrap();
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].id, t.id);
@@ -261,7 +263,7 @@ async fn sync_positions_windows_and_duplicates() {
     // events come back, nothing new is stored.
     let report = sync(&alice).await;
     assert_eq!(report.new_events(), 0);
-    assert_eq!(report.relays[0].duplicates, 2);
+    assert_eq!(report.relays[0].duplicates, 3);
     assert_eq!(alice.threads(&lisp()).await.unwrap()[0].replies, 1);
 
     // A new reply moves the replies position forward.

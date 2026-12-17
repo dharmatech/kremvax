@@ -11,6 +11,9 @@
 //! - `trusts`: people the user trusts (schema version 3).
 //! - `distrusts`: people the user chose not to trust (schema version 4).
 //!   Private: never published.
+//! - `meta`: single values, by name (schema version 5). `own_events` is
+//!   `unfetched` from when a key is imported until a sync has fetched the
+//!   user's profile and trust list from their relays.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -23,7 +26,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::{Error, Result};
 use crate::mute::Mute;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE subscriptions (
@@ -57,7 +60,7 @@ CREATE TABLE relay_threads (
 /// What takes a database from each version to the next: `MIGRATIONS[0]`
 /// from version 1 to 2, and so on. A new database gets `SCHEMA` and then
 /// every migration.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     "
 CREATE TABLE mutes (
     kind TEXT NOT NULL,
@@ -78,7 +81,17 @@ CREATE TABLE distrusts (
     distrusted_at INTEGER NOT NULL
 );
 ",
+    "
+CREATE TABLE meta (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+",
 ];
+
+/// The `meta` entry set while the user's own profile and trust list are
+/// still to be fetched.
+const OWN_EVENTS: &str = "own_events";
 
 /// A signed post waiting to be accepted by a relay.
 #[derive(Debug, Clone)]
@@ -408,9 +421,25 @@ impl State {
         Ok(n > 0)
     }
 
+    /// Trust each of `people` not trusted yet, as of `at`, in the order
+    /// given. For a trust list fetched from relays, whose dates are lost.
+    pub fn trust_all(&self, people: &[PublicKey], at: Timestamp) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt =
+                tx.prepare("INSERT OR IGNORE INTO trusts (pubkey, trusted_at) VALUES (?1, ?2)")?;
+            for pk in people {
+                stmt.execute(params![pk.to_hex(), at.as_secs() as i64])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Everyone trusted, with when, in the order they were trusted.
     pub fn trusts(&self) -> Result<Vec<(PublicKey, Timestamp)>> {
-        self.people("SELECT pubkey, trusted_at FROM trusts ORDER BY trusted_at, pubkey")
+        self.people("SELECT pubkey, trusted_at FROM trusts ORDER BY trusted_at, rowid")
     }
 
     // --- Don't trust -------------------------------------------------------
@@ -436,6 +465,37 @@ impl State {
     /// Everyone not trusted, with when, in the order they were marked.
     pub fn distrusts(&self) -> Result<Vec<(PublicKey, Timestamp)>> {
         self.people("SELECT pubkey, distrusted_at FROM distrusts ORDER BY distrusted_at, pubkey")
+    }
+
+    // --- The user's own events ----------------------------------------------
+
+    /// Mark the user's own profile and trust list as still to be fetched
+    /// from relays (`true`), or as fetched (`false`).
+    pub fn set_own_events_unfetched(&self, unfetched: bool) -> Result<()> {
+        let conn = self.conn();
+        if unfetched {
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (name, value) VALUES (?1, 'unfetched')",
+                params![OWN_EVENTS],
+            )?;
+        } else {
+            conn.execute("DELETE FROM meta WHERE name = ?1", params![OWN_EVENTS])?;
+        }
+        Ok(())
+    }
+
+    /// Whether the user's own profile and trust list are still to be
+    /// fetched from relays.
+    pub fn own_events_unfetched(&self) -> Result<bool> {
+        let value: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT value FROM meta WHERE name = ?1",
+                params![OWN_EVENTS],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(value.as_deref() == Some("unfetched"))
     }
 
     /// Rows of a hex key and a time, as people and timestamps. Keys that
@@ -600,6 +660,64 @@ mod tests {
         assert_eq!(s.distrusts().unwrap()[0].0, b);
         // Kept apart from trust.
         assert!(s.trusts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn own_events_are_fetched_unless_marked() {
+        let s = State::open_in_memory().unwrap();
+        assert!(!s.own_events_unfetched().unwrap());
+        s.set_own_events_unfetched(true).unwrap();
+        s.set_own_events_unfetched(true).unwrap();
+        assert!(s.own_events_unfetched().unwrap());
+        s.set_own_events_unfetched(false).unwrap();
+        assert!(!s.own_events_unfetched().unwrap());
+    }
+
+    #[test]
+    fn trust_all_keeps_the_order_given() {
+        let s = State::open_in_memory().unwrap();
+        let people: Vec<PublicKey> = (0..20).map(|_| Keys::generate().public_key()).collect();
+        assert!(s.trust(&people[3]).unwrap());
+        s.trust_all(&people, Timestamp::from(1_000)).unwrap();
+        let trusts = s.trusts().unwrap();
+        assert_eq!(trusts.len(), 20);
+        // Someone already trusted keeps their own date, later than 1000,
+        // so they come last.
+        let order: Vec<PublicKey> = trusts.iter().map(|(pk, _)| *pk).collect();
+        let mut expected: Vec<PublicKey> = people.clone();
+        expected.remove(3);
+        expected.push(people[3]);
+        assert_eq!(order, expected);
+        assert_eq!(trusts[0].1, Timestamp::from(1_000));
+    }
+
+    #[test]
+    fn a_version_4_database_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let k = Keys::generate();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            for migration in &MIGRATIONS[..3] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 4).unwrap();
+            conn.execute(
+                "INSERT INTO distrusts (pubkey, distrusted_at) VALUES (?1, 1)",
+                params![k.public_key().to_hex()],
+            )
+            .unwrap();
+        }
+        let s = State::open(&path).unwrap();
+        assert_eq!(s.distrusts().unwrap()[0].0, k.public_key());
+        // A key made before imports existed has nothing to fetch.
+        assert!(!s.own_events_unfetched().unwrap());
+        let version: i64 = s
+            .conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

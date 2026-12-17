@@ -18,6 +18,17 @@ pub enum Error {
     KeyFileTooOpen(PathBuf),
     /// The secret key file does not hold a valid key.
     BadKeyFile(PathBuf),
+    /// A public key (`npub1...`) given where the secret key is needed.
+    PublicKeyGiven,
+    /// An encrypted secret key (NIP-49, `ncryptsec1...`), which Kremvax
+    /// can't read yet.
+    EncryptedKeyGiven,
+    /// Text given as a secret key that is not one.
+    NotASecretKey,
+    /// A change to the user's profile or trust list, which replaces the
+    /// whole event, before Kremvax has fetched the version already on
+    /// their relays. Happens only after a key was imported.
+    OwnEventsNotFetched,
     /// The config file could not be read or is invalid.
     Config(String),
     /// A relay URL that does not parse.
@@ -84,6 +95,25 @@ impl fmt::Display for Error {
                 p.display()
             ),
             Self::BadKeyFile(p) => write!(f, "{} does not hold a valid secret key", p.display()),
+            Self::PublicKeyGiven => write!(
+                f,
+                "that is a public key (npub1...); Kremvax needs the secret key \
+                 (nsec1...) that goes with it"
+            ),
+            Self::EncryptedKeyGiven => write!(
+                f,
+                "Kremvax can't read an encrypted key (ncryptsec1...) yet; \
+                 give the key as nsec1... instead"
+            ),
+            Self::NotASecretKey => write!(
+                f,
+                "that is not a secret key; give an nsec1... key or 64 hex digits"
+            ),
+            Self::OwnEventsNotFetched => write!(
+                f,
+                "Kremvax hasn't fetched your profile and trust list from your relays yet, \
+                 and changing them now would replace the versions there; sync first"
+            ),
             Self::Config(msg) => write!(f, "config: {msg}"),
             Self::BadRelayUrl(url) => write!(f, "{url:?} is not a relay URL (wss://...)"),
             Self::NoRelays => write!(

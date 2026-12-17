@@ -55,11 +55,21 @@ posts you write now.
 Good to know before you start:
 
 - **Linux only for now,** built from source (see [Trying it](#trying-it)).
-- **A new identity.** Kremvax makes a new Nostr key for you and can't
-  use an existing one yet. That keeps any bug in this alpha away from
-  the identity you use elsewhere. The key is a plain file readable only
-  by you, `~/.local/share/kremvax/secret.key`. Back it up if you want to
-  keep the identity.
+- **A new identity, or the one you have.** Kremvax can make a new
+  Nostr key for you, or use the key you already have from another
+  client: paste its `nsec` on the first screen, or run
+  `kremvax init --import`. Using your existing key is fine. Kremvax
+  leaves your follows, mute list and relay list alone. It changes your
+  profile only when you edit it, starting from the version on your
+  relays, and not before it has fetched that version; the same goes for
+  a trust list you made with Kremvax elsewhere. It looks only on the
+  relays in your Kremvax list, so include one where your profile is.
+  What you post in Kremvax is public under that key. Either way the key
+  is a plain file readable only by you,
+  `~/.local/share/kremvax/secret.key`, and it isn't encrypted: while
+  Kremvax is in alpha, a new identity keeps any bug here away from a key
+  that matters to you. Back the file up if you want to keep a new
+  identity.
 - **Posts are public.** On the default relays, nos.lol and
   relay.primal.net, anyone can read what you post. `kremvax delete` asks
   relays to drop a post, but copies may survive.
@@ -146,7 +156,11 @@ cargo run --release -p kremvax-gui -- --home /tmp/alice   # a separate identity
 The first time, it asks for your name and shows the relays it will use:
 nos.lol and relay.primal.net to start with. They are public, and the
 screen says so; to stay private, remove them and add
-`ws://127.0.0.1:7777`. Then:
+`ws://127.0.0.1:7777`. To use a key you already have, choose **Use a
+key I already have** and paste its `nsec` (or choose a file that holds
+it): the screen shows its public key and looks up its profile on the
+relays listed, so you can check it is yours before anything is saved.
+Then:
 
 - **Groups** (left): **Subscribed** lists your groups; subscribe by
   typing a name such as `comp.lang.lisp`. The count is how many posts
@@ -297,6 +311,19 @@ Without `--relay`, `kremvax init` starts you on two public relays,
 [docs/relay-testing.md](docs/relay-testing.md). Anything you post there
 can be read by anyone. Change the list with `kremvax relay add` and
 `kremvax relay remove`.
+
+To use a key you already have instead of a new one, give its secret
+key (`nsec1...` or hex) on standard input. It is never an argument,
+which would leave it in your shell history:
+
+```sh
+kremvax init --import --relay ws://127.0.0.1:7777   # asks for it, without showing it
+pass show nostr/nsec | kremvax init --import        # or pipe it in
+```
+
+`init --import` then syncs once to fetch your profile and trust list.
+Until a sync has reached a relay, `kremvax profile set` and the trust
+commands refuse, since they would replace the versions on your relays.
 
 To find groups, `kremvax browse --scan` looks on your relays and shows
 what it found as a tree: threads and posts in the last 30 days and in
