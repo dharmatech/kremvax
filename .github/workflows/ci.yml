@@ -78,3 +78,34 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build
         run: cargo build $CRATES --locked --target x86_64-apple-darwin
+
+  # A look at the GUI on a Mac, for those of us without one: screenshots
+  # of the first-run screen and the main screen, with a local relay full
+  # of sample posts, saved with the run as "macos-screenshots". GitHub's
+  # Mac runners are virtual machines with limited graphics, so this may
+  # not work, and it never fails the run.
+  macos-screenshots:
+    name: macOS screenshots (best effort)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (the version in rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        run: |
+          cargo build --locked -p kremvax-cli -p kremvax-gui
+          cargo build --locked -p kremvax-client --example local-relay --example sample-showcase
+      - name: Take screenshots
+        run: .github/scripts/gui-screenshots.sh screenshots
+      - name: Save the screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-screenshots
+          path: screenshots
+          retention-days: 30
