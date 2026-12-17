@@ -12,7 +12,8 @@ actions!(
     [Quit, Hide, HideOthers, ShowAll, Minimize, Zoom, CloseWindow]
 );
 
-/// Set up quitting and, on macOS, the menu bar and its shortcuts.
+/// Set up quitting and, on macOS, the menu bar and its shortcuts, and
+/// bring the client to the front.
 pub fn init(cx: &mut App) {
     // The client has one window, so closing it ends the program. Linux
     // already does this; a Mac app keeps running with no windows open
@@ -26,6 +27,9 @@ pub fn init(cx: &mut App) {
 
     if cfg!(target_os = "macos") {
         mac_menus(cx);
+        // Otherwise a Mac app started from a terminal opens behind it,
+        // with the terminal's menus in the menu bar, until clicked.
+        cx.activate(true);
     }
 }
 
