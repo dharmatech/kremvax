@@ -42,8 +42,9 @@ nos.lol and relay.primal.net
 
 **What may change:** anything in the programs: commands, screens, the
 config file and the local stores. A new version may ask you to delete
-the local stores in `~/.local/share/kremvax/` (`events.db` and
-`state.db`, never `secret.key`) and sync again. Posts come back from the
+the local stores in `~/.local/share/kremvax/` (on a Mac,
+`~/Library/Application Support/kremvax/`): `events.db` and `state.db`,
+never `secret.key`. Then sync again. Posts come back from the
 relays; your subscriptions, read marks, mutes, the people you trust or
 don't trust, and anything not sent yet would not.
 
@@ -54,7 +55,11 @@ posts you write now.
 
 Good to know before you start:
 
-- **Linux only for now,** built from source (see [Trying it](#trying-it)).
+- **Linux and macOS,** built from source (see [Trying it](#trying-it)).
+  The Mac build is new: it passes the tests on GitHub's Mac machines,
+  but nobody has tried it on a real Mac yet.
+  [docs/macos.md](docs/macos.md) says how to build it and what to check.
+  Windows is not supported yet.
 - **A new identity, or the one you have.** Kremvax can make a new
   Nostr key for you, or use the key you already have from another
   client: paste its `nsec` on the first screen, or run
@@ -66,7 +71,8 @@ Good to know before you start:
   relays in your Kremvax list, so include one where your profile is.
   What you post in Kremvax is public under that key. Either way the key
   is a plain file readable only by you,
-  `~/.local/share/kremvax/secret.key`, and it isn't encrypted: while
+  `~/.local/share/kremvax/secret.key` (on a Mac, in
+  `~/Library/Application Support/kremvax/`), and it isn't encrypted: while
   Kremvax is in alpha, a new identity keeps any bug here away from a key
   that matters to you. Back the file up if you want to keep a new
   identity. A proposal for encrypted keys and remote signers (NIP-46)
@@ -127,7 +133,8 @@ The protocol is specified in [docs/spec.md](docs/spec.md).
 2. Graphical flagship client on Linux (done)
 3. Group hierarchy, discovery and spam defense, one feature at a time
 4. Robustness and scale
-5. Windows and Mac builds, and maybe a web client
+5. Windows and Mac builds, and maybe a web client (Mac: built and tested
+   in CI, waiting to be tried on a real Mac)
 
 ## Trying it
 
@@ -147,7 +154,9 @@ cargo run -p kremvax-client --example local-relay 7777
 ### The graphical client
 
 It needs `libxkbcommon-x11-dev` to build on Debian and Ubuntu
-(`sudo apt install libxkbcommon-x11-dev`).
+(`sudo apt install libxkbcommon-x11-dev`). On a Mac it needs the Xcode
+Command Line Tools (`xcode-select --install`); see
+[docs/macos.md](docs/macos.md).
 
 ```sh
 cargo run --release -p kremvax-gui
@@ -426,7 +435,8 @@ group.
 
 Your identity lives in `~/.local/share/kremvax/` (the secret key is in
 `secret.key`, readable only by you) and your relay list in
-`~/.config/kremvax/config.toml`. To keep a second identity apart, for
+`~/.config/kremvax/config.toml`. On a Mac, both are in
+`~/Library/Application Support/kremvax/`. To keep a second identity apart, for
 example to talk to yourself while testing, set `KREMVAX_HOME`:
 
 ```sh
@@ -462,6 +472,8 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 - `docs/key-handling.md`: how other Nostr clients keep the private key
   (key files, keychains, passphrases, remote signers), and a proposal
   for encrypted keys and remote signers in Kremvax
+- `docs/macos.md`: building and trying Kremvax on a Mac, what is known
+  so far, and what to check
 - `crates/kremvax-core`: protocol rules (groups, threads, replies, trees),
   with no storage or networking
 - `crates/kremvax-client`: the client library shared by the command-line
@@ -482,6 +494,9 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
   [docs/gui.md](docs/gui.md). It bundles the Noto Sans fonts (SIL Open
   Font License, `crates/kremvax-gui/assets/fonts/OFL.txt`).
 - `tools/khatru-relay`: a khatru relay for testing (Go)
+- `.github/workflows/ci.yml`: CI on Linux and macOS (Apple Silicon, and
+  an Intel build), and screenshots of the graphical client on a Mac,
+  taken by `.github/scripts/gui-screenshots.sh`
 - `spikes/protocol`: the protocol spike program
 - `docs/spike-gui.md`: results of the Phase 0 GUI framework spike
 - `spikes/sample-thread`, `spikes/gui-egui`, `spikes/gui-gpui`: the GUI
@@ -496,7 +511,10 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 Building needs Rust 1.100.1, pinned in `rust-toolchain.toml` (rustup
 installs it automatically). The GPUI Kit crates also need
 `libxkbcommon-x11-dev` on Debian and Ubuntu, so plain `cargo build` and
-`cargo test` leave them out; build them with `-p`.
+`cargo test` leave them out; build them with `-p`. On a Mac, building
+anything needs the Xcode Command Line Tools. CI runs clippy and the tests
+on Linux and macOS for every push and pull request, and checks
+formatting.
 
 ```sh
 cargo test

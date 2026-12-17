@@ -142,6 +142,23 @@ threads read with `kremvax show`. Clicking comp.lang.lisp at (140,
 402), then the first thread at (800, 334), gives the picture; `--light`
 keeps the theme fixed.
 
+On a Mac, CI takes the screenshots: the `macos-screenshots` job in
+`.github/workflows/ci.yml` runs `.github/scripts/gui-screenshots.sh`,
+which fills a local relay with `sample-showcase`, makes a reader
+identity with the `kremvax` command-line tool, and captures the
+first-run screen and the main screen, light and dark, with macOS's
+`screencapture`. Each run keeps them for 30 days as `macos-screenshots`
+(`gh run download RUN -n macos-screenshots`). It can't click, so the
+main screen shows the first subscribed group and no open thread. After
+the same builds as the job, the script runs on Linux too, against the
+private Xwayland above:
+
+```sh
+env -u WAYLAND_DISPLAY DISPLAY=:7 GPUI_X11_SCALE_FACTOR=2 \
+  CAPTURE="python3 spikes/drive-x11.py Kremvax shot" \
+  .github/scripts/gui-screenshots.sh /tmp/shots
+```
+
 Checked this way, against a local relay with throwaway identities: first
 run with the public relays removed, subscribe, sync, the thread list, a
 28-post thread eight levels deep (guide lines, changed subject, quotes,
@@ -222,7 +239,8 @@ counting the hidden posts beside each group and branch.
 - Times are in UTC, as in the command-line tool.
 - Background sync every five minutes was not watched running; the timer
   code is small, and syncs at startup and after posting were seen.
-- Windows and Mac (Phase 5).
+- Windows (Phase 5). The Mac build is new and hasn't been tried on a
+  real Mac; see [macos.md](macos.md).
 - **Choose file…** on the first-run screen was not tried: under the
   private Xwayland used for screenshots, the desktop portal's file
   chooser would open on the desktop instead. Reading the chosen file has
