@@ -266,7 +266,10 @@ survive elsewhere.
 ### 4.6 Profile
 
 Kremvax reads kind 0 profiles to show names and pictures. It may publish a
-kind 0 profile with `name`, `display_name`, `about` and `picture` fields.
+kind 0 profile with `name`, `display_name`, `about` and `picture` fields,
+starting from the newest version of the user's profile it has, so other
+fields (such as `nip05` and `lud16`) are kept. See section 8 for when it
+holds back.
 
 ## 5. Reading events
 
@@ -424,6 +427,16 @@ as in section 5.2.
 - An identity is one Nostr keypair, shown as an `npub` (NIP-19).
 - In this version the private key is kept in a local file that only its
   owner can read (mode 0600).
+- The key is either made by Kremvax or one the user already has from
+  another client, given as `nsec1...` (NIP-19) or 64 hex digits and
+  stored the same way. Kremvax never replaces an existing key file.
+- The user's profile (kind 0) and trust list (kind 30000, `d` tag
+  `kremvax-trust`) are replaceable: publishing one replaces the whole
+  event. Every sync fetches the user's own versions. After a key is
+  imported, Kremvax publishes neither until a sync has fetched both from
+  at least one relay, and that sync takes on the trust list it finds.
+- Kremvax never publishes the user's follow list (kind 3), mute list
+  (kind 10000) or relay list (kind 10002).
 - Encrypted key storage (NIP-49) and separate signing apps (NIP-46) come in
   a later phase.
 
