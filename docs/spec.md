@@ -438,7 +438,8 @@ as in section 5.2.
 - Kremvax never publishes the user's follow list (kind 3), mute list
   (kind 10000) or relay list (kind 10002).
 - Encrypted key storage (NIP-49) and separate signing apps (NIP-46) come in
-  a later phase.
+  a later phase. `docs/key-handling.md` surveys what other clients do and
+  proposes the order.
 
 ## 9. Not in this version
 

@@ -69,7 +69,8 @@ Good to know before you start:
   `~/.local/share/kremvax/secret.key`, and it isn't encrypted: while
   Kremvax is in alpha, a new identity keeps any bug here away from a key
   that matters to you. Back the file up if you want to keep a new
-  identity.
+  identity. A proposal for encrypted keys and remote signers (NIP-46)
+  is in [docs/key-handling.md](docs/key-handling.md).
 - **Posts are public.** On the default relays, nos.lol and
   relay.primal.net, anyone can read what you post. `kremvax delete` asks
   relays to drop a post, but copies may survive.
@@ -458,6 +459,9 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
   hierarchy, curated directories, subscriptions across devices, spam
   defense), the survey of public relays behind it, and the decisions
   made and still open
+- `docs/key-handling.md`: how other Nostr clients keep the private key
+  (key files, keychains, passphrases, remote signers), and a proposal
+  for encrypted keys and remote signers in Kremvax
 - `crates/kremvax-core`: protocol rules (groups, threads, replies, trees),
   with no storage or networking
 - `crates/kremvax-client`: the client library shared by the command-line
