@@ -11,10 +11,12 @@
 //!   the sync status underneath.
 //! - [`compose`]: writes a new thread or a reply.
 //! - [`settings`]: name, relays and background sync.
+//! - `desktop`: quitting, and the menu bar on macOS.
 
 pub mod app;
 pub mod backend;
 pub mod compose;
+mod desktop;
 mod fonts;
 pub mod settings;
 mod ui;
@@ -84,6 +86,7 @@ pub fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             fonts::load(cx);
+            desktop::init(cx);
             match args.mode {
                 Some(mode) => Theme::change(mode, None, cx),
                 None => Theme::sync_system_appearance(None, cx),
