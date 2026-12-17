@@ -11,10 +11,12 @@
 //!   the sync status underneath.
 //! - [`compose`]: writes a new thread or a reply.
 //! - [`settings`]: name, relays and background sync.
+//! - `desktop`: quitting, and the menu bar on macOS.
 
 pub mod app;
 pub mod backend;
 pub mod compose;
+mod desktop;
 mod fonts;
 pub mod settings;
 mod ui;
@@ -27,17 +29,22 @@ use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
 use kremvax_client::Paths;
 
-const USAGE: &str = "\
+fn usage() -> String {
+    format!(
+        "\
 Usage: kremvax-gui [--home DIR] [--dark | --light]
 
 The Kremvax graphical client.
 
   --home DIR   Keep the identity, config and stores under DIR instead of
-               the usual places (~/.config/kremvax, ~/.local/share/kremvax).
+               {places}.
                KREMVAX_HOME=DIR does the same.
   --dark       Use the dark theme.
   --light      Use the light theme. Without either, follow the system.
-";
+",
+        places = Paths::STANDARD_PLACES
+    )
+}
 
 struct Args {
     home: Option<PathBuf>,
@@ -56,7 +63,7 @@ fn parse_args() -> Result<Args, String> {
             "--dark" => args.mode = Some(ThemeMode::Dark),
             "--light" => args.mode = Some(ThemeMode::Light),
             "-h" | "--help" => {
-                print!("{USAGE}");
+                print!("{}", usage());
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument {other:?}")),
@@ -70,7 +77,7 @@ pub fn main() {
     let args = match parse_args() {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("kremvax-gui: {e}\n\n{USAGE}");
+            eprintln!("kremvax-gui: {e}\n\n{}", usage());
             std::process::exit(2);
         }
     };
@@ -84,6 +91,7 @@ pub fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             fonts::load(cx);
+            desktop::init(cx);
             match args.mode {
                 Some(mode) => Theme::change(mode, None, cx),
                 None => Theme::sync_system_appearance(None, cx),
