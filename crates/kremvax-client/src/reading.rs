@@ -518,6 +518,7 @@ mod tests {
                 id: l.node.event.id,
                 author: Author::new(k.public_key(), None),
                 created_at: l.node.event.created_at,
+                parent: l.node.parent,
                 depth: l.depth,
                 prefix: l.prefix.clone(),
                 continuation: l.continuation.clone(),

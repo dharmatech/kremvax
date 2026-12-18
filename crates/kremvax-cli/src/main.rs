@@ -1,7 +1,10 @@
 //! `kremvax`: the command-line tool.
 //!
 //! A thin layer over `kremvax-client`: it parses arguments, runs the
-//! editor, and prints. All behavior lives in the library.
+//! editor, and prints, as sentences or, with `--json`, as one JSON object
+//! (see the `json` module). All behavior lives in the library.
+
+mod json;
 
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Read, Write};
@@ -15,9 +18,10 @@ use kremvax_client::{
     MutedEntry, Paths, ProfileUpdate, ReadingMode, RelayReport, ScanReport, Shown, ThreadView,
     compose, config, trust,
 };
+use serde::Serialize;
 
 const USAGE: &str = "\
-Usage: kremvax [--home DIR] COMMAND [ARGUMENTS]
+Usage: kremvax [--home DIR] [--json] COMMAND [ARGUMENTS]
 
 Getting started:
   init [--relay URL]...       Create your identity and config. Without
@@ -32,6 +36,7 @@ Getting started:
                               list, which Kremvax won't change before it
                               has them
   whoami                      Show your public key (npub)
+  version                     Show Kremvax's version
   relays                      List your relays
   relay add URL               Add a relay
   relay remove URL            Remove a relay
@@ -66,8 +71,11 @@ Reading (works offline):
                               in a thread, are always shown
 
 Writing (posts are sent at the next sync):
-  post [GROUP] [--file PATH]  Start a new thread
-  reply POST [--file PATH]    Reply to a post
+  post [GROUP] [--file PATH | --draft]
+                              Start a new thread. --draft prints the draft
+                              the editor would start from, and posts nothing
+  reply POST [--file PATH | --draft]
+                              Reply to a post
   delete POST [--yes]         Ask relays to delete one of your posts
   outbox                      List posts waiting to be sent
   profile                     Show your profile
@@ -104,12 +112,23 @@ copy a name: when you trust someone, check their npub.
 header lines (Group:, Subject:), a blank line, then the body. With
 --file, the draft is read from PATH instead (- for standard input), and
 the GROUP of `post` stands in for a missing Group: header.
+
+With --json, a command prints one JSON object instead of sentences, and
+an error is a JSON object too, with a kind programs can act on: see
+docs/json-output.md. `post` and `reply` then need --file or --draft, and
+`delete` needs --yes.
 ";
 
 /// A failure, and whether it was the command line's fault.
 enum Failure {
     Usage(String),
     Error(Box<dyn std::error::Error>),
+    /// An error with a kind of its own for `--json`, and fields for it.
+    Kind {
+        kind: &'static str,
+        message: String,
+        fields: Box<json::ErrorFields>,
+    },
 }
 
 impl<E: std::error::Error + 'static> From<E> for Failure {
@@ -128,20 +147,67 @@ fn fail<T>(msg: impl Into<String>) -> Res<T> {
     Err(Failure::Error(msg.into().into()))
 }
 
+/// No relay answered a sync or a scan: with `--json`, the relays' reports
+/// go with the error.
+fn unreached(message: &str, relays: &[RelayReport]) -> Failure {
+    Failure::Kind {
+        kind: "unreached",
+        message: message.to_string(),
+        fields: Box::new(json::ErrorFields {
+            relays: Some(relays.iter().map(json::Relay::from).collect()),
+            ..Default::default()
+        }),
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(args).await {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let json = take_flag(&mut args, "--json");
+    match run(args, json).await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Failure::Usage(msg)) => {
-            eprintln!("kremvax: {msg}\nRun `kremvax help` for usage.");
-            ExitCode::from(2)
-        }
-        Err(Failure::Error(e)) => {
-            eprintln!("kremvax: {e}");
-            ExitCode::FAILURE
-        }
+        Err(failure) => report(failure, json),
     }
+}
+
+/// Say what went wrong: on standard error, or with `--json` as a JSON
+/// object on standard output. Usage mistakes exit with 2, errors with 1.
+fn report(failure: Failure, json: bool) -> ExitCode {
+    let (code, kind, message, fields) = match failure {
+        Failure::Usage(msg) if !json => {
+            eprintln!("kremvax: {msg}\nRun `kremvax help` for usage.");
+            return ExitCode::from(2);
+        }
+        Failure::Error(e) if !json => {
+            eprintln!("kremvax: {e}");
+            return ExitCode::FAILURE;
+        }
+        Failure::Kind { message, .. } if !json => {
+            eprintln!("kremvax: {message}");
+            return ExitCode::FAILURE;
+        }
+        Failure::Usage(msg) => (2, "usage", msg, json::ErrorFields::default()),
+        Failure::Error(e) => {
+            let (kind, fields) = match e.downcast_ref::<kremvax_client::Error>() {
+                Some(e) => json::library_error(e),
+                None => ("error", json::ErrorFields::default()),
+            };
+            (1, kind, e.to_string(), fields)
+        }
+        Failure::Kind {
+            kind,
+            message,
+            fields,
+        } => (1, kind, message, *fields),
+    };
+    let _ = print_json(&json::ErrorOut::new(kind, message, fields));
+    ExitCode::from(code)
+}
+
+/// Print one JSON object on a line of its own.
+fn print_json(value: &impl Serialize) -> Res {
+    println!("{}", serde_json::to_string(value)?);
+    Ok(())
 }
 
 // --- Arguments ---------------------------------------------------------------
@@ -209,18 +275,30 @@ fn paths(home: Option<String>) -> Res<Paths> {
 
 // --- Commands ----------------------------------------------------------------
 
-async fn run(mut args: Vec<String>) -> Res {
+async fn run(mut args: Vec<String>, json: bool) -> Res {
     let home = take_value(&mut args, "--home")?;
     if args.is_empty()
         || matches!(args[0].as_str(), "help" | "-h" | "--help")
         || take_flag(&mut args, "--help")
     {
-        print!("{USAGE}");
-        println!(
-            "\nFiles live in {}.\n\
-             With --home DIR or KREMVAX_HOME=DIR, everything is kept under DIR instead.",
+        let text = format!(
+            "{USAGE}\nFiles live in {}.\n\
+             With --home DIR or KREMVAX_HOME=DIR, everything is kept under DIR instead.\n",
             Paths::STANDARD_PLACES
         );
+        if json {
+            return print_json(&json::Usage { usage: text });
+        }
+        print!("{text}");
+        return Ok(());
+    }
+    if matches!(args[0].as_str(), "version" | "--version") {
+        args.remove(0);
+        positional(args, [])?;
+        if json {
+            return print_json(&json::Version::new());
+        }
+        println!("kremvax {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let command = args.remove(0);
@@ -242,9 +320,9 @@ async fn run(mut args: Vec<String>) -> Res {
         }
         positional(args, [])?;
         return if import {
-            import_key(paths, &relays).await
+            import_key(paths, &relays, json).await
         } else {
-            init(paths, &relays).await
+            init(paths, &relays, json).await
         };
     }
 
@@ -252,10 +330,17 @@ async fn run(mut args: Vec<String>) -> Res {
     match command.as_str() {
         "whoami" => {
             positional(args, [])?;
+            if json {
+                return print_json(&json::Whoami::new(&k.public_key()));
+            }
             println!("{}", k.npub());
         }
         "relays" => {
             positional(args, [])?;
+            if json {
+                let relays = k.relays().iter().map(|r| r.to_string()).collect();
+                return print_json(&json::Relays { relays });
+            }
             if k.relays().is_empty() {
                 println!("No relays yet. Add one with: kremvax relay add wss://relay.example");
             }
@@ -266,20 +351,33 @@ async fn run(mut args: Vec<String>) -> Res {
         "relay" => {
             let [action, url] = positional(args, ["add or remove", "relay URL"])?;
             let url = config::parse_relay_url(&url)?;
-            match action.as_str() {
-                "add" if k.add_relay(&url)? => println!("Added {url}."),
-                "add" => println!("{url} is already in your list."),
-                "remove" if k.remove_relay(&url)? => println!("Removed {url}."),
-                "remove" => println!("{url} is not in your list."),
+            let changed = match action.as_str() {
+                "add" => k.add_relay(&url)?,
+                "remove" => k.remove_relay(&url)?,
                 other => {
                     return usage(format!("unknown relay action {other:?}; use add or remove"));
                 }
+            };
+            if json {
+                let relay = url.to_string();
+                return print_json(&json::RelayChange { relay, changed });
+            }
+            match (action.as_str(), changed) {
+                ("add", true) => println!("Added {url}."),
+                ("add", false) => println!("{url} is already in your list."),
+                (_, true) => println!("Removed {url}."),
+                (_, false) => println!("{url} is not in your list."),
             }
         }
         "subscribe" => {
             let [name] = positional(args, ["group name"])?;
             let g = group(&name)?;
-            if k.subscribe(&g)? {
+            let changed = k.subscribe(&g)?;
+            if json {
+                let group = g.to_string();
+                return print_json(&json::Subscription { group, changed });
+            }
+            if changed {
                 println!("Subscribed to {g}. Run `kremvax sync` to fetch its threads.");
             } else {
                 println!("You are already subscribed to {g}.");
@@ -288,7 +386,12 @@ async fn run(mut args: Vec<String>) -> Res {
         "unsubscribe" => {
             let [name] = positional(args, ["group name"])?;
             let g = group(&name)?;
-            if k.unsubscribe(&g)? {
+            let changed = k.unsubscribe(&g)?;
+            if json {
+                let group = g.to_string();
+                return print_json(&json::Subscription { group, changed });
+            }
+            if changed {
                 println!("Unsubscribed from {g}. Its posts stay in your local store.");
             } else {
                 println!("You are not subscribed to {g}.");
@@ -296,7 +399,7 @@ async fn run(mut args: Vec<String>) -> Res {
         }
         "groups" => {
             positional(args, [])?;
-            groups(&k).await?;
+            groups(&k, json).await?;
         }
         "browse" => {
             let scan = take_flag(&mut args, "--scan");
@@ -315,25 +418,31 @@ async fn run(mut args: Vec<String>) -> Res {
                     Some(group(&name)?)
                 }
             };
-            browse(&k, prefix.as_ref(), scan, days, other).await?;
+            browse(&k, prefix.as_ref(), scan, days, other, json).await?;
         }
         "sync" => {
             positional(args, [])?;
-            sync(&k).await?;
+            sync(&k, json).await?;
         }
         "threads" => {
             let all = take_flag(&mut args, "--all");
             let [name] = positional(args, ["group name"])?;
-            threads(&k, &group(&name)?, all).await?;
+            threads(&k, &group(&name)?, all, json).await?;
         }
         "show" => {
             let all = take_flag(&mut args, "--all");
             let [id] = positional(args, ["post id"])?;
             let id = k.resolve(&id).await?;
             let view = k.thread(&id).await?;
-            print!("{}", render_thread(&view, all));
+            if json {
+                print_json(&json::Show::from(&view))?;
+            } else {
+                print!("{}", render_thread(&view, all));
+            }
             // Posts of muted people are marked read only when shown, and
-            // posts the reading mode hides aren't.
+            // posts the reading mode hides aren't. The JSON gives every post
+            // in full, so a front end that shows muted posts marks them
+            // read when it does.
             let ids: Vec<_> = view
                 .posts
                 .iter()
@@ -344,24 +453,24 @@ async fn run(mut args: Vec<String>) -> Res {
         }
         "mute" | "unmute" => {
             let [what, target] = positional(args, ["author or thread", "who or which post"])?;
-            mute(&k, command == "mute", &what, &target).await?;
+            mute(&k, command == "mute", &what, &target, json).await?;
         }
         "muted" => {
             positional(args, [])?;
-            muted(&k).await?;
+            muted(&k, json).await?;
         }
         "trust" | "untrust" => {
             let [target] = positional(args, ["who (a name, a post or an npub)"])?;
-            trust_person(&k, command == "trust", &target).await?;
+            trust_person(&k, command == "trust", &target, json).await?;
         }
         "trusted" => {
             let all = take_flag(&mut args, "--all");
             positional(args, [])?;
-            trusted(&k, all).await?;
+            trusted(&k, all, json).await?;
         }
         "distrust" | "undistrust" => {
             let [target] = positional(args, ["who (a name, a post or an npub)"])?;
-            distrust_person(&k, command == "distrust", &target).await?;
+            distrust_person(&k, command == "distrust", &target, json).await?;
         }
         "reading-mode" => {
             let mode = match args.len() {
@@ -374,7 +483,7 @@ async fn run(mut args: Vec<String>) -> Res {
                     }
                 }
             };
-            reading_mode(&k, mode)?;
+            reading_mode(&k, mode, json)?;
         }
         "trust-depth" => {
             let depth = match args.len() {
@@ -387,10 +496,11 @@ async fn run(mut args: Vec<String>) -> Res {
                     }
                 }
             };
-            trust_depth(&k, depth).await?;
+            trust_depth(&k, depth, json).await?;
         }
         "post" => {
             let file = take_value(&mut args, "--file")?;
+            let draft = take_flag(&mut args, "--draft");
             let group = match args.len() {
                 0 => None,
                 _ => {
@@ -398,35 +508,74 @@ async fn run(mut args: Vec<String>) -> Res {
                     Some(group(&name)?)
                 }
             };
+            let source = draft_source(file.as_deref(), draft, json)?;
             let template = k.thread_draft(group.as_ref());
+            if source == Source::Draft {
+                return print_draft(template, json);
+            }
             let retry = "kremvax post --file";
-            write_post(&k, &template, file.as_deref(), group.as_ref(), None, retry).await?;
+            write_post(
+                &k,
+                &template,
+                file.as_deref(),
+                group.as_ref(),
+                None,
+                retry,
+                json,
+            )
+            .await?;
         }
         "reply" => {
             let file = take_value(&mut args, "--file")?;
+            let draft = take_flag(&mut args, "--draft");
             let [id] = positional(args, ["post id"])?;
+            let source = draft_source(file.as_deref(), draft, json)?;
             let parent = k.resolve(&id).await?;
             let template = k.reply_draft(&parent).await?;
+            if source == Source::Draft {
+                return print_draft(template, json);
+            }
             let retry = format!("kremvax reply {} --file", short_id(&parent));
-            write_post(&k, &template, file.as_deref(), None, Some(&parent), &retry).await?;
+            write_post(
+                &k,
+                &template,
+                file.as_deref(),
+                None,
+                Some(&parent),
+                &retry,
+                json,
+            )
+            .await?;
         }
         "delete" => {
             let yes = take_flag(&mut args, "--yes");
             let [id] = positional(args, ["post id"])?;
-            delete(&k, &id, yes).await?;
+            delete(&k, &id, yes, json).await?;
         }
         "outbox" => {
             positional(args, [])?;
-            outbox(&k)?;
+            outbox(&k, json)?;
         }
-        "profile" => profile(&k, args).await?,
+        "profile" => profile(&k, args, json).await?,
         other => return usage(format!("unknown command {other:?}")),
     }
     Ok(())
 }
 
-async fn init(paths: Paths, relays: &[kremvax_client::RelayUrl]) -> Res {
+/// The identity `init` set up, as JSON.
+fn print_init(k: &Kremvax) -> Res {
+    print_json(&json::Init {
+        pubkey: k.public_key().to_hex(),
+        npub: k.npub(),
+        relays: k.relays().iter().map(|r| r.to_string()).collect(),
+    })
+}
+
+async fn init(paths: Paths, relays: &[kremvax_client::RelayUrl], json: bool) -> Res {
     let k = Kremvax::init(paths, relays).await?;
+    if json {
+        return print_init(&k);
+    }
     println!("Created a new identity.");
     println!();
     print_identity(&k, "only you can read it; keep a backup");
@@ -435,7 +584,7 @@ async fn init(paths: Paths, relays: &[kremvax_client::RelayUrl]) -> Res {
 }
 
 /// `init --import`: set up an identity with a key from another client.
-async fn import_key(paths: Paths, relays: &[kremvax_client::RelayUrl]) -> Res {
+async fn import_key(paths: Paths, relays: &[kremvax_client::RelayUrl], json: bool) -> Res {
     if paths.has_identity() {
         // Say so before asking for the key.
         return Err(kremvax_client::Error::AlreadyInitialized(paths.secret_key_file()).into());
@@ -443,6 +592,12 @@ async fn import_key(paths: Paths, relays: &[kremvax_client::RelayUrl]) -> Res {
     let secret = read_secret_key()?;
     let k = Kremvax::import(paths, &secret, relays).await?;
     drop(secret);
+    if json {
+        // Fetch the profile and trust list, as below; without a relay,
+        // Kremvax still won't change them until a sync reaches one.
+        let _ = k.sync().await;
+        return print_init(&k);
+    }
     println!("Using the key you gave.");
     println!();
     print_identity(&k, "a copy only you can read");
@@ -555,8 +710,11 @@ fn next_steps(k: &Kremvax, relays: &[kremvax_client::RelayUrl]) {
     println!("  kremvax sync");
 }
 
-async fn groups(k: &Kremvax) -> Res {
+async fn groups(k: &Kremvax, json: bool) -> Res {
     let groups = k.groups().await?;
+    if json {
+        return print_json(&json::Groups::new(k.reading_mode(), &groups));
+    }
     if groups.is_empty() {
         println!("You are not subscribed to any groups.");
         println!("Try: kremvax subscribe comp.lang.lisp");
@@ -593,8 +751,14 @@ async fn groups(k: &Kremvax) -> Res {
     Ok(())
 }
 
-async fn sync(k: &Kremvax) -> Res {
+async fn sync(k: &Kremvax, json: bool) -> Res {
     let report = k.sync().await?;
+    if json {
+        if report.relays.iter().all(|r| !r.connected) {
+            return Err(unreached("no relay could be reached", &report.relays));
+        }
+        return print_json(&json::Sync::from(&report));
+    }
     if !report.sent.is_empty() {
         println!(
             "Sent {} from your outbox.",
@@ -649,15 +813,29 @@ async fn browse(
     scan: bool,
     days: u64,
     other: bool,
+    json: bool,
 ) -> Res {
     let mut unreached = false;
+    let mut scanned = None;
     if scan {
         let report = k.scan(prefix).await?;
-        print_scan(&report);
+        if !json {
+            print_scan(&report);
+            println!();
+        }
         unreached = report.relays.iter().all(|r| !r.connected);
-        println!();
+        scanned = Some(report);
     }
     let list = k.browse(prefix, days).await?;
+    if json {
+        if let Some(report) = scanned.as_ref().filter(|_| unreached) {
+            return Err(self::unreached(
+                "no relay could be reached, so nothing new was found",
+                &report.relays,
+            ));
+        }
+        return print_json(&json::Browse::new(&list, scanned.as_ref()));
+    }
     let under = prefix.map(|p| format!(" under {p}")).unwrap_or_default();
     if list.is_empty() {
         let again = match prefix {
@@ -844,9 +1022,13 @@ fn render_browse(list: &BrowseList, other: bool) -> String {
     out
 }
 
-async fn threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
+async fn threads(k: &Kremvax, group: &GroupName, all: bool, json: bool) -> Res {
     let mut threads = k.threads(group).await?;
     let mode = k.reading_mode();
+    if json {
+        let subscribed = k.subscriptions()?.contains(group);
+        return print_json(&json::Threads::new(group, subscribed, mode, &threads));
+    }
     let muted = threads.iter().filter(|t| t.muted.is_some()).count();
     // Threads the reading mode moves to the end: counted, not listed.
     let unknown_threads = threads.iter().filter(|t| t.unknown_starter).count();
@@ -1130,8 +1312,18 @@ fn from_strangers(n: usize) -> String {
 }
 
 /// `kremvax reading-mode [MODE]`.
-fn reading_mode(k: &Kremvax, mode: Option<ReadingMode>) -> Res {
+fn reading_mode(k: &Kremvax, mode: Option<ReadingMode>, json: bool) -> Res {
     let old = k.reading_mode();
+    if json {
+        if let Some(mode) = mode {
+            k.set_reading_mode(mode)?;
+        }
+        let now = mode.unwrap_or(old);
+        return print_json(&json::Mode {
+            mode: now.as_str(),
+            changed: now != old,
+        });
+    }
     let always = format!(
         "People you trust (at trust depth {}), and the people they or you reply to in a \
          thread, are always shown.",
@@ -1164,7 +1356,7 @@ fn reading_mode(k: &Kremvax, mode: Option<ReadingMode>) -> Res {
     Ok(())
 }
 
-async fn mute(k: &Kremvax, on: bool, what: &str, target: &str) -> Res {
+async fn mute(k: &Kremvax, on: bool, what: &str, target: &str, json: bool) -> Res {
     let undo = if on { "unmute" } else { "mute" };
     match what {
         "author" => {
@@ -1183,6 +1375,10 @@ async fn mute(k: &Kremvax, on: bool, what: &str, target: &str) -> Res {
             } else {
                 k.unmute(Mute::Author(pubkey)).await?
             };
+            if json {
+                let author = json::Person::from(&k.author(&pubkey).await?);
+                return print_json(&json::MuteAuthor { author, changed });
+            }
             match (on, changed) {
                 (true, true) => {
                     println!("Muted {who}. Their posts are hidden here; nothing was published.");
@@ -1202,6 +1398,10 @@ async fn mute(k: &Kremvax, on: bool, what: &str, target: &str) -> Res {
             } else {
                 k.unmute(Mute::Thread(id)).await?
             };
+            if json {
+                let thread = json::ThreadRef::from(&view);
+                return print_json(&json::MuteThread { thread, changed });
+            }
             match (on, changed) {
                 (true, true) => {
                     println!("Muted the thread {which}. Nothing was published.");
@@ -1223,8 +1423,11 @@ async fn mute(k: &Kremvax, on: bool, what: &str, target: &str) -> Res {
     Ok(())
 }
 
-async fn muted(k: &Kremvax) -> Res {
+async fn muted(k: &Kremvax, json: bool) -> Res {
     let entries = k.muted().await?;
+    if json {
+        return print_json(&json::MutedList::from(entries.as_slice()));
+    }
     if entries.is_empty() {
         println!("You haven't muted anyone or any thread.");
         println!("Mute with `kremvax mute author PERSON` or `kremvax mute thread POST`.");
@@ -1271,7 +1474,7 @@ async fn muted(k: &Kremvax) -> Res {
     Ok(())
 }
 
-async fn trust_person(k: &Kremvax, on: bool, target: &str) -> Res {
+async fn trust_person(k: &Kremvax, on: bool, target: &str, json: bool) -> Res {
     let pubkey = k.resolve_author(target).await?;
     let before = k.author(&pubkey).await?;
     let npub = before.npub();
@@ -1287,6 +1490,13 @@ async fn trust_person(k: &Kremvax, on: bool, target: &str) -> Res {
     } else {
         Vec::new()
     };
+    if json {
+        return print_json(&json::PersonChange {
+            person: json::Person::from(&k.author(&pubkey).await?),
+            changed,
+            namesakes: namesakes.iter().map(json::Person::from).collect(),
+        });
+    }
     match (on, changed) {
         (true, true) => {
             println!("You trust {who}. Their posts are marked {TRUSTED}.");
@@ -1353,7 +1563,7 @@ async fn trust_person(k: &Kremvax, on: bool, target: &str) -> Res {
     Ok(())
 }
 
-async fn distrust_person(k: &Kremvax, on: bool, target: &str) -> Res {
+async fn distrust_person(k: &Kremvax, on: bool, target: &str, json: bool) -> Res {
     let pubkey = k.resolve_author(target).await?;
     let before = k.author(&pubkey).await?;
     let npub = before.npub();
@@ -1364,6 +1574,13 @@ async fn distrust_person(k: &Kremvax, on: bool, target: &str) -> Res {
     } else {
         k.undistrust(pubkey).await?
     };
+    if json {
+        return print_json(&json::PersonChange {
+            person: json::Person::from(&k.author(&pubkey).await?),
+            changed,
+            namesakes: Vec::new(),
+        });
+    }
     let others_after = k.trusted_through_others().await?;
     // People whose trust came through this person, and changed with them.
     let changed_people = |from: &[Author], to: &[Author]| -> Vec<String> {
@@ -1452,11 +1669,19 @@ fn who(author: &Author) -> String {
     }
 }
 
-async fn trusted(k: &Kremvax, all: bool) -> Res {
+async fn trusted(k: &Kremvax, all: bool, json: bool) -> Res {
     let entries = k.trusted().await?;
     let others = k.trusted_through_others().await?;
     let distrusted = k.distrusted().await?;
     let depth = k.trust_depth();
+    if json {
+        return print_json(&json::TrustedList::new(
+            depth,
+            &entries,
+            &distrusted,
+            &others,
+        ));
+    }
     if entries.is_empty() {
         println!("You don't trust anyone yet.");
         println!(
@@ -1538,8 +1763,19 @@ async fn trusted(k: &Kremvax, all: bool) -> Res {
     Ok(())
 }
 
-async fn trust_depth(k: &Kremvax, depth: Option<u8>) -> Res {
+async fn trust_depth(k: &Kremvax, depth: Option<u8>, json: bool) -> Res {
     let old = k.trust_depth();
+    if json {
+        if let Some(depth) = depth {
+            k.set_trust_depth(depth)?;
+        }
+        let now = depth.unwrap_or(old);
+        return print_json(&json::Depth {
+            depth: now,
+            max: trust::MAX_TRUST_DEPTH,
+            changed: now != old,
+        });
+    }
     let Some(depth) = depth else {
         println!("Trust depth {old}: you trust {}.", depth_meaning(old));
         println!(
@@ -1591,6 +1827,34 @@ fn path_names(author: &Author) -> Option<String> {
     )
 }
 
+/// Where `post` and `reply` get their draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Editor,
+    File,
+    /// `--draft`: print the draft the editor would start from, and post
+    /// nothing.
+    Draft,
+}
+
+fn draft_source(file: Option<&str>, draft: bool, json: bool) -> Res<Source> {
+    match (file, draft) {
+        (Some(_), true) => usage("give --file or --draft, not both"),
+        (None, true) => Ok(Source::Draft),
+        (Some(_), false) => Ok(Source::File),
+        (None, false) if json => usage("with --json, give --file PATH or --draft"),
+        (None, false) => Ok(Source::Editor),
+    }
+}
+
+fn print_draft(draft: String, json: bool) -> Res {
+    if json {
+        return print_json(&json::Draft { draft });
+    }
+    print!("{draft}");
+    Ok(())
+}
+
 /// Get a draft from `--file` or the editor, then post it. `group` is the
 /// GROUP of `kremvax post GROUP`: the editor's template has it already,
 /// and a draft from `--file` gets it through [`group_from_argument`].
@@ -1601,6 +1865,7 @@ async fn write_post(
     group: Option<&GroupName>,
     reply_to: Option<&kremvax_client::EventId>,
     retry: &str,
+    json: bool,
 ) -> Res {
     let (text, draft_file) = match file {
         Some(path) => (read_input(path)?, None),
@@ -1630,6 +1895,10 @@ async fn write_post(
         Ok(event) => {
             if let Some(path) = draft_file {
                 std::fs::remove_file(path)?;
+            }
+            if json {
+                let thread = k.thread(&event.id).await?;
+                return print_json(&json::Posted::new(&event, &thread, reply_to));
             }
             println!(
                 "Posted {} {}. It will be sent at the next `kremvax sync`.",
@@ -1708,14 +1977,17 @@ fn run_editor(path: &Path) -> Res {
     Ok(())
 }
 
-async fn delete(k: &Kremvax, id: &str, yes: bool) -> Res {
+async fn delete(k: &Kremvax, id: &str, yes: bool, json: bool) -> Res {
     let id = k.resolve(id).await?;
     let view = k.thread(&id).await?;
     let post = view.posts.iter().find(|p| p.id == id);
     if !post.is_some_and(|p| p.mine) {
-        return fail("you can only delete your own posts");
+        return Err(kremvax_client::Error::NotYourPost.into());
     }
     if !yes {
+        if json {
+            return usage("with --json, add --yes to delete");
+        }
         if !std::io::stdin().is_terminal() {
             return usage("add --yes to delete without being asked");
         }
@@ -1732,7 +2004,10 @@ async fn delete(k: &Kremvax, id: &str, yes: bool) -> Res {
             return Ok(());
         }
     }
-    k.delete(&id).await?;
+    let request = k.delete(&id).await?;
+    if json {
+        return print_json(&json::Deleted::new(&id, &request));
+    }
     println!(
         "Deleted {} here. The request goes to relays at the next `kremvax sync`.",
         short_id(&id)
@@ -1740,8 +2015,12 @@ async fn delete(k: &Kremvax, id: &str, yes: bool) -> Res {
     Ok(())
 }
 
-fn outbox(k: &Kremvax) -> Res {
+fn outbox(k: &Kremvax, json: bool) -> Res {
     let entries = k.outbox()?;
+    if json {
+        let items = entries.iter().map(json::Queued::from).collect();
+        return print_json(&json::Outbox { items });
+    }
     if entries.is_empty() {
         println!("Nothing waiting to be sent.");
         return Ok(());
@@ -1760,7 +2039,14 @@ fn outbox(k: &Kremvax) -> Res {
     Ok(())
 }
 
-async fn profile(k: &Kremvax, mut args: Vec<String>) -> Res {
+/// The user's profile as it is now, as JSON.
+async fn print_profile(k: &Kremvax) -> Res {
+    let me = k.public_key();
+    let profile = k.profile(&me).await?;
+    print_json(&json::Profile::new(&me, profile.as_ref()))
+}
+
+async fn profile(k: &Kremvax, mut args: Vec<String>, json: bool) -> Res {
     if args.first().map(String::as_str) == Some("set") {
         args.remove(0);
         let update = ProfileUpdate {
@@ -1778,10 +2064,16 @@ async fn profile(k: &Kremvax, mut args: Vec<String>) -> Res {
             return usage("give at least one of --name, --display-name, --about, --picture");
         }
         k.set_profile(&update).await?;
+        if json {
+            return print_profile(k).await;
+        }
         println!("Profile updated. It will be sent at the next `kremvax sync`.");
         return Ok(());
     }
     positional(args, [])?;
+    if json {
+        return print_profile(k).await;
+    }
     println!("Public key:    {}", k.npub());
     let Some(p) = k.profile(&k.public_key()).await? else {
         println!("No profile yet. Set one with: kremvax profile set --name NAME");
@@ -2049,6 +2341,7 @@ mod tests {
                 ..Author::new(Keys::generate().public_key(), None)
             },
             created_at: Timestamp::from(1_765_000_000),
+            parent: None,
             depth,
             prefix: if depth == 0 { "" } else { "└─ " }.to_string(),
             continuation: if depth == 0 { "" } else { "   " }.to_string(),
@@ -2114,6 +2407,7 @@ mod tests {
                 ..Author::new(Keys::generate().public_key(), None)
             },
             created_at: Timestamp::from(1_765_000_000),
+            parent: None,
             depth,
             prefix: prefix.to_string(),
             continuation: String::new(),

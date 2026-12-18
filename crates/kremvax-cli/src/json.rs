@@ -1,0 +1,1055 @@
+//! What `--json` prints (docs/json-output.md).
+//!
+//! These are the CLI's own structs, made from the library's views, so that
+//! the output is a contract of its own: renaming a field in the library
+//! can't change it by accident. Fields are added, never renamed or given a
+//! new meaning. Two words mean one thing each: *muted* is the user's mutes,
+//! and *hidden* is what the reading mode hides.
+
+use kremvax_client::nostr_sdk::prelude::{Metadata, PublicKey, ToBech32};
+use kremvax_client::{
+    Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Muted, MutedEntry,
+    OutboxEntry, ReadingMode, RelayReport, ScanReport, Shown, SyncReport, ThreadSummary,
+    ThreadView, Timestamp, TrustedEntry, Voucher, view,
+};
+use serde::Serialize;
+
+/// Features a front end may check for in `kremvax version`.
+pub const FEATURES: &[&str] = &["json"];
+
+fn hex(id: &EventId) -> String {
+    id.to_hex()
+}
+
+fn secs(t: Timestamp) -> u64 {
+    t.as_secs()
+}
+
+fn npub(pubkey: &PublicKey) -> String {
+    pubkey.to_bech32().unwrap_or_else(|_| pubkey.to_hex())
+}
+
+fn muted(m: Option<Muted>) -> Option<&'static str> {
+    m.map(|m| match m {
+        Muted::Thread => "thread",
+        Muted::Author => "author",
+    })
+}
+
+// --- People ------------------------------------------------------------------
+
+/// Anyone: an author, a voucher's subject, a list entry.
+#[derive(Debug, Serialize)]
+pub struct Person {
+    pub pubkey: String,
+    pub npub: String,
+    /// The profile name, or a short npub. Anyone can copy it.
+    pub name: String,
+    pub trusted: bool,
+    /// Whom trust came through, nearest the user first; empty for people
+    /// trusted directly and for people not trusted.
+    pub via: Vec<Key>,
+    pub distrusted: bool,
+    pub shares_trusted_name: bool,
+}
+
+/// A person named only by key and name, as in a trust path.
+#[derive(Debug, Serialize)]
+pub struct Key {
+    pub pubkey: String,
+    pub npub: String,
+    pub name: String,
+}
+
+impl From<&Author> for Person {
+    fn from(a: &Author) -> Self {
+        Self {
+            pubkey: a.pubkey.to_hex(),
+            npub: a.npub(),
+            name: a.name.clone(),
+            trusted: a.trusted,
+            via: a.via.iter().map(Key::from).collect(),
+            distrusted: a.distrusted,
+            shares_trusted_name: a.shares_trusted_name,
+        }
+    }
+}
+
+impl From<&Voucher> for Key {
+    fn from(v: &Voucher) -> Self {
+        Self {
+            pubkey: v.pubkey.to_hex(),
+            npub: npub(&v.pubkey),
+            name: v.name.clone(),
+        }
+    }
+}
+
+// --- Getting started ---------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct Usage {
+    pub usage: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Version {
+    pub version: &'static str,
+    pub features: &'static [&'static str],
+}
+
+impl Version {
+    pub fn new() -> Self {
+        Self {
+            version: env!("CARGO_PKG_VERSION"),
+            features: FEATURES,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Whoami {
+    pub pubkey: String,
+    pub npub: String,
+}
+
+impl Whoami {
+    pub fn new(pubkey: &PublicKey) -> Self {
+        Self {
+            pubkey: pubkey.to_hex(),
+            npub: npub(pubkey),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Init {
+    pub pubkey: String,
+    pub npub: String,
+    pub relays: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Relays {
+    pub relays: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RelayChange {
+    pub relay: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Profile {
+    pub pubkey: String,
+    pub npub: String,
+    pub name: Option<String>,
+    pub display_name: Option<String>,
+    pub about: Option<String>,
+    pub picture: Option<String>,
+}
+
+impl Profile {
+    pub fn new(pubkey: &PublicKey, profile: Option<&Metadata>) -> Self {
+        Self {
+            pubkey: pubkey.to_hex(),
+            npub: npub(pubkey),
+            name: profile.and_then(|p| p.name.clone()),
+            display_name: profile.and_then(|p| p.display_name.clone()),
+            about: profile.and_then(|p| p.about.clone()),
+            picture: profile.and_then(|p| p.picture.clone()),
+        }
+    }
+}
+
+// --- Groups ------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct Subscription {
+    pub group: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Groups {
+    pub mode: &'static str,
+    pub groups: Vec<Group>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Group {
+    pub group: String,
+    pub threads: usize,
+    pub posts: usize,
+    pub unread: usize,
+    /// Threads behind the strangers line.
+    pub hidden_threads: usize,
+    /// Posts the reading mode hides.
+    pub hidden_posts: usize,
+}
+
+impl Groups {
+    pub fn new(mode: ReadingMode, groups: &[view::GroupSummary]) -> Self {
+        Self {
+            mode: mode.as_str(),
+            groups: groups
+                .iter()
+                .map(|g| Group {
+                    group: g.group.to_string(),
+                    threads: g.threads,
+                    posts: g.posts,
+                    unread: g.unread,
+                    hidden_threads: g.unknown_threads,
+                    hidden_posts: g.unknown_posts,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Browse {
+    pub recent_days: u64,
+    pub mode: &'static str,
+    pub subscribed: Vec<String>,
+    pub groups: Vec<Node>,
+    pub other_clients: Vec<Node>,
+    pub scan: Option<Scan>,
+}
+
+/// One name in the tree of groups.
+#[derive(Debug, Serialize)]
+pub struct Node {
+    pub group: String,
+    /// The group's own activity; `None` when the name is only a branch.
+    pub own: Option<Counts>,
+    /// The group's activity together with every group under it.
+    pub total: Counts,
+    /// Groups in this branch, this one included.
+    pub groups: usize,
+    /// Posts the reading mode hides, in this branch.
+    pub hidden_posts: usize,
+    pub children: Vec<Node>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Counts {
+    pub threads: usize,
+    pub recent_threads: usize,
+    pub posts: usize,
+    pub recent_posts: usize,
+    pub people: usize,
+    pub last_post_at: Option<u64>,
+}
+
+impl From<&Activity> for Counts {
+    fn from(a: &Activity) -> Self {
+        Self {
+            threads: a.threads,
+            recent_threads: a.recent_threads,
+            posts: a.posts,
+            recent_posts: a.recent_posts,
+            people: a.people(),
+            last_post_at: a.last_post_at.map(secs),
+        }
+    }
+}
+
+impl Browse {
+    pub fn new(list: &BrowseList, scan: Option<&ScanReport>) -> Self {
+        let nodes = |tree: &[GroupNode]| tree.iter().map(|n| Node::new(list, n)).collect();
+        Self {
+            recent_days: list.recent_days,
+            mode: list.mode.as_str(),
+            subscribed: list.subscribed.iter().map(|g| g.to_string()).collect(),
+            groups: nodes(&list.groups),
+            other_clients: nodes(&list.other_clients),
+            scan: scan.map(Scan::from),
+        }
+    }
+}
+
+impl Node {
+    fn new(list: &BrowseList, node: &GroupNode) -> Self {
+        Self {
+            group: node.group.to_string(),
+            own: node.own.as_ref().map(Counts::from),
+            total: Counts::from(&node.total),
+            groups: node.groups,
+            hidden_posts: list.unknown_in(node),
+            children: node.children.iter().map(|n| Self::new(list, n)).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Scan {
+    pub everything: bool,
+    pub prefixes: Vec<String>,
+    pub relays: Vec<Relay>,
+}
+
+impl From<&ScanReport> for Scan {
+    fn from(r: &ScanReport) -> Self {
+        Self {
+            everything: r.everything,
+            prefixes: r.prefixes.iter().map(|p| p.to_string()).collect(),
+            relays: r.relays.iter().map(Relay::from).collect(),
+        }
+    }
+}
+
+// --- Sync --------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct Sync {
+    pub sent: Vec<String>,
+    pub unsent: Vec<Unsent>,
+    pub relays: Vec<Relay>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Unsent {
+    pub id: String,
+    pub error: String,
+}
+
+/// What one relay did in a sync or a scan.
+#[derive(Debug, Serialize)]
+pub struct Relay {
+    pub url: String,
+    pub connected: bool,
+    pub accepted: usize,
+    pub received: usize,
+    pub new: usize,
+    pub duplicates: usize,
+    pub invalid: usize,
+    pub problems: Vec<String>,
+    pub capped: bool,
+}
+
+impl From<&RelayReport> for Relay {
+    fn from(r: &RelayReport) -> Self {
+        Self {
+            url: r.url.to_string(),
+            connected: r.connected,
+            accepted: r.accepted,
+            received: r.received,
+            new: r.new,
+            duplicates: r.duplicates,
+            invalid: r.invalid,
+            problems: r.problems.clone(),
+            capped: r.capped,
+        }
+    }
+}
+
+impl From<&SyncReport> for Sync {
+    fn from(r: &SyncReport) -> Self {
+        Self {
+            sent: r.sent.iter().map(hex).collect(),
+            unsent: r
+                .unsent
+                .iter()
+                .map(|(id, error)| Unsent {
+                    id: hex(id),
+                    error: error.clone(),
+                })
+                .collect(),
+            relays: r.relays.iter().map(Relay::from).collect(),
+        }
+    }
+}
+
+// --- Reading -----------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct Threads {
+    pub group: String,
+    pub subscribed: bool,
+    pub mode: &'static str,
+    pub threads: Vec<Thread>,
+}
+
+/// One line of a thread list.
+#[derive(Debug, Serialize)]
+pub struct Thread {
+    pub id: String,
+    pub author: Person,
+    pub subject: String,
+    pub created_at: u64,
+    pub last_post_at: u64,
+    /// Replies, apart from muted and hidden ones.
+    pub replies: usize,
+    pub unread: usize,
+    pub muted_replies: usize,
+    pub hidden_replies: usize,
+    /// `"thread"` or `"author"` when the thread is muted.
+    pub muted: Option<&'static str>,
+    /// Behind the strangers line: started by someone the user doesn't
+    /// know, with nothing else to show.
+    pub hidden: bool,
+}
+
+impl Threads {
+    /// Every thread, in the library's order, with the hidden ones moved
+    /// to the end as the strangers line does.
+    pub fn new(
+        group: &kremvax_client::GroupName,
+        subscribed: bool,
+        mode: ReadingMode,
+        threads: &[ThreadSummary],
+    ) -> Self {
+        let (shown, hidden): (Vec<_>, Vec<_>) = threads.iter().partition(|t| !t.unknown_starter);
+        Self {
+            group: group.to_string(),
+            subscribed,
+            mode: mode.as_str(),
+            threads: shown.into_iter().chain(hidden).map(Thread::from).collect(),
+        }
+    }
+}
+
+impl From<&ThreadSummary> for Thread {
+    fn from(t: &ThreadSummary) -> Self {
+        Self {
+            id: hex(&t.id),
+            author: Person::from(&t.author),
+            subject: t.subject.clone(),
+            created_at: secs(t.created_at),
+            last_post_at: secs(t.last_post_at),
+            replies: t.replies,
+            unread: t.unread,
+            muted_replies: t.hidden,
+            hidden_replies: t.unknown,
+            muted: muted(t.muted),
+            hidden: t.unknown_starter,
+        }
+    }
+}
+
+/// A whole thread.
+#[derive(Debug, Serialize)]
+pub struct Show {
+    pub id: String,
+    pub group: String,
+    pub subject: String,
+    pub mode: &'static str,
+    pub muted: Option<&'static str>,
+    pub posts: Vec<Post>,
+    /// How the reading mode lays the thread out, as indexes into `posts`.
+    pub lines: Vec<Line>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Post {
+    pub id: String,
+    pub parent: Option<String>,
+    pub author: Person,
+    pub created_at: u64,
+    pub depth: usize,
+    /// Set only where a reply changes the thread's subject.
+    pub subject: Option<String>,
+    /// `None` when its author deleted it.
+    pub body: Option<String>,
+    pub missing_parent: bool,
+    /// As it was before `show` marked the thread read.
+    pub unread: bool,
+    pub mine: bool,
+    pub pending: bool,
+    pub muted: bool,
+    pub hidden: bool,
+}
+
+/// A line of the thread: one post, or a run of posts the reading mode
+/// folds into one line.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Line {
+    Post { post: usize, depth: usize },
+    Hidden { hidden: Vec<usize>, depth: usize },
+}
+
+impl From<&ThreadView> for Show {
+    fn from(v: &ThreadView) -> Self {
+        Self {
+            id: hex(&v.id),
+            group: v.group.to_string(),
+            subject: v.subject.clone(),
+            mode: v.mode.as_str(),
+            muted: muted(v.muted),
+            posts: v
+                .posts
+                .iter()
+                .map(|p| Post {
+                    id: hex(&p.id),
+                    parent: p.parent.as_ref().map(hex),
+                    author: Person::from(&p.author),
+                    created_at: secs(p.created_at),
+                    depth: p.depth,
+                    subject: p.changed_subject.clone(),
+                    body: p.body.clone(),
+                    missing_parent: p.missing_parent,
+                    unread: p.unread,
+                    mine: p.mine,
+                    pending: p.pending,
+                    muted: p.muted,
+                    hidden: p.hidden,
+                })
+                .collect(),
+            lines: v
+                .lines()
+                .into_iter()
+                .map(|l| match l.shown {
+                    Shown::Post(i) => Line::Post {
+                        post: i,
+                        depth: l.depth,
+                    },
+                    Shown::Hidden(posts) => Line::Hidden {
+                        hidden: posts,
+                        depth: l.depth,
+                    },
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Mode {
+    pub mode: &'static str,
+    pub changed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Depth {
+    pub depth: u8,
+    pub max: u8,
+    pub changed: bool,
+}
+
+// --- Writing -----------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct Draft {
+    pub draft: String,
+}
+
+/// A post just queued.
+#[derive(Debug, Serialize)]
+pub struct Posted {
+    pub id: String,
+    /// The thread's first post: `id` itself for a new thread.
+    pub thread: String,
+    pub parent: Option<String>,
+    pub group: String,
+    /// The post's subject: a new thread's, or a reply's own, or else its
+    /// thread's.
+    pub subject: String,
+    pub created_at: u64,
+}
+
+impl Posted {
+    pub fn new(event: &Event, thread: &ThreadView, parent: Option<&EventId>) -> Self {
+        let subject = match kremvax_client::kremvax_core::subject_tag(event) {
+            Some(s) => s.to_string(),
+            None => thread.subject.clone(),
+        };
+        Self {
+            id: hex(&event.id),
+            thread: hex(&thread.id),
+            parent: parent.map(hex),
+            group: thread.group.to_string(),
+            subject,
+            created_at: secs(event.created_at),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Deleted {
+    pub id: String,
+    /// The deletion request sent to relays at the next sync.
+    pub request: String,
+}
+
+impl Deleted {
+    pub fn new(id: &EventId, request: &Event) -> Self {
+        Self {
+            id: hex(id),
+            request: hex(&request.id),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Outbox {
+    pub items: Vec<Queued>,
+}
+
+/// Something waiting to be sent: a post, a deletion request, a profile, a
+/// trust list.
+#[derive(Debug, Serialize)]
+pub struct Queued {
+    pub id: String,
+    /// The Nostr kind: 1111 for a post.
+    pub kind: u16,
+    /// What it is, for people, such as `thread in comp.lang.lisp: "…"`.
+    pub description: String,
+    pub queued_at: u64,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+}
+
+impl From<&OutboxEntry> for Queued {
+    fn from(e: &OutboxEntry) -> Self {
+        Self {
+            id: hex(&e.event.id),
+            kind: e.event.kind.as_u16(),
+            description: view::describe_event(&e.event),
+            queued_at: secs(e.queued_at),
+            attempts: e.attempts,
+            last_error: e.last_error.clone(),
+        }
+    }
+}
+
+// --- Muting and trust --------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct MuteAuthor {
+    pub author: Person,
+    pub changed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MuteThread {
+    pub thread: ThreadRef,
+    pub changed: bool,
+}
+
+/// A thread named by its first post, with its group and subject when that
+/// post is stored.
+#[derive(Debug, Serialize)]
+pub struct ThreadRef {
+    pub id: String,
+    pub group: Option<String>,
+    pub subject: Option<String>,
+}
+
+impl From<&ThreadView> for ThreadRef {
+    fn from(v: &ThreadView) -> Self {
+        Self {
+            id: hex(&v.id),
+            group: Some(v.group.to_string()),
+            subject: Some(v.subject.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct MutedList {
+    pub authors: Vec<MutedAuthor>,
+    pub threads: Vec<MutedThread>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MutedAuthor {
+    pub author: Person,
+    pub muted_at: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MutedThread {
+    #[serde(flatten)]
+    pub thread: ThreadRef,
+    pub muted_at: u64,
+}
+
+impl From<&[MutedEntry]> for MutedList {
+    fn from(entries: &[MutedEntry]) -> Self {
+        let mut out = Self {
+            authors: Vec::new(),
+            threads: Vec::new(),
+        };
+        for e in entries {
+            match e {
+                MutedEntry::Author { author, muted_at } => out.authors.push(MutedAuthor {
+                    author: Person::from(author),
+                    muted_at: secs(*muted_at),
+                }),
+                MutedEntry::Thread {
+                    id,
+                    group,
+                    subject,
+                    muted_at,
+                } => out.threads.push(MutedThread {
+                    thread: ThreadRef {
+                        id: hex(id),
+                        group: group.as_ref().map(|g| g.to_string()),
+                        subject: subject.clone(),
+                    },
+                    muted_at: secs(*muted_at),
+                }),
+            }
+        }
+        out
+    }
+}
+
+/// After `trust`, `untrust`, `distrust` or `undistrust`.
+#[derive(Debug, Serialize)]
+pub struct PersonChange {
+    /// With the marks as they are after the change.
+    pub person: Person,
+    pub changed: bool,
+    /// For `trust`: other people trusted under the same name, one of whom
+    /// may be a copy. Empty for the other commands.
+    pub namesakes: Vec<Person>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TrustedList {
+    pub depth: u8,
+    pub trusted: Vec<TrustedPerson>,
+    pub distrusted: Vec<DistrustedPerson>,
+    pub through_others: Vec<Person>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TrustedPerson {
+    pub person: Person,
+    pub trusted_at: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DistrustedPerson {
+    pub person: Person,
+    pub distrusted_at: u64,
+}
+
+impl TrustedList {
+    pub fn new(
+        depth: u8,
+        trusted: &[TrustedEntry],
+        distrusted: &[DistrustedEntry],
+        others: &[Author],
+    ) -> Self {
+        Self {
+            depth,
+            trusted: trusted
+                .iter()
+                .map(|e| TrustedPerson {
+                    person: Person::from(&e.author),
+                    trusted_at: secs(e.trusted_at),
+                })
+                .collect(),
+            distrusted: distrusted
+                .iter()
+                .map(|e| DistrustedPerson {
+                    person: Person::from(&e.author),
+                    distrusted_at: secs(e.distrusted_at),
+                })
+                .collect(),
+            through_others: others.iter().map(Person::from).collect(),
+        }
+    }
+}
+
+// --- Errors ------------------------------------------------------------------
+
+/// An error, as `{"error": {"kind": …, "message": …, …}}`. The kind is for
+/// programs and stays; the message is for people and may be reworded.
+#[derive(Debug, Serialize)]
+pub struct ErrorOut {
+    pub error: ErrorBody,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ErrorBody {
+    pub kind: &'static str,
+    pub message: String,
+    #[serde(flatten)]
+    pub fields: ErrorFields,
+}
+
+/// What some kinds of error carry besides their message. Fields not set
+/// are left out.
+#[derive(Debug, Default, Serialize)]
+pub struct ErrorFields {
+    /// The post id given: `not_found`, `ambiguous_id`, `not_a_post`,
+    /// `thread_missing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// How many posts the id matches: `ambiguous_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matches: Option<usize>,
+    /// What was given for a person: `not_a_person`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    /// The name, and the keys of the people who use it: `several_people`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub npubs: Option<Vec<String>>,
+    /// What each relay did: `unreached`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relays: Option<Vec<Relay>>,
+}
+
+impl ErrorOut {
+    pub fn new(kind: &'static str, message: String, fields: ErrorFields) -> Self {
+        Self {
+            error: ErrorBody {
+                kind,
+                message,
+                fields,
+            },
+        }
+    }
+}
+
+/// The kind of a library error, and the fields it carries.
+pub fn library_error(e: &kremvax_client::Error) -> (&'static str, ErrorFields) {
+    use kremvax_client::Error as E;
+    let mut f = ErrorFields::default();
+    let kind = match e {
+        E::NotInitialized(_) => "not_initialized",
+        E::AlreadyInitialized(_) => "already_initialized",
+        E::NotFound(id) => {
+            f.id = Some(id.clone());
+            "not_found"
+        }
+        E::Ambiguous(id, n) => {
+            f.id = Some(id.clone());
+            f.matches = Some(*n);
+            "ambiguous_id"
+        }
+        E::NotAPost(id) => {
+            f.id = Some(id.clone());
+            "not_a_post"
+        }
+        E::ThreadMissing(id) => {
+            f.id = Some(id.clone());
+            "thread_missing"
+        }
+        E::NotYourPost => "not_your_post",
+        E::NotAPerson(input) => {
+            f.input = Some(input.clone());
+            "not_a_person"
+        }
+        E::SeveralPeople(name, npubs) => {
+            f.name = Some(name.clone());
+            f.npubs = Some(npubs.clone());
+            "several_people"
+        }
+        E::NoRelays => "no_relays",
+        E::Draft(_) => "draft",
+        E::OwnEventsNotFetched => "sync_first",
+        E::Relay(_) => "relay",
+        _ => "error",
+    };
+    (kind, f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kremvax_client::nostr_sdk::prelude::Keys;
+    use kremvax_client::{GroupName, PostView};
+    use serde_json::{Value, json};
+
+    fn value(v: &impl Serialize) -> Value {
+        serde_json::to_value(v).unwrap()
+    }
+
+    fn person(name: &str) -> Author {
+        Author {
+            name: name.to_string(),
+            ..Author::new(Keys::generate().public_key(), None)
+        }
+    }
+
+    fn id(n: u8) -> EventId {
+        EventId::from_byte_array([n; 32])
+    }
+
+    #[test]
+    fn a_person_carries_keys_and_trust_marks() {
+        let bob = person("bob");
+        let carol = Author {
+            trusted: true,
+            via: vec![Voucher {
+                pubkey: bob.pubkey,
+                name: "bob".into(),
+            }],
+            ..person("carol")
+        };
+        let v = value(&Person::from(&carol));
+        assert_eq!(v["name"], "carol");
+        assert_eq!(v["pubkey"], carol.pubkey.to_hex());
+        assert!(v["npub"].as_str().unwrap().starts_with("npub1"));
+        assert_eq!(v["trusted"], true);
+        assert_eq!(v["distrusted"], false);
+        assert_eq!(v["shares_trusted_name"], false);
+        assert_eq!(
+            v["via"],
+            json!([{ "pubkey": bob.pubkey.to_hex(), "npub": bob.npub(), "name": "bob" }])
+        );
+    }
+
+    #[test]
+    fn thread_lists_keep_every_thread_with_its_flags() {
+        let thread = |n: u8, muted: Option<Muted>, unknown_starter: bool| ThreadSummary {
+            id: id(n),
+            group: GroupName::parse("test.kremvax").unwrap(),
+            author: person("nova"),
+            created_at: Timestamp::from(1_765_000_000),
+            last_post_at: Timestamp::from(1_765_000_000 + u64::from(n)),
+            subject: format!("Thread {n}"),
+            replies: 2,
+            unread: 1,
+            hidden: 3,
+            unknown: 4,
+            muted,
+            unknown_starter,
+        };
+        let group = GroupName::parse("test.kremvax").unwrap();
+        let list = Threads::new(
+            &group,
+            false,
+            ReadingMode::Collapse,
+            &[
+                thread(1, None, true),
+                thread(2, Some(Muted::Thread), false),
+                thread(3, Some(Muted::Author), false),
+                thread(4, None, false),
+            ],
+        );
+        let v = value(&list);
+        assert_eq!(v["group"], "test.kremvax");
+        assert_eq!(v["subscribed"], false);
+        assert_eq!(v["mode"], "collapse");
+        let threads = v["threads"].as_array().unwrap();
+        // The thread behind the strangers line goes last.
+        let subjects: Vec<&str> = threads
+            .iter()
+            .map(|t| t["subject"].as_str().unwrap())
+            .collect();
+        assert_eq!(subjects, ["Thread 2", "Thread 3", "Thread 4", "Thread 1"]);
+        assert_eq!(threads[0]["muted"], "thread");
+        assert_eq!(threads[1]["muted"], "author");
+        assert_eq!(threads[2]["muted"], Value::Null);
+        assert_eq!(threads[3]["hidden"], true);
+        assert_eq!(threads[0]["hidden"], false);
+        // Muted means mutes; hidden means the reading mode.
+        assert_eq!(threads[0]["muted_replies"], 3);
+        assert_eq!(threads[0]["hidden_replies"], 4);
+        assert_eq!(threads[0]["id"], id(2).to_hex());
+        assert_eq!(threads[0]["last_post_at"], 1_765_000_002);
+    }
+
+    #[test]
+    fn a_thread_gives_its_posts_and_the_reading_modes_lines() {
+        let post = |n: u8, parent: Option<u8>, depth: usize, prefix: &str, hidden: bool| PostView {
+            id: id(n),
+            author: person(&format!("p{n}")),
+            created_at: Timestamp::from(1_765_000_000),
+            parent: parent.map(id),
+            depth,
+            prefix: prefix.to_string(),
+            continuation: String::new(),
+            changed_subject: None,
+            body: Some(format!("Post {n}.")),
+            missing_parent: false,
+            unread: !hidden,
+            mine: false,
+            pending: false,
+            muted: false,
+            hidden,
+        };
+        let mut view = ThreadView {
+            id: id(1),
+            group: GroupName::parse("test.kremvax").unwrap(),
+            subject: "New here".into(),
+            posts: vec![
+                post(1, None, 0, "", false),
+                post(2, Some(1), 1, "├─ ", true),
+                post(3, Some(1), 1, "├─ ", true),
+                post(4, Some(1), 1, "├─ ", false),
+                post(5, Some(1), 1, "└─ ", true),
+            ],
+            muted: Some(Muted::Thread),
+            mode: ReadingMode::Collapse,
+        };
+        view.posts[3].changed_subject = Some("Welcome".into());
+        view.posts[4].body = None;
+
+        let v = value(&Show::from(&view));
+        assert_eq!(v["subject"], "New here");
+        assert_eq!(v["mode"], "collapse");
+        assert_eq!(v["muted"], "thread");
+        let posts = v["posts"].as_array().unwrap();
+        assert_eq!(posts.len(), 5, "every post, hidden ones included");
+        assert_eq!(posts[0]["parent"], Value::Null);
+        assert_eq!(posts[1]["parent"], id(1).to_hex());
+        assert_eq!(posts[1]["hidden"], true);
+        assert_eq!(posts[1]["body"], "Post 2.");
+        assert_eq!(posts[3]["subject"], "Welcome");
+        assert_eq!(posts[0]["subject"], Value::Null);
+        assert_eq!(posts[4]["body"], Value::Null, "deleted");
+        assert!(posts[0].get("prefix").is_none(), "no box drawing");
+        assert_eq!(
+            v["lines"],
+            json!([
+                { "post": 0, "depth": 0 },
+                { "hidden": [1, 2], "depth": 1 },
+                { "post": 3, "depth": 1 },
+                { "hidden": [4], "depth": 1 },
+            ])
+        );
+
+        view.mode = ReadingMode::Trusted;
+        let v = value(&Show::from(&view));
+        assert_eq!(
+            v["lines"],
+            json!([{ "post": 0, "depth": 0 }, { "post": 3, "depth": 1 }])
+        );
+    }
+
+    #[test]
+    fn errors_have_a_kind_and_their_own_fields() {
+        let e = kremvax_client::Error::SeveralPeople(
+            "bob".into(),
+            vec!["npub1a".into(), "npub1b".into()],
+        );
+        let (kind, fields) = library_error(&e);
+        let v = value(&ErrorOut::new(kind, e.to_string(), fields));
+        assert_eq!(
+            v,
+            json!({ "error": {
+                "kind": "several_people",
+                "message": e.to_string(),
+                "name": "bob",
+                "npubs": ["npub1a", "npub1b"],
+            }})
+        );
+
+        let e = kremvax_client::Error::Ambiguous("abcd1234".into(), 2);
+        let (kind, fields) = library_error(&e);
+        assert_eq!(kind, "ambiguous_id");
+        assert_eq!(fields.id.as_deref(), Some("abcd1234"));
+        assert_eq!(fields.matches, Some(2));
+
+        let e = kremvax_client::Error::MuteSelf;
+        assert_eq!(library_error(&e).0, "error");
+    }
+
+    #[test]
+    fn version_lists_the_json_feature() {
+        let v = value(&Version::new());
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert!(v["features"].as_array().unwrap().contains(&json!("json")));
+    }
+}

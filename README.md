@@ -433,6 +433,20 @@ standard input). `kremvax post GROUP --file PATH` uses GROUP when the
 draft has no `Group:` header, and refuses a draft that names another
 group.
 
+For scripts and other front ends, `--json` makes any command print one
+JSON object instead of sentences, and an error is a JSON object too,
+with a `kind` a program can act on, such as `not_found` or
+`several_people`. `--draft` prints the draft the editor would start
+from, so a front end can open it in its own buffer and send it back
+with `--file -`. The output is described in
+[docs/json-output.md](docs/json-output.md):
+
+```sh
+kremvax --json threads comp.lang.lisp | jq -r '.threads[].subject'
+kremvax --json show 3fa9c1d2 | jq '.posts[] | {name: .author.name, body}'
+kremvax --json reply 3fa9c1d2 --draft | jq -r .draft
+```
+
 Your identity lives in `~/.local/share/kremvax/` (the secret key is in
 `secret.key`, readable only by you) and your relay list in
 `~/.config/kremvax/config.toml`. On a Mac, both are in
@@ -474,6 +488,8 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
   for encrypted keys and remote signers in Kremvax
 - `docs/macos.md`: building and trying Kremvax on a Mac, what is known
   so far, and what to check
+- `docs/json-output.md`: what `kremvax --json` prints, for scripts and
+  front ends such as an Emacs client, and how it stays stable
 - `crates/kremvax-core`: protocol rules (groups, threads, replies, trees),
   with no storage or networking
 - `crates/kremvax-client`: the client library shared by the command-line
@@ -488,7 +504,8 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
   `examples/sample-bad-actors.rs` plays spammers, impersonators, a
   chain of trust and a bad vouch against it.
 - `crates/kremvax-cli`: the `kremvax` command, a thin layer over the
-  library
+  library. `src/json.rs` is its `--json` output; its tests run the
+  command against rust-nostr's in-process relay
 - `crates/kremvax-gui`: the graphical client, `kremvax-gui`, built with
   GPUI Kit. It only draws state and sends commands; see
   [docs/gui.md](docs/gui.md). It bundles the Noto Sans fonts (SIL Open
