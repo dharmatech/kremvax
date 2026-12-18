@@ -1,0 +1,36 @@
+# Walkthroughs
+
+Step-by-step sessions for trying a part of Kremvax by hand: commands to
+type, and what you should see after each.
+
+**They are a journal, not a manual.** Each walkthrough is dated and
+names the commit it was written for. It is corrected while it is first
+being tried, if a step turns out wrong, and after that it is left as it
+was. Later versions of Kremvax may change commands or what they print;
+nobody goes back to update an old walkthrough. When a part of Kremvax
+needs trying again, a new walkthrough is written. To repeat an old one
+exactly, check out the commit it names.
+
+What they have in common:
+
+- **Linux.** The commands are for bash on Linux, run from the root of
+  the repository.
+- **Nothing real is touched.** Each uses a relay on your own machine
+  (the `local-relay` example) and homes under `/tmp` (`KREMVAX_HOME`),
+  so your own identity and stores stay as they are, and nothing goes to
+  a public relay.
+- **The `kremvax` command from the build,** put on your `PATH` for the
+  session, so nothing needs installing.
+- **Notes at the end** from the people who tried it: what worked, what
+  didn't, and what the walkthrough got wrong.
+
+Anyone is welcome to go through one and say how it went: post in
+`nostr.apps.kremvax` or open a GitHub issue, naming the walkthrough and
+the commit you ran (`git describe --tags --always`).
+
+Files are named `YYYY-MM-DD-topic.md`, so they list in the order they
+were written.
+
+| Date | Walkthrough | Written for |
+|---|---|---|
+| 2026-12-18 | [JSON output](2026-12-18-json-output.md): `kremvax --json`, from the shell and from Emacs | `0ecfe07`, branch `json-output`, after v0.1.0-alpha.7 |

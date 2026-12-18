@@ -490,6 +490,9 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
   so far, and what to check
 - `docs/json-output.md`: what `kremvax --json` prints, for scripts and
   front ends such as an Emacs client, and how it stays stable
+- `docs/walkthroughs/`: step-by-step sessions for trying a feature by
+  hand on a local relay, each dated and written for one commit, kept as
+  a journal rather than updated
 - `crates/kremvax-core`: protocol rules (groups, threads, replies, trees),
   with no storage or networking
 - `crates/kremvax-client`: the client library shared by the command-line
