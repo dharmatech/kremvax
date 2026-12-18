@@ -548,9 +548,17 @@ impl RelayPass<'_> {
         }
         self.fetch_missing(new_events).await?;
 
-        // 3. Deletion requests for the group's posts.
+        // 3. Deletion requests for the group's posts. The replies are
+        // picked out of every stored comment in one pass, as
+        // `Kremvax::load_groups` does: asking the store for the replies to
+        // a list of threads goes through every comment's tags once for each
+        // thread, which made a sync of a group flooded with 700 threads
+        // take seconds even when nothing was new.
+        let wanted: HashSet<EventId> = thread_ids.iter().copied().collect();
         let mut posts = threads;
-        posts.extend(store.replies_to(&thread_ids).await?);
+        posts.extend(store.comments().await?.into_iter().filter(
+            |e| matches!(classify(e), Some(Post::Reply { thread, .. }) if wanted.contains(&thread)),
+        ));
         posts.extend(
             store
                 .group_events(group)

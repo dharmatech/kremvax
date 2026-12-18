@@ -98,6 +98,11 @@ async fn two_people_hold_a_threaded_discussion_and_read_it_offline() {
     assert_eq!(shape(&seen_by_bob.posts), expected);
     let ids: Vec<EventId> = seen_by_alice.posts.iter().map(|p| p.id).collect();
     assert_eq!(ids, [t.id, r1.id, r2.id, r4.id, r3.id]);
+    let parents: Vec<Option<EventId>> = seen_by_alice.posts.iter().map(|p| p.parent).collect();
+    assert_eq!(
+        parents,
+        [None, Some(t.id), Some(r1.id), Some(r2.id), Some(t.id)]
+    );
     assert_eq!(
         seen_by_alice.posts[4].changed_subject.as_deref(),
         Some("Hygiene (was: Macros)")

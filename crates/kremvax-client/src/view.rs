@@ -354,6 +354,9 @@ pub struct PostView {
     pub id: EventId,
     pub author: Author,
     pub created_at: Timestamp,
+    /// The post it hangs under: its parent, or the thread's first post
+    /// when the parent is missing. `None` for the first post.
+    pub parent: Option<EventId>,
     pub depth: usize,
     /// Box-drawing prefix for the post's own line, such as `│  ├─ `.
     pub prefix: String,

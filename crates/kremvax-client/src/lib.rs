@@ -517,6 +517,7 @@ impl Kremvax {
                     id: event.id,
                     author: names[&event.pubkey].clone(),
                     created_at: event.created_at,
+                    parent: line.node.parent,
                     depth: line.depth,
                     prefix: line.prefix.clone(),
                     continuation: line.continuation.clone(),

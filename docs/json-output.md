@@ -1,0 +1,529 @@
+# JSON output for the command-line tool
+
+Date: 2026-12-18. Status: built, with the decisions in section 8 taken
+as recommended. Sections 2 to 5 are the reference for what `--json`
+prints, kept up to date as fields are added.
+
+Without it, `kremvax` prints sentences for people: "comp.lang.lisp: 2
+threads you muted, and nothing else." A program that reads those
+sentences breaks whenever one is reworded. The `--json` flag makes
+every command print one JSON object instead.
+
+The first program to use it will be an Emacs client in a repository of
+its own: a thin layer over the `kremvax` command, written as a
+demonstration and an invitation to the Emacs community rather than a
+second client to keep in step with the GUI. Scripts and AI agents get
+the same interface.
+
+What this repository promises the Emacs client, and any other front
+end, is this JSON output. The Emacs code itself lives elsewhere.
+
+## Summary
+
+- **`--json` anywhere on the command line** makes the command print one
+  JSON object on standard output and nothing else. The text output
+  doesn't change.
+- **Errors are JSON too,** with a `kind` that programs can act on (such
+  as `several_people`, with the candidates) and a `message` for people.
+  The exit codes stay as they are: 0, 1 for an error, 2 for a usage
+  mistake.
+- **Facts, not presentation.** The JSON lists everything, with flags:
+  muted threads, posts the reading mode hides, threads behind the
+  strangers line. The front end chooses what to draw. The decisions
+  stay in Rust: who is trusted and through whom, who is known in a
+  thread, and how hidden posts group into runs.
+- **Ids in full,** as 64 hex digits; **people** as an object with the
+  hex key, the `npub`, the name and the trust marks; **times** as Unix
+  seconds.
+- **It grows by additions,** as the post format does: fields are added,
+  never renamed or given a new meaning, and readers ignore fields they
+  don't know. There is no format version number. A new `kremvax
+  version` lists features, so a front end can check for one.
+- **Two small additions for front ends:** `--draft` on `post` and
+  `reply` prints the draft an editor would start from, and each post in
+  `show` names its parent.
+- **Startup is cheap enough to run a process per action.** Offline
+  commands take under 10 ms in a release build (2026-12-18, empty
+  home), and reading a group under the thousand-key flood took 0.02 s
+  (Phase 3 design, section 8.3). No server mode is needed.
+
+## 1. What a front end needs
+
+The Emacs client would map onto the commands like this. Every row is a
+command that already exists, apart from the `--draft` and `version`
+additions.
+
+| Screen or action | Command |
+|---|---|
+| Startup check | `kremvax version --json`, then `whoami` |
+| Groups you follow, with unread counts | `groups` |
+| Browse the hierarchy | `browse [PREFIX] [--scan]` |
+| Thread list | `threads GROUP` |
+| A thread (marks it read) | `show POST` |
+| New thread, reply | `post --draft`, `reply POST --draft`, then `post --file -` or `reply POST --file -` |
+| Sync, in the background | `sync` |
+| On the post under the cursor | `mute`, `trust`, `distrust` and their undos, `delete --yes` |
+| Settings | `reading-mode`, `trust-depth`, `trusted`, `muted`, `relays`, `relay`, `profile`, `subscribe`, `unsubscribe` |
+| Outbox | `outbox` |
+
+Mute, trust and distrust take a post id, which names its author, so a
+front end never needs to type a person's name. Read marks work as they
+do in the GUI: opening a thread marks it read.
+
+## 2. Conventions
+
+**The flag.** `--json` may come anywhere on the line, like `--help`:
+`kremvax --json threads comp.lang.lisp` and `kremvax threads
+comp.lang.lisp --json` are the same.
+
+**Output.** One JSON object on standard output, ended by a newline.
+Nothing else goes to standard output. Anything printed for people
+alone, such as hints, is left out, not moved to standard error.
+
+**Commands that would wait for a person** refuse with `--json` unless
+told what to do instead: `post` and `reply` need `--file` or
+`--draft`, and `delete` needs `--yes`. `init --import` already reads
+the key from standard input and works as it does.
+
+**Ids.** Posts by their full id, 64 hex digits. Any form `show` accepts
+(a short id, `note1`, `nevent1`) is still accepted as input.
+
+**People.** Every author, voucher and list entry is the same object:
+
+```json
+{
+  "pubkey": "3bf0c63f…",
+  "npub": "npub1…",
+  "name": "rms",
+  "trusted": true,
+  "via": [{ "pubkey": "…", "npub": "npub1…", "name": "knuth" }],
+  "distrusted": false,
+  "shares_trusted_name": false
+}
+```
+
+`name` is the profile name, or a short `npub` when there is none.
+Anyone can copy a name, so `pubkey` is the only identity. `via` is
+empty for people trusted directly and for people not trusted; it lists
+the path nearest the user first, as "trusted via" does in the GUI.
+`shares_trusted_name` is the namesake warning (Phase 3 design,
+section 8.5).
+
+**Times** are Unix seconds as integers. Emacs's `format-time-string`
+and every scripting language read them directly.
+
+**Text** is as written. Bodies are the author's text, Markdown and all;
+rendering is the front end's job. A deleted post has `"body": null`.
+Names, subjects and bodies come from other people and may hold control
+characters, terminal escapes or bidirectional overrides. JSON escapes
+them, so the output is safe to parse, but a front end that shows the
+text should strip them, as the text output does.
+
+**Muted and hidden.** The two words mean one thing each, everywhere:
+*muted* is the user's mutes (Phase 3 design, section 8.3, step 1), and
+*hidden* is what the reading mode hides (step 4). The library's own
+field names differ in places (`ThreadSummary::hidden` counts muted
+replies); the JSON follows this rule, not the Rust names.
+
+## 3. Commands
+
+### `help`, `whoami`, `version`
+
+`help` prints `{ "usage": "…" }`, the same text as without `--json`.
+
+```json
+{ "pubkey": "…", "npub": "npub1…" }
+```
+
+```json
+{ "version": "0.1.0-alpha.8", "features": ["json"] }
+```
+
+`version` is new; `--version` prints the same in text. Later additions
+to the JSON that a front end may need to check for get a feature name
+of their own.
+
+### `groups`
+
+```json
+{
+  "mode": "collapse",
+  "groups": [
+    {
+      "group": "comp.lang.lisp",
+      "threads": 12,
+      "posts": 87,
+      "unread": 5,
+      "hidden_threads": 2,
+      "hidden_posts": 9
+    }
+  ]
+}
+```
+
+`threads`, `posts` and `unread` leave out muted posts and the posts the
+reading mode hides, as the text does. `hidden_threads` are the threads
+behind the strangers line.
+
+### `browse`
+
+```json
+{
+  "recent_days": 30,
+  "mode": "everyone",
+  "subscribed": ["comp.lang.lisp"],
+  "groups": [ NODE, … ],
+  "other_clients": [ NODE, … ],
+  "scan": null
+}
+```
+
+A node is one name in the tree:
+
+```json
+{
+  "group": "comp.lang",
+  "own": null,
+  "total": {
+    "threads": 30, "recent_threads": 4,
+    "posts": 210, "recent_posts": 19,
+    "people": 14, "last_post_at": 1766000000
+  },
+  "groups": 3,
+  "hidden_posts": 0,
+  "children": [ NODE, … ]
+}
+```
+
+`own` is the group's own activity, in the same shape as `total`, or
+null when the name is only a branch. `groups` counts the groups in the
+branch. `other_clients` is always included; `--other` only changes the
+text. With `--scan`, `scan` is the scan report: `everything`,
+`prefixes`, and `relays` as in `sync`.
+
+### `threads GROUP`
+
+```json
+{
+  "group": "comp.lang.lisp",
+  "subscribed": true,
+  "mode": "collapse",
+  "threads": [
+    {
+      "id": "…",
+      "author": PERSON,
+      "subject": "Macros in Elisp",
+      "created_at": 1765900000,
+      "last_post_at": 1766000000,
+      "replies": 4,
+      "unread": 2,
+      "muted_replies": 1,
+      "hidden_replies": 3,
+      "muted": null,
+      "hidden": false
+    }
+  ]
+}
+```
+
+Every thread is listed, in the order the text lists them. `muted` is
+`null`, `"thread"` or `"author"`, as `--all` marks them in the text.
+`hidden` threads are the ones the text puts behind the strangers line,
+started by someone the user doesn't know with nothing else to show;
+they come last. `--all` makes no difference to the JSON. `subscribed`
+is false for a group the user is only looking into.
+
+### `show POST`
+
+```json
+{
+  "id": "…",
+  "group": "comp.lang.lisp",
+  "subject": "Macros in Elisp",
+  "mode": "collapse",
+  "muted": null,
+  "posts": [
+    {
+      "id": "…",
+      "parent": null,
+      "author": PERSON,
+      "created_at": 1765900000,
+      "depth": 0,
+      "subject": null,
+      "body": "…",
+      "missing_parent": false,
+      "unread": true,
+      "mine": false,
+      "pending": false,
+      "muted": false,
+      "hidden": false
+    }
+  ],
+  "lines": [
+    { "post": 0, "depth": 0 },
+    { "hidden": [3, 4, 5], "depth": 1 }
+  ]
+}
+```
+
+`posts` is depth first, in display order, with every post, muted and
+hidden ones included. `subject` is set only where a reply changes the
+thread's subject. `unread` is as it was before this command, which then
+marks the thread read as the text does: a front end can show which
+posts are new. As in the text, the posts the reading mode hides and the
+posts of muted people aren't marked read; they are never counted as
+unread either.
+
+`lines` is how the reading mode lays the thread out, as indexes into
+`posts`: in collapse mode a run of hidden posts is one line, and in
+trusted mode hidden posts are left out apart from those with a reply to
+show. This is `ThreadView::lines`, which the GUI draws from. A front
+end that draws from `lines` needs none of the reading-mode rules.
+
+`parent` is the post a reply hangs under: its parent, or the first post
+when the parent isn't stored (`missing_parent`). It is null for the
+first post, and lets a front end go to a post's parent.
+
+### Writing: `post`, `reply`, `delete`, `outbox`
+
+`post [GROUP] --draft` and `reply POST --draft` print the draft the
+editor would have started with, and post nothing. A new thread's has
+`Group:` and an empty `Subject:`; a reply's has the thread's subject
+and quotes the post it answers:
+
+```json
+{ "draft": "Subject: Macros in Elisp\n\nrms wrote:\n> Use macros sparingly.\n\n" }
+```
+
+The front end edits it in a buffer and sends it back with `--file -`.
+
+Without `--json`, `--draft` prints the draft as plain text.
+
+`post --file PATH` and `reply POST --file PATH` print the queued post:
+
+```json
+{
+  "id": "…",
+  "thread": "…",
+  "parent": null,
+  "group": "comp.lang.lisp",
+  "subject": "Macros in Elisp",
+  "created_at": 1766000000
+}
+```
+
+`thread` is the thread's first post, which is `id` itself for a new
+thread; `show` takes either. A reply's `subject` is its own, or else
+its thread's.
+
+`delete POST --yes` prints `{ "id": "…", "request": "…" }`, the post
+and the deletion request. `outbox` lists everything waiting to be sent,
+posts and also profiles, trust lists and deletion requests:
+
+```json
+{
+  "items": [
+    {
+      "id": "…",
+      "kind": 1111,
+      "description": "thread in comp.lang.lisp: \"Macros in Elisp\"",
+      "queued_at": 1766000000,
+      "attempts": 0,
+      "last_error": null
+    }
+  ]
+}
+```
+
+`kind` is the Nostr kind (1111 for a post); `description` is for
+people.
+
+### `sync`
+
+```json
+{
+  "sent": ["…"],
+  "unsent": [{ "id": "…", "error": "…" }],
+  "relays": [
+    {
+      "url": "wss://nos.lol",
+      "connected": true,
+      "accepted": 1,
+      "received": 40,
+      "new": 12,
+      "duplicates": 28,
+      "invalid": 0,
+      "problems": [],
+      "capped": false
+    }
+  ]
+}
+```
+
+This is the library's `SyncReport` as it is. It is printed when the
+sync ends; there are no progress lines.
+
+### Changes: subscribing, relays, muting, trust
+
+Each prints what it acted on and whether anything changed, as the text
+says "already" when nothing did:
+
+| Command | Prints |
+|---|---|
+| `subscribe`, `unsubscribe` | `{ "group": "…", "changed": true }` |
+| `relay add`, `relay remove` | `{ "relay": "wss://…", "changed": true }` |
+| `mute author`, `unmute author` | `{ "author": PERSON, "changed": true }` |
+| `mute thread`, `unmute thread` | `{ "thread": { "id", "group", "subject" }, "changed": true }` |
+| `trust`, `untrust`, `distrust`, `undistrust` | `{ "person": PERSON, "changed": true, "namesakes": [] }`, with the marks as they are after the change |
+| `reading-mode [MODE]` | `{ "mode": "collapse", "changed": false }` |
+| `trust-depth [N]` | `{ "depth": 2, "max": 3, "changed": false }` |
+| `profile`, `profile set …` | `{ "pubkey", "npub", "name", "display_name", "about", "picture" }`, each null when unset |
+| `init`, `init --import` | `{ "pubkey", "npub", "relays": [ … ] }` |
+
+After `trust`, `namesakes` lists the other people trusted under the
+same name, one of whom may be a copy (Phase 3 design, section 8.5); it
+is empty after the other three.
+
+### Lists: `relays`, `muted`, `trusted`
+
+```json
+{ "relays": ["wss://nos.lol", "wss://relay.primal.net"] }
+```
+
+```json
+{
+  "authors": [{ "author": PERSON, "muted_at": 1765900000 }],
+  "threads": [{ "id": "…", "group": "…", "subject": "…", "muted_at": 1765900000 }]
+}
+```
+
+```json
+{
+  "depth": 2,
+  "trusted": [{ "person": PERSON, "trusted_at": 1765900000 }],
+  "distrusted": [{ "person": PERSON, "distrusted_at": 1765900000 }],
+  "through_others": [PERSON]
+}
+```
+
+A muted thread's `group` and `subject` are null when its first post
+isn't stored. `trusted` always includes `through_others`; `--all` only
+changes the text.
+
+## 4. Errors
+
+```json
+{
+  "error": {
+    "kind": "several_people",
+    "message": "2 people are called bob: …",
+    "name": "bob",
+    "npubs": ["npub1…", "npub1…"]
+  }
+}
+```
+
+The message is for people and may be reworded; the kind is not. Some
+kinds carry fields of their own:
+
+| Kind | When | Extra fields |
+|---|---|---|
+| `usage` | A mistake on the command line (exit code 2) | |
+| `not_initialized` | No identity yet: a front end can offer `init` | |
+| `already_initialized` | `init` found one | |
+| `not_found` | No such post in the local store | `id` |
+| `ambiguous_id` | A short id matches several posts | `id`, `matches` |
+| `not_a_post` | The id is an event, but not a Kremvax thread or reply | `id` |
+| `thread_missing` | A reply whose thread isn't stored yet: sync | `id` |
+| `not_your_post` | `delete` of someone else's post | |
+| `not_a_person` | Not a key, a post, or a known name | `input` |
+| `several_people` | A name more than one person uses | `name`, `npubs` |
+| `no_relays` | `sync` with no relays | |
+| `unreached` | `sync` or `browse --scan` reached no relay | `relays`, as in `sync` |
+| `draft` | A draft that can't be posted | |
+| `sync_first` | A change to the profile or trust list before they were fetched (after an import) | |
+| `relay` | Talking to relays failed | |
+| `error` | Anything else | |
+
+More kinds will come; a front end treats a kind it doesn't know as
+`error` and shows the message.
+
+## 5. Keeping it stable
+
+The JSON grows the way the post format does (decided 2026-12-14: no
+version number, additions that readers ignore, and a new name for
+anything that changes meaning):
+
+- Fields and kinds are added, never removed, renamed, or given a new
+  meaning while Kremvax is in alpha, unless this document says so and
+  the release notes repeat it.
+- A reader ignores fields it doesn't know.
+- When a meaning has to change, the new meaning gets a new name.
+- There is no version number in the output. Something a front end may
+  need to check for gets a name in `version`'s `features`.
+
+This document becomes the reference once the flag is built: each
+command's shape, kept up to date as fields are added.
+
+## 6. How it is built
+
+- **kremvax-cli, `src/json.rs`:** structs of its own, with `Serialize`,
+  made from the library's views, and the error kinds with their fields.
+  The library's types don't derive `Serialize`, so renaming a field in
+  Rust can't change the output by accident, and the box-drawing
+  prefixes stay out of it. `serde_json` is in the workspace
+  dependencies.
+- **kremvax-cli, `main.rs`:** `--json` is taken before anything else.
+  Each command gathers its data once and prints it as text or JSON; the
+  text is unchanged. Errors are matched against the library's `Error`
+  for their kind.
+- **kremvax-client:** `PostView` has `parent`. `post` and `reply` have
+  `--draft`, from `thread_draft` and `reply_draft`.
+- **Tests:** in `src/json.rs`, each shape made from a made-up view and
+  checked field by field; in `tests/json.rs`, two people run the
+  `kremvax` program in temporary homes against rust-nostr's in-process
+  relay: post from standard input, sync, read the thread list, reply
+  from a draft, open the thread, trust, mute, delete, and the errors,
+  each a single line of JSON with nothing on standard error.
+- **README:** a paragraph under the command-line tool, pointing here.
+
+To try it: `kremvax --json threads test.kremvax | jq`, and in Emacs,
+`(json-parse-string (shell-command-to-string "kremvax --json groups"))`
+in `*scratch*`.
+
+## 7. Not now
+
+- **S-expressions** (`--sexp`). Emacs parses JSON in C, fast
+  (`json-parse-string`, since Emacs 27), and JSON serves scripts and
+  agents as well. One format is less to keep stable.
+- **Progress during `sync`**, as one JSON line per relay. A front end
+  can show "syncing…" until it ends; a sync takes seconds.
+- **A server mode** (`kremvax serve`, requests on standard input). Only
+  if a process per action turns out too slow, which the timings above
+  say it won't.
+- **More read marks** than the GUI has (mark unread, catch up on a
+  group). A front end that wants them can ask for matching commands
+  later.
+
+## 8. Decisions
+
+Decided 2026-12-18: all six as recommended.
+
+1. **Format:** JSON (recommended), s-expressions, or both.
+   **Decided:** JSON.
+2. **Errors:** as JSON on standard output (recommended), or as text on
+   standard error with only the exit code to go by.
+   **Decided:** JSON on standard output, with the exit codes kept.
+3. **Everything with flags** (recommended), or the JSON filtered the
+   way the text is, with `--all` to see more.
+   **Decided:** everything with flags.
+4. **`--draft` on `post` and `reply`** (recommended), or leave the
+   draft to the front end, which would then need to quote the parent
+   and work out the subject itself.
+   **Decided:** `--draft`.
+5. **`version` with a feature list** (recommended), or none, with the
+   Emacs client's README naming the Kremvax release it needs.
+   **Decided:** `version`, listing `json`.
+6. **Scope:** every command in one step (recommended: the mechanism is
+   the same for all of them), or the reading commands first.
+   **Decided:** every command at once.

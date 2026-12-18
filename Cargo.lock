@@ -4724,6 +4724,10 @@ name = "kremvax-cli"
 version = "0.1.0-alpha.7"
 dependencies = [
  "kremvax-client",
+ "nostr-sdk",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 

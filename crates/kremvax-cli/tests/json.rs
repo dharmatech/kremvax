@@ -1,0 +1,234 @@
+//! `kremvax --json`, run as a program against rust-nostr's in-process
+//! relay: what a front end such as an Emacs client sees.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use nostr_sdk::prelude::*;
+use serde_json::{Value, json};
+
+/// Run `kremvax --home HOME --json ARGS`, with `input` on standard input.
+/// Returns the exit code and the one JSON object it printed.
+fn kremvax(home: &Path, args: &[&str], input: &str) -> (i32, Value) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kremvax"))
+        .arg("--home")
+        .arg(home)
+        .arg("--json")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.ends_with('\n') && stdout.lines().count() == 1,
+        "one line of JSON from {args:?}: {stdout:?}"
+    );
+    let value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("{args:?} printed {stdout:?}: {e}"));
+    assert!(out.stderr.is_empty(), "nothing on standard error");
+    (out.status.code().unwrap(), value)
+}
+
+/// Run a command that should succeed, and return its JSON.
+fn ok(home: &Path, args: &[&str]) -> Value {
+    let (code, v) = kremvax(home, args, "");
+    assert_eq!(code, 0, "{args:?}: {v}");
+    v
+}
+
+/// Run a command that should fail, and return its error object.
+fn err(home: &Path, args: &[&str], code: i32) -> Value {
+    let (got, v) = kremvax(home, args, "");
+    assert_eq!(got, code, "{args:?}: {v}");
+    v["error"].clone()
+}
+
+// The relay runs on the runtime's worker threads while the test waits on
+// each `kremvax` it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_front_end_reads_and_writes_through_json() {
+    let relay = MockRelay::run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let alice = dir.path().join("alice");
+    let bob = dir.path().join("bob");
+
+    // Nothing set up yet: an error a front end can act on.
+    let e = err(&alice, &["whoami"], 1);
+    assert_eq!(e["kind"], "not_initialized");
+    assert!(e["message"].as_str().unwrap().contains("kremvax init"));
+
+    let v = ok(&alice, &["init", "--relay", &url]);
+    assert!(v["npub"].as_str().unwrap().starts_with("npub1"));
+    assert_eq!(v["relays"], json!([url]));
+    assert_eq!(ok(&alice, &["whoami"])["npub"], v["npub"]);
+    assert!(
+        ok(&alice, &["version"])["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("json"))
+    );
+
+    assert_eq!(
+        ok(&alice, &["subscribe", "test.kremvax"]),
+        json!({ "group": "test.kremvax", "changed": true })
+    );
+    assert_eq!(ok(&alice, &["subscribe", "test.kremvax"])["changed"], false);
+    ok(&alice, &["profile", "set", "--name", "alice"]);
+
+    // A new thread: the draft to start from, then the post from a buffer.
+    let draft = ok(&alice, &["post", "test.kremvax", "--draft"]);
+    assert_eq!(draft["draft"], "Group: test.kremvax\nSubject: \n\n");
+    let e = err(&alice, &["post", "test.kremvax"], 2);
+    assert_eq!(e["kind"], "usage");
+    let (code, posted) = kremvax(
+        &alice,
+        &["post", "test.kremvax", "--file", "-"],
+        "Subject: Hello from Emacs\n\nFirst post.\n",
+    );
+    assert_eq!(code, 0);
+    let thread = posted["id"].as_str().unwrap().to_string();
+    assert_eq!(thread.len(), 64);
+    assert_eq!(posted["thread"], thread);
+    assert_eq!(posted["parent"], Value::Null);
+    assert_eq!(posted["group"], "test.kremvax");
+    assert_eq!(posted["subject"], "Hello from Emacs");
+
+    let outbox = ok(&alice, &["outbox"]);
+    let kinds: Vec<&Value> = outbox["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["kind"])
+        .collect();
+    assert!(kinds.contains(&&json!(1111)));
+    let sync = ok(&alice, &["sync"]);
+    assert!(sync["sent"].as_array().unwrap().contains(&json!(thread)));
+    assert_eq!(sync["relays"][0]["connected"], true);
+    assert_eq!(ok(&alice, &["outbox"])["items"], json!([]));
+
+    // Bob reads it and replies.
+    ok(&bob, &["init", "--relay", &url]);
+    ok(&bob, &["subscribe", "test.kremvax"]);
+    ok(&bob, &["profile", "set", "--name", "bob"]);
+    ok(&bob, &["sync"]);
+    let groups = ok(&bob, &["groups"]);
+    assert_eq!(groups["groups"][0]["group"], "test.kremvax");
+    assert_eq!(groups["groups"][0]["unread"], 1);
+    let list = ok(&bob, &["threads", "test.kremvax"]);
+    assert_eq!(list["subscribed"], true);
+    assert_eq!(list["threads"][0]["id"], thread);
+    assert_eq!(list["threads"][0]["author"]["name"], "alice");
+    assert_eq!(list["threads"][0]["unread"], 1);
+
+    let draft = ok(&bob, &["reply", &thread[..8], "--draft"]);
+    assert_eq!(
+        draft["draft"],
+        "Subject: Hello from Emacs\n\nalice wrote:\n> First post.\n\n"
+    );
+    let (code, reply) = kremvax(
+        &bob,
+        &["reply", &thread, "--file", "-"],
+        "Subject: Hello from Emacs\n\nWelcome!\n",
+    );
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(reply["thread"], thread);
+    assert_eq!(reply["parent"], thread);
+    let reply = reply["id"].as_str().unwrap().to_string();
+    ok(&bob, &["sync"]);
+
+    // Alice opens the thread: new posts are marked, and then read.
+    ok(&alice, &["sync"]);
+    let shown = ok(&alice, &["show", &thread]);
+    assert_eq!(shown["subject"], "Hello from Emacs");
+    assert_eq!(shown["mode"], "everyone");
+    let posts = shown["posts"].as_array().unwrap();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["mine"], true);
+    assert_eq!(posts[1]["id"], reply);
+    assert_eq!(posts[1]["parent"], thread);
+    assert_eq!(posts[1]["author"]["name"], "bob");
+    assert_eq!(posts[1]["body"], "Welcome!");
+    assert_eq!(posts[1]["unread"], true);
+    assert_eq!(
+        shown["lines"],
+        json!([{ "post": 0, "depth": 0 }, { "post": 1, "depth": 1 }])
+    );
+    assert_eq!(ok(&alice, &["show", &thread])["posts"][1]["unread"], false);
+
+    // Trust bob by his post, and change settings.
+    let trusted = ok(&alice, &["trust", &reply]);
+    assert_eq!(trusted["changed"], true);
+    assert_eq!(trusted["person"]["name"], "bob");
+    assert_eq!(trusted["person"]["trusted"], true);
+    assert_eq!(trusted["namesakes"], json!([]));
+    let list = ok(&alice, &["trusted"]);
+    assert_eq!(list["trusted"][0]["person"]["name"], "bob");
+    assert_eq!(list["depth"], 2);
+    assert_eq!(
+        ok(&alice, &["reading-mode", "collapse"]),
+        json!({ "mode": "collapse", "changed": true })
+    );
+    assert_eq!(
+        ok(&alice, &["trust-depth"]),
+        json!({ "depth": 2, "max": 3, "changed": false })
+    );
+    let muted = ok(&alice, &["mute", "thread", &thread]);
+    assert_eq!(muted["thread"]["subject"], "Hello from Emacs");
+    assert_eq!(
+        ok(&alice, &["threads", "test.kremvax"])["threads"][0]["muted"],
+        "thread"
+    );
+    assert_eq!(ok(&alice, &["muted"])["threads"][0]["id"], thread);
+
+    // Errors.
+    let e = err(&alice, &["show", "deadbeefdeadbeef"], 1);
+    assert_eq!(e["kind"], "not_found");
+    assert_eq!(e["id"], "deadbeefdeadbeef");
+    assert_eq!(err(&alice, &["threads"], 2)["kind"], "usage");
+    assert_eq!(err(&alice, &["delete", &thread], 2)["kind"], "usage");
+    assert_eq!(
+        err(&alice, &["delete", &reply, "--yes"], 1)["kind"],
+        "not_your_post"
+    );
+    let deleted = ok(&alice, &["delete", &thread, "--yes"]);
+    assert_eq!(deleted["id"], thread);
+    assert_eq!(deleted["request"].as_str().unwrap().len(), 64);
+}
+
+#[test]
+fn text_output_is_unchanged_without_the_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let out = Command::new(env!("CARGO_BIN_EXE_kremvax"))
+        .arg("--home")
+        .arg(&home)
+        .args(["init", "--relay", "ws://127.0.0.1:9"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("Created a new identity."));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_kremvax"))
+        .arg("--home")
+        .arg(&home)
+        .args(["show", "deadbeefdeadbeef"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "kremvax: no post deadbeefdeadbeef in the local store\n"
+    );
+}

@@ -115,6 +115,9 @@ impl Store {
         self.query(group_filter(group)).await
     }
 
+    /// The replies to a few threads. The store goes through every stored
+    /// comment's tags once for each thread, so for many threads, go
+    /// through [`Store::comments`] once instead.
     pub async fn replies_to(&self, threads: &[EventId]) -> Result<Vec<Event>> {
         self.query_chunked(threads, replies_filter).await
     }
@@ -178,7 +181,8 @@ impl Store {
         Ok(newest)
     }
 
-    /// Every stored comment (kind 1111). Used to look up short ids.
+    /// Every stored comment (kind 1111), to look up short ids, or to pick
+    /// out the replies to many threads in one pass.
     pub async fn comments(&self) -> Result<Vec<Event>> {
         self.query(Filter::new().kind(Kind::Comment)).await
     }
