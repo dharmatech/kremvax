@@ -440,4 +440,21 @@ Your own home in `~/.local/share/kremvax` was never used.
 
 ## Notes from trying it
 
-Not tried yet.
+**2026-12-18, dharmatech, Linux.** Went through every part, start to
+finish. The Emacs part (11) gave a real sense of how Kremvax could feel
+in Emacs.
+
+One surprise: running `time kremvax --json sync` again after part 4,
+with nothing new on the relay, took 6.6 seconds, almost all of it on
+the CPU (`user` 5.85 s). The network wasn't the cause. Before asking
+for deletion requests, a sync collected the replies to every thread in
+each group with one store query per 200 threads, and that query goes
+through every stored comment's tags once for each thread: after the
+flood, about 1,550 comments times 700 threads. The debug build made it
+about three times slower again (2.4 s in a release build).
+
+Fixed afterwards on the same branch: the sync picks the replies out of
+every stored comment in one pass, as reading a group already did since
+trust roadmap step 4. On the same flooded relay, a repeat sync went from
+6.6 s to 1.2 s in the debug build (2.4 s to 1.0 s in release), and the
+first sync from 10.4 s to 4.9 s.
