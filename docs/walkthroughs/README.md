@@ -34,3 +34,4 @@ were written.
 | Date | Walkthrough | Written for |
 |---|---|---|
 | 2026-12-18 | [JSON output](2026-12-18-json-output.md): `kremvax --json`, from the shell and from Emacs | `0ecfe07`, branch `json-output`, after v0.1.0-alpha.7 |
+| 2026-12-19 | [Where your secret key is](2026-12-19-key-location.md): `whoami` and the JSON of `whoami` and `init` | `f81f5a4`, branch `key-location`, after v0.1.0-alpha.8 |
