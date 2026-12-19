@@ -132,16 +132,31 @@ replies); the JSON follows this rule, not the Rust names.
 `help` prints `{ "usage": "…" }`, the same text as without `--json`.
 
 ```json
-{ "pubkey": "…", "npub": "npub1…" }
+{
+  "pubkey": "…",
+  "npub": "npub1…",
+  "secret_key_file": "/home/alice/.local/share/kremvax/secret.key",
+  "config_file": "/home/alice/.config/kremvax/config.toml"
+}
 ```
 
+`whoami` says where your secret key and config are, as absolute paths,
+so that a front end can tell you; `init` and `init --import` give the
+same two fields. Without `--json`, `whoami` prints the same block `init`
+does: public key, secret key, config and relays.
+
 ```json
-{ "version": "0.1.0-alpha.8", "features": ["json"] }
+{ "version": "0.1.0-alpha.9", "features": ["json", "paths"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
 to the JSON that a front end may need to check for get a feature name
-of their own.
+of their own:
+
+| Feature | Since | What it means |
+|---|---|---|
+| `json` | 0.1.0-alpha.8 | `--json` itself |
+| `paths` | 0.1.0-alpha.9 | `whoami`, `init` and `init --import` give `secret_key_file` and `config_file` |
 
 ### `groups`
 
@@ -378,7 +393,7 @@ says "already" when nothing did:
 | `reading-mode [MODE]` | `{ "mode": "collapse", "changed": false }` |
 | `trust-depth [N]` | `{ "depth": 2, "max": 3, "changed": false }` |
 | `profile`, `profile set …` | `{ "pubkey", "npub", "name", "display_name", "about", "picture" }`, each null when unset |
-| `init`, `init --import` | `{ "pubkey", "npub", "relays": [ … ] }` |
+| `init`, `init --import` | `{ "pubkey", "npub", "secret_key_file", "config_file", "relays": [ … ] }` |
 
 After `trust`, `namesakes` lists the other people trusted under the
 same name, one of whom may be a copy (Phase 3 design, section 8.5); it

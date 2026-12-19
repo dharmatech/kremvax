@@ -6,6 +6,8 @@
 //! new meaning. Two words mean one thing each: *muted* is the user's mutes,
 //! and *hidden* is what the reading mode hides.
 
+use std::path::Path;
+
 use kremvax_client::nostr_sdk::prelude::{Metadata, PublicKey, ToBech32};
 use kremvax_client::{
     Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Muted, MutedEntry,
@@ -14,8 +16,9 @@ use kremvax_client::{
 };
 use serde::Serialize;
 
-/// Features a front end may check for in `kremvax version`.
-pub const FEATURES: &[&str] = &["json"];
+/// Features a front end may check for in `kremvax version`: `json`, and
+/// `paths` (`whoami` and `init` say where the secret key and config are).
+pub const FEATURES: &[&str] = &["json", "paths"];
 
 fn hex(id: &EventId) -> String {
     id.to_hex()
@@ -107,25 +110,37 @@ impl Version {
     }
 }
 
+/// Where the secret key and the config are, as absolute paths. Part of
+/// `whoami` and `init` (the `paths` feature).
+#[derive(Debug, Serialize)]
+pub struct Files {
+    pub secret_key_file: String,
+    pub config_file: String,
+}
+
+impl Files {
+    pub fn new(secret_key_file: &Path, config_file: &Path) -> Self {
+        Self {
+            secret_key_file: secret_key_file.to_string_lossy().into_owned(),
+            config_file: config_file.to_string_lossy().into_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Whoami {
     pub pubkey: String,
     pub npub: String,
-}
-
-impl Whoami {
-    pub fn new(pubkey: &PublicKey) -> Self {
-        Self {
-            pubkey: pubkey.to_hex(),
-            npub: npub(pubkey),
-        }
-    }
+    #[serde(flatten)]
+    pub files: Files,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Init {
     pub pubkey: String,
     pub npub: String,
+    #[serde(flatten)]
+    pub files: Files,
     pub relays: Vec<String>,
 }
 
@@ -1047,9 +1062,9 @@ mod tests {
     }
 
     #[test]
-    fn version_lists_the_json_feature() {
+    fn version_lists_the_features() {
         let v = value(&Version::new());
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
-        assert!(v["features"].as_array().unwrap().contains(&json!("json")));
+        assert_eq!(v["features"], json!(["json", "paths"]));
     }
 }
