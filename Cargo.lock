@@ -3805,7 +3805,7 @@ dependencies = [
 
 [[package]]
 name = "gui-egui"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "eframe",
  "egui_commonmark",
@@ -3816,7 +3816,7 @@ dependencies = [
 
 [[package]]
 name = "gui-gpui"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "gpui-kit",
  "sample-thread",
@@ -4721,7 +4721,7 @@ dependencies = [
 
 [[package]]
 name = "kremvax-cli"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "kremvax-client",
  "nostr-sdk",
@@ -4733,7 +4733,7 @@ dependencies = [
 
 [[package]]
 name = "kremvax-client"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "dirs 6.0.0",
  "futures",
@@ -4752,14 +4752,14 @@ dependencies = [
 
 [[package]]
 name = "kremvax-core"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "nostr",
 ]
 
 [[package]]
 name = "kremvax-gui"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "gpui-kit",
  "kremvax-client",
@@ -6636,7 +6636,7 @@ dependencies = [
 
 [[package]]
 name = "protocol-spike"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "kremvax-core",
  "nostr-sdk",
@@ -7387,7 +7387,7 @@ dependencies = [
 
 [[package]]
 name = "sample-thread"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "kremvax-core",
  "nostr",
