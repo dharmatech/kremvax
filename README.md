@@ -450,7 +450,8 @@ kremvax --json reply 3fa9c1d2 --draft | jq -r .draft
 Your identity lives in `~/.local/share/kremvax/` (the secret key is in
 `secret.key`, readable only by you) and your relay list in
 `~/.config/kremvax/config.toml`. On a Mac, both are in
-`~/Library/Application Support/kremvax/`. To keep a second identity apart, for
+`~/Library/Application Support/kremvax/`. `kremvax whoami` shows where
+yours are. To keep a second identity apart, for
 example to talk to yourself while testing, set `KREMVAX_HOME`:
 
 ```sh

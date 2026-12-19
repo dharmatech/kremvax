@@ -71,13 +71,16 @@ async fn a_front_end_reads_and_writes_through_json() {
     let v = ok(&alice, &["init", "--relay", &url]);
     assert!(v["npub"].as_str().unwrap().starts_with("npub1"));
     assert_eq!(v["relays"], json!([url]));
-    assert_eq!(ok(&alice, &["whoami"])["npub"], v["npub"]);
-    assert!(
-        ok(&alice, &["version"])["features"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("json"))
-    );
+    let (secret_key_file, config_file) = files_in(&alice);
+    assert_eq!(v["secret_key_file"], secret_key_file);
+    assert_eq!(v["config_file"], config_file);
+    let me = ok(&alice, &["whoami"]);
+    assert_eq!(me["npub"], v["npub"]);
+    assert_eq!(me["secret_key_file"], secret_key_file);
+    assert_eq!(me["config_file"], config_file);
+    let features = ok(&alice, &["version"])["features"].clone();
+    assert!(features.as_array().unwrap().contains(&json!("json")));
+    assert!(features.as_array().unwrap().contains(&json!("paths")));
 
     assert_eq!(
         ok(&alice, &["subscribe", "test.kremvax"]),
@@ -231,4 +234,52 @@ fn text_output_is_unchanged_without_the_flag() {
         String::from_utf8_lossy(&out.stderr),
         "kremvax: no post deadbeefdeadbeef in the local store\n"
     );
+}
+
+/// Where `init` keeps the secret key and the config under `home`, as the
+/// strings the JSON gives.
+fn files_in(home: &Path) -> (String, String) {
+    let key = home.join("data").join("secret.key");
+    let config = home.join("config.toml");
+    (
+        key.to_str().unwrap().to_string(),
+        config.to_str().unwrap().to_string(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_front_end_learns_where_the_files_are() {
+    let relay = MockRelay::run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+
+    // `init --import` says where it put the key it was given.
+    let carol = dir.path().join("carol");
+    let keys = Keys::generate();
+    let Ok(nsec) = keys.secret_key().to_bech32();
+    let Ok(npub) = keys.public_key().to_bech32();
+    let (code, v) = kremvax(&carol, &["init", "--import", "--relay", &url], &nsec);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["npub"], npub);
+    let (secret_key_file, config_file) = files_in(&carol);
+    assert_eq!(v["secret_key_file"], secret_key_file);
+    assert_eq!(v["config_file"], config_file);
+    assert_eq!(
+        std::fs::read_to_string(&secret_key_file).unwrap().trim(),
+        nsec
+    );
+
+    // A relative home still gives absolute paths: a front end may not know
+    // where `kremvax` ran. The working folder is the real one, without
+    // symlinks (macOS keeps temporary files under one).
+    let out = Command::new(env!("CARGO_BIN_EXE_kremvax"))
+        .current_dir(dir.path())
+        .args(["--home", "dave", "--json", "init", "--relay", &url])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let (secret_key_file, config_file) = files_in(&dir.path().canonicalize().unwrap().join("dave"));
+    assert_eq!(v["secret_key_file"], secret_key_file);
+    assert_eq!(v["config_file"], config_file);
 }

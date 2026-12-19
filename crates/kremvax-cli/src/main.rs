@@ -35,7 +35,8 @@ Getting started:
                               argument. Then fetches your profile and trust
                               list, which Kremvax won't change before it
                               has them
-  whoami                      Show your public key (npub)
+  whoami                      Show your public key (npub), and where
+                              your secret key and config are
   version                     Show Kremvax's version
   relays                      List your relays
   relay add URL               Add a relay
@@ -331,9 +332,13 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         "whoami" => {
             positional(args, [])?;
             if json {
-                return print_json(&json::Whoami::new(&k.public_key()));
+                return print_json(&json::Whoami {
+                    pubkey: k.public_key().to_hex(),
+                    npub: k.npub(),
+                    files: files(&k),
+                });
             }
-            println!("{}", k.npub());
+            print_identity(&k, "only you can read it; keep a backup", "");
         }
         "relays" => {
             positional(args, [])?;
@@ -567,8 +572,21 @@ fn print_init(k: &Kremvax) -> Res {
     print_json(&json::Init {
         pubkey: k.public_key().to_hex(),
         npub: k.npub(),
+        files: files(k),
         relays: k.relays().iter().map(|r| r.to_string()).collect(),
     })
+}
+
+/// Where the secret key and the config are, for `whoami` and `init`.
+fn files(k: &Kremvax) -> json::Files {
+    let p = k.paths();
+    json::Files::new(&absolute(&p.secret_key_file()), &absolute(&p.config_file))
+}
+
+/// `path` made absolute, for showing. A relative `--home` is relative to
+/// where `kremvax` ran, which a front end reading the path may not know.
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 async fn init(paths: Paths, relays: &[kremvax_client::RelayUrl], json: bool) -> Res {
@@ -578,7 +596,8 @@ async fn init(paths: Paths, relays: &[kremvax_client::RelayUrl], json: bool) -> 
     }
     println!("Created a new identity.");
     println!();
-    print_identity(&k, "only you can read it; keep a backup");
+    print_identity(&k, "only you can read it; keep a backup", "  ");
+    println!();
     next_steps(&k, relays);
     Ok(())
 }
@@ -600,11 +619,12 @@ async fn import_key(paths: Paths, relays: &[kremvax_client::RelayUrl], json: boo
     }
     println!("Using the key you gave.");
     println!();
-    print_identity(&k, "a copy only you can read");
+    print_identity(&k, "a copy only you can read", "  ");
+    println!();
     println!("Check that this is your public key. If it isn't, you gave another key:");
     println!(
         "remove {} and run `kremvax init --import` again.",
-        k.paths().secret_key_file().display()
+        absolute(&k.paths().secret_key_file()).display()
     );
     println!();
     println!("Fetching your profile and trust list from your relays...");
@@ -678,18 +698,25 @@ fn set_echo(on: bool) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// The new identity's key, files and relays.
-fn print_identity(k: &Kremvax, key_note: &str) {
+/// Your public key, where your secret key and config are, and your
+/// relays, each line after `indent`: what `init` and `whoami` print.
+fn print_identity(k: &Kremvax, key_note: &str, indent: &str) {
     let p = k.paths();
-    println!("  Public key:  {}", k.npub());
+    println!("{indent}Public key:  {}", k.npub());
     println!(
-        "  Secret key:  {} ({key_note})",
-        p.secret_key_file().display()
+        "{indent}Secret key:  {} ({key_note})",
+        absolute(&p.secret_key_file()).display()
     );
-    println!("  Config:      {}", p.config_file.display());
+    println!(
+        "{indent}Config:      {}",
+        absolute(&p.config_file).display()
+    );
     let list: Vec<String> = k.relays().iter().map(|r| r.to_string()).collect();
-    println!("  Relays:      {}", list.join(", "));
-    println!();
+    if list.is_empty() {
+        println!("{indent}Relays:      none (add one with `kremvax relay add URL`)");
+    } else {
+        println!("{indent}Relays:      {}", list.join(", "));
+    }
 }
 
 /// What to do after `init`.
