@@ -1280,7 +1280,11 @@ async fn threads(k: &Kremvax, group: &GroupName, all: bool, json: bool) -> Res {
         println!("Not counted: {}.", uncounted.join(", and "));
     }
     if !k.subscriptions()?.contains(group) {
-        println!("You don't follow {group}. Subscribe with `kremvax subscribe {group}`.");
+        println!(
+            "You don't follow {group}, so `kremvax sync` doesn't keep it up to date (replies \
+             to you arrive all the same). `kremvax browse {group} --scan` looks again, and \
+             `kremvax subscribe {group}` follows it."
+        );
     }
     Ok(())
 }

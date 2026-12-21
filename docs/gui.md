@@ -63,7 +63,11 @@ and a **Subscribe** button instead of Unsubscribe. Selecting a branch
 unfolds it too; its header says how many groups are under it. **Scan**
 in the header scans the selected group and the groups under it. If
 neither the group nor a group above it has been scanned since startup,
-the peek scans that group first. Reading a peeked thread marks its posts read, as anywhere.
+the peek scans that group first. After that, sync doesn't refresh a
+peeked group, since it only asks about subscribed ones, so the header
+says Kremvax doesn't keep the group up to date, beside Scan and
+Subscribe, and that replies to you arrive either way. Reading a peeked
+thread marks its posts read, as anywhere.
 Switching back to Subscribed with a peeked group selected selects the
 first subscribed group.
 
@@ -219,7 +223,15 @@ question with each run as one line in its place, and Show opening a run
 of nine posts tagged "unknown"; Hide leaving Nova, Frankie and Nova's
 thanks, with Show them revealing all 150 and scrolling through them;
 the reading mode changed from Settings moving the switch; and Browse
-counting the hidden posts beside each group and branch.
+counting the hidden posts beside each group and branch. Replies to you
+(issue #1) were checked with two identities on a local relay: one that
+subscribes to nothing posts in `test.kremvax` after looking into it,
+the other answers from the command-line tool, and Sync on the first
+brings the count beside **Replies to you** and "1 new reply to you" in
+the status line; the entry lists the thread with its group, opening it
+shows the reply and clears the count, and it stays selected across the
+Subscribed/Browse switch. Peeking at `test.kremvax` in Browse shows the
+note that Kremvax doesn't keep it up to date.
 
 ## GPUI Kit notes from Phase 2
 

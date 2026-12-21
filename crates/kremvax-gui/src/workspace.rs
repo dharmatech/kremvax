@@ -7,7 +7,8 @@
 //! groups of other Nostr clients folded underneath. Branches start folded
 //! and count everything under them. Selecting a group in Browse shows its
 //! threads without subscribing (a peek), scanning it first if it has not
-//! been scanned since Kremvax started.
+//! been scanned since Kremvax started. Sync doesn't refresh a peeked
+//! group, and its header says so, beside Scan and Subscribe.
 //!
 //! Above the switch, **Replies to you** lists the threads holding replies
 //! to the user's posts, and posts in threads they started, in any group,
@@ -2007,7 +2008,14 @@ impl Workspace {
                             .truncate()
                             .child(group.to_string()),
                     )
-                    .child(ui::hint(counts, cx)),
+                    .child(ui::hint(counts, cx))
+                    // Sync only asks about subscribed groups (issue #1).
+                    .when(!subscribed, |col| {
+                        col.child(div().text_sm().text_color(theme.warning).child(
+                            "Kremvax doesn't keep this group up to date. Scan to look \
+                                     again, or subscribe; replies to you arrive either way.",
+                        ))
+                    }),
             )
             .children(scan)
             .child(button);

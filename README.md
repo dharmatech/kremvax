@@ -187,7 +187,9 @@ Then:
   written by other Nostr clients, such as Amethyst's `asknostr`, are
   folded under **Other clients** at the end. Choosing a group shows its
   threads without subscribing, with **Subscribe**, and **Scan** to look
-  again in that group and the groups under it.
+  again in that group and the groups under it. Sync doesn't keep such a
+  group up to date, and its header says so; replies to you arrive
+  either way.
 - **Threads** (middle): newest activity first. A dot marks threads with
   posts you haven't read, a check mark the people you trust, and a
   crossed circle the people you don't.
