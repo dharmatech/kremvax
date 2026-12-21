@@ -57,6 +57,11 @@ Groups:
 
 Reading (works offline):
   sync                        Send your queued posts, then fetch new ones
+                              in your groups, and replies to you in any
+                              group, subscribed or not
+  replies                     List the replies to you: posts that answer
+                              yours, or are in threads you started, in any
+                              group. Your reading mode and mutes apply
   threads GROUP [--all]       List the threads in a group. --all also lists
                               the threads you muted. ✓ marks people you
                               trust, and ✓ via bob people you trust
@@ -428,6 +433,10 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         "sync" => {
             positional(args, [])?;
             sync(&k, json).await?;
+        }
+        "replies" => {
+            positional(args, [])?;
+            replies_to_you(&k, json).await?;
         }
         "threads" => {
             let all = take_flag(&mut args, "--all");
@@ -802,11 +811,90 @@ async fn sync(k: &Kremvax, json: bool) -> Res {
         }
     }
     print_relays(&report.relays);
-    if k.subscriptions()?.is_empty() {
-        println!("You are not subscribed to any groups, so no posts were fetched.");
+    match report.replies.len() {
+        0 => {}
+        1 => println!("1 new reply to you. See it with `kremvax replies`."),
+        n => println!("{n} new replies to you. See them with `kremvax replies`."),
+    }
+    if report.groups.is_empty() {
+        println!("You are not subscribed to any groups, so only replies to you were fetched.");
     }
     if report.relays.iter().all(|r| !r.connected) {
         return fail("no relay could be reached");
+    }
+    Ok(())
+}
+
+/// The replies to the user, newest first, with what was left out.
+async fn replies_to_you(k: &Kremvax, json: bool) -> Res {
+    let found = k.replies_to_you().await?;
+    if json {
+        return print_json(&json::Replies::from(&found));
+    }
+    let list = &found.replies;
+    if list.is_empty() {
+        println!(
+            "No replies to you. Replies to your posts, and posts in threads you started, \
+             arrive at each sync, in any group."
+        );
+    } else {
+        println!("Replies to you: {}, {} new", list.len(), found.unread());
+        println!();
+        let names: Vec<String> = list.iter().map(|r| author_name(&r.author)).collect();
+        let width = names
+            .iter()
+            .map(|n| n.chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(4);
+        let groups = list
+            .iter()
+            .map(|r| r.group.as_str().len())
+            .max()
+            .unwrap_or(0)
+            .max(5);
+        println!(
+            "  {:8}  {:10}  {:width$}  {:groups$}  SUBJECT",
+            "ID", "DATE", "FROM", "GROUP"
+        );
+        for (r, name) in list.iter().zip(&names) {
+            let pad = width - name.chars().count();
+            println!(
+                "{} {}  {}  {name}{:pad$}  {:groups$}  {}",
+                if r.unread { '*' } else { ' ' },
+                short_id(&r.id),
+                utc_date(r.created_at),
+                "",
+                r.group.as_str(),
+                clean(&r.subject),
+            );
+        }
+        println!();
+        if found.unread() > 0 {
+            println!("* is new. Read a reply in its thread with `kremvax show ID`.");
+        } else {
+            println!("Read a reply in its thread with `kremvax show ID`.");
+        }
+        for line in legend(list.iter().map(|r| &r.author)) {
+            println!("{line}");
+        }
+    }
+    let mut left_out = Vec::new();
+    if found.unknown > 0 {
+        left_out.push(format!(
+            "{} from people you don't know, which your reading mode ({}) hides",
+            replies(found.unknown),
+            found.mode
+        ));
+    }
+    if found.muted > 0 {
+        left_out.push(format!(
+            "{} by people you muted or in threads you muted",
+            replies(found.muted)
+        ));
+    }
+    if !left_out.is_empty() {
+        println!("Not listed: {}.", left_out.join(", and "));
     }
     Ok(())
 }
@@ -1192,7 +1280,11 @@ async fn threads(k: &Kremvax, group: &GroupName, all: bool, json: bool) -> Res {
         println!("Not counted: {}.", uncounted.join(", and "));
     }
     if !k.subscriptions()?.contains(group) {
-        println!("You don't follow {group}. Subscribe with `kremvax subscribe {group}`.");
+        println!(
+            "You don't follow {group}, so `kremvax sync` doesn't keep it up to date (replies \
+             to you arrive all the same). `kremvax browse {group} --scan` looks again, and \
+             `kremvax subscribe {group}` follows it."
+        );
     }
     Ok(())
 }

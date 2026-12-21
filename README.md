@@ -172,6 +172,11 @@ it): the screen shows its public key and looks up its profile on the
 relays listed, so you can check it is yours before anything is saved.
 Then:
 
+- **Replies to you** (top left) lists the threads where someone answered
+  one of your posts, or posted in a thread you started, in any group,
+  whether you subscribe to it or not, with how many you haven't read.
+  Opening one shows the whole thread. Your reading mode and mutes apply
+  to them, since anyone can tag you.
 - **Groups** (left): **Subscribed** lists your groups; subscribe by
   typing a name such as `comp.lang.lisp`. The count is how many posts
   you haven't read. **Browse** shows every group seen on your relays as
@@ -182,7 +187,9 @@ Then:
   written by other Nostr clients, such as Amethyst's `asknostr`, are
   folded under **Other clients** at the end. Choosing a group shows its
   threads without subscribing, with **Subscribe**, and **Scan** to look
-  again in that group and the groups under it.
+  again in that group and the groups under it. Sync doesn't keep such a
+  group up to date, and its header says so; replies to you arrive
+  either way.
 - **Threads** (middle): newest activity first. A dot marks threads with
   posts you haven't read, a check mark the people you trust, and a
   crossed circle the people you don't.
@@ -221,8 +228,9 @@ Then:
 - **Sync** sends what you wrote and fetches new posts. The client also
   syncs at startup, every five minutes, and right after you post;
   Settings turns that off. The line at the bottom says how the last sync
-  went, and **Details** shows each relay's result and anything not sent
-  yet.
+  went and what it covered (it says so when you aren't subscribed to any
+  groups), and **Details** shows each relay's result and anything not
+  sent yet.
 
 To try Browse without public relays, fill the local relay with sample
 groups (it refuses any relay that isn't on your machine):
@@ -312,6 +320,7 @@ kremvax subscribe comp.lang.lisp
 kremvax post comp.lang.lisp                # opens your editor
 kremvax sync                               # sends your post, fetches new ones
 kremvax threads comp.lang.lisp
+kremvax replies                            # replies to you, in any group
 kremvax show 3fa9c1d2                      # an id from the list
 kremvax reply 3fa9c1d2
 ```
@@ -341,6 +350,14 @@ all, people, and the latest post, with each branch counting the groups
 under it. `kremvax browse comp` shows only the branch under `comp`, and
 `kremvax threads GROUP` shows a group's threads
 before you subscribe. Scanning only reads; it never sends your outbox.
+
+You don't need to subscribe to a group to hear back from it. Whatever
+you subscribe to, `sync` also fetches the replies to your posts and the
+new posts in threads you started, in any group, and says how many are
+new. `kremvax replies` lists them, newest first, with `*` on the ones
+you haven't read; `kremvax show ID` shows one in its thread. A group
+you only looked into isn't otherwise kept up to date: `browse GROUP
+--scan` looks again.
 
 To mute someone, name them by their `npub` or by any of their posts;
 to mute a thread, name any post in it. Muting is kept on your computer

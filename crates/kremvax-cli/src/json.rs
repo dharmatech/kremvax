@@ -11,14 +11,16 @@ use std::path::Path;
 use kremvax_client::nostr_sdk::prelude::{Metadata, PublicKey, ToBech32};
 use kremvax_client::{
     Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Muted, MutedEntry,
-    OutboxEntry, ReadingMode, RelayReport, ScanReport, Shown, SyncReport, ThreadSummary,
-    ThreadView, Timestamp, TrustedEntry, Voucher, view,
+    OutboxEntry, ReadingMode, RelayReport, RepliesToYou, ReplyToYou, ScanReport, Shown, SyncReport,
+    ThreadSummary, ThreadView, Timestamp, TrustedEntry, Voucher, view,
 };
 use serde::Serialize;
 
-/// Features a front end may check for in `kremvax version`: `json`, and
-/// `paths` (`whoami` and `init` say where the secret key and config are).
-pub const FEATURES: &[&str] = &["json", "paths"];
+/// Features a front end may check for in `kremvax version`: `json`,
+/// `paths` (`whoami` and `init` say where the secret key and config are),
+/// and `replies` (the `replies` command, and `sync` names new replies to
+/// the user).
+pub const FEATURES: &[&str] = &["json", "paths", "replies"];
 
 fn hex(id: &EventId) -> String {
     id.to_hex()
@@ -321,6 +323,10 @@ impl From<&ScanReport> for Scan {
 pub struct Sync {
     pub sent: Vec<String>,
     pub unsent: Vec<Unsent>,
+    /// The groups asked about: the subscribed groups.
+    pub groups: Vec<String>,
+    /// New replies to the user, in any group, newest first.
+    pub replies: Vec<String>,
     pub relays: Vec<Relay>,
 }
 
@@ -372,6 +378,8 @@ impl From<&SyncReport> for Sync {
                     error: error.clone(),
                 })
                 .collect(),
+            groups: r.groups.iter().map(|g| g.to_string()).collect(),
+            replies: r.replies.iter().map(hex).collect(),
             relays: r.relays.iter().map(Relay::from).collect(),
         }
     }
@@ -440,6 +448,62 @@ impl From<&ThreadSummary> for Thread {
             hidden_replies: t.unknown,
             muted: muted(t.muted),
             hidden: t.unknown_starter,
+        }
+    }
+}
+
+/// Replies to the user, in any group.
+#[derive(Debug, Serialize)]
+pub struct Replies {
+    pub mode: &'static str,
+    /// Newest first.
+    pub replies: Vec<Reply>,
+    /// Left out: by people the user muted, or in threads they muted.
+    pub muted_replies: usize,
+    /// Left out: by people the user doesn't know, which the reading mode
+    /// hides.
+    pub hidden_replies: usize,
+}
+
+/// One reply to the user.
+#[derive(Debug, Serialize)]
+pub struct Reply {
+    pub id: String,
+    pub thread: String,
+    pub parent: String,
+    pub group: String,
+    pub subject: String,
+    pub author: Person,
+    pub created_at: u64,
+    /// It answers one of the user's posts, rather than someone else in a
+    /// thread the user started.
+    pub to_your_post: bool,
+    pub unread: bool,
+}
+
+impl From<&RepliesToYou> for Replies {
+    fn from(r: &RepliesToYou) -> Self {
+        Self {
+            mode: r.mode.as_str(),
+            replies: r.replies.iter().map(Reply::from).collect(),
+            muted_replies: r.muted,
+            hidden_replies: r.unknown,
+        }
+    }
+}
+
+impl From<&ReplyToYou> for Reply {
+    fn from(r: &ReplyToYou) -> Self {
+        Self {
+            id: hex(&r.id),
+            thread: hex(&r.thread),
+            parent: hex(&r.parent),
+            group: r.group.to_string(),
+            subject: r.subject.clone(),
+            author: Person::from(&r.author),
+            created_at: secs(r.created_at),
+            to_your_post: r.to_your_post,
+            unread: r.unread,
         }
     }
 }
@@ -1062,9 +1126,46 @@ mod tests {
     }
 
     #[test]
+    fn replies_to_you_say_where_they_are_and_what_was_left_out() {
+        let group = GroupName::parse("test.kremvax").unwrap();
+        let reply = ReplyToYou {
+            id: id(3),
+            thread: id(1),
+            parent: id(2),
+            group: group.clone(),
+            subject: "This is a test".into(),
+            author: person("rms"),
+            created_at: Timestamp::from(1_766_000_000),
+            to_your_post: true,
+            unread: true,
+        };
+        let replies = RepliesToYou {
+            replies: vec![reply],
+            threads: Vec::new(),
+            muted: 1,
+            unknown: 2,
+            mode: ReadingMode::Trusted,
+        };
+        let v = value(&Replies::from(&replies));
+        assert_eq!(v["mode"], "trusted");
+        assert_eq!(v["muted_replies"], 1);
+        assert_eq!(v["hidden_replies"], 2);
+        let r = &v["replies"][0];
+        assert_eq!(r["id"], id(3).to_hex());
+        assert_eq!(r["thread"], id(1).to_hex());
+        assert_eq!(r["parent"], id(2).to_hex());
+        assert_eq!(r["group"], "test.kremvax");
+        assert_eq!(r["subject"], "This is a test");
+        assert_eq!(r["author"]["name"], "rms");
+        assert_eq!(r["created_at"], 1_766_000_000);
+        assert_eq!(r["to_your_post"], true);
+        assert_eq!(r["unread"], true);
+    }
+
+    #[test]
     fn version_lists_the_features() {
         let v = value(&Version::new());
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(v["features"], json!(["json", "paths"]));
+        assert_eq!(v["features"], json!(["json", "paths", "replies"]));
     }
 }

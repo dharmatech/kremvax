@@ -59,6 +59,7 @@ additions.
 | Groups you follow, with unread counts | `groups` |
 | Browse the hierarchy | `browse [PREFIX] [--scan]` |
 | Thread list | `threads GROUP` |
+| Replies to you, in any group | `replies` |
 | A thread (marks it read) | `show POST` |
 | New thread, reply | `post --draft`, `reply POST --draft`, then `post --file -` or `reply POST --file -` |
 | Sync, in the background | `sync` |
@@ -146,7 +147,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.9", "features": ["json", "paths"] }
+{ "version": "0.1.0-alpha.10", "features": ["json", "paths", "replies"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -157,6 +158,7 @@ of their own:
 |---|---|---|
 | `json` | 0.1.0-alpha.8 | `--json` itself |
 | `paths` | 0.1.0-alpha.9 | `whoami`, `init` and `init --import` give `secret_key_file` and `config_file` |
+| `replies` | 0.1.0-alpha.10 | the `replies` command, and `replies` in `sync` |
 
 ### `groups`
 
@@ -247,6 +249,41 @@ Every thread is listed, in the order the text lists them. `muted` is
 started by someone the user doesn't know with nothing else to show;
 they come last. `--all` makes no difference to the JSON. `subscribed`
 is false for a group the user is only looking into.
+
+### `replies`
+
+```json
+{
+  "mode": "everyone",
+  "replies": [
+    {
+      "id": "…",
+      "thread": "…",
+      "parent": "…",
+      "group": "test.kremvax",
+      "subject": "This is a test",
+      "author": PERSON,
+      "created_at": 1766300000,
+      "to_your_post": true,
+      "unread": true
+    }
+  ],
+  "muted_replies": 0,
+  "hidden_replies": 2
+}
+```
+
+The replies to you stored locally, newest first, in every group,
+whether you subscribe to it or not: posts by others that answer one of
+your posts (`to_your_post`), or are in a thread you started. `thread`
+is the thread's first post and `parent` the post the reply answers;
+`show` takes the reply's own `id` and shows its whole thread. Anyone
+can tag you, so mutes and the reading mode apply as they do in the
+thread: the replies they leave out are only counted, in
+`muted_replies` and `hidden_replies`. A reply its author deleted is
+left out. `unread` comes from the same read marks as `show`: reading
+the thread marks the reply read. Unlike `show`, `replies` marks
+nothing read.
 
 ### `show POST`
 
@@ -359,6 +396,8 @@ people.
 {
   "sent": ["…"],
   "unsent": [{ "id": "…", "error": "…" }],
+  "groups": ["comp.lang.lisp"],
+  "replies": ["…"],
   "relays": [
     {
       "url": "wss://nos.lol",
@@ -376,7 +415,11 @@ people.
 ```
 
 This is the library's `SyncReport` as it is. It is printed when the
-sync ends; there are no progress lines.
+sync ends; there are no progress lines. `groups` are the groups the
+sync asked about, the subscribed ones. Replies to you are fetched
+whatever you subscribe to, so when `groups` is empty, they are all that
+was fetched. `replies` names the new ones, newest first, as the
+`replies` command lists them.
 
 ### Changes: subscribing, relays, muting, trust
 

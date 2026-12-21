@@ -357,6 +357,8 @@ relays limit filter sizes. Long results come in pages (section 7).
 |---|---|
 | New threads in a group | `{"kinds": [1111], "#I": ["#comp.lang.lisp"], "since": T}` |
 | New replies to known threads | `{"kinds": [1111], "#E": ["<thread-id>", ...], "since": T}` |
+| Replies to a person's posts | `{"kinds": [1111], "#p": ["<pubkey>"], "since": T}` |
+| New posts in threads a person started | `{"kinds": [1111], "#P": ["<pubkey>"], "since": T}` |
 | Everything under part of the hierarchy | `{"kinds": [1111], "#t": ["comp.lang"], "since": T}` |
 | Everything rooted at a hashtag, from any client | `{"kinds": [1111], "#K": ["#"], "since": T}` |
 | Fetch posts by id | `{"ids": ["<id>", ...]}` |
@@ -364,9 +366,21 @@ relays limit filter sizes. Long results come in pages (section 7).
 | Deletion requests | `{"kinds": [5], "#e": ["<post-id>", ...]}` |
 
 Syncing a subscribed group uses the first two filters, then asks for
-deletion requests naming the group's posts. Afterwards it fetches by id
-any thread or parent that a new reply points to but that is not stored
-(section 5.3), and the profiles of people who wrote new posts.
+deletion requests naming the group's posts. Then, whatever the user
+subscribes to, sync asks for replies to the user with the `#p` and
+`#P` filters, two queries per relay however many groups there are, so
+a reply to a post in a group the user only looked into still arrives.
+Afterwards it fetches by id any thread or parent that a new reply
+points to but that is not stored (section 5.3), including the user's
+own posts that a reply to them answers, and the profiles of people who
+wrote new posts.
+
+What counts as a reply to the user is where it sits, not only how it
+is tagged: a post by someone else whose parent is the user's, or whose
+thread the user started. Only when the parent is not stored does the
+reply's own `p` tag decide. Anyone can tag anyone, so a client shows
+replies to the user subject to the user's mutes and reading mode, as
+it shows them in the thread.
 
 Scanning (section 3.3) a prefix such as `comp` uses the "everything
 under" filter for `comp` and the "new threads" filter for the group
@@ -399,7 +413,8 @@ as in section 5.2.
   minutes, because authors set `created_at` themselves and clocks drift.
   Duplicates are dropped by id.
   - Kremvax keeps one position per relay, group and query: new threads
-    (`#I`), replies (`#E`) and deletion requests (`#e`).
+    (`#I`), replies (`#E`) and deletion requests (`#e`). Replies to the
+    user keep one per relay and query (`#p`, `#P`).
   - Scans keep one per relay and query too: everything under a prefix
     (`#t`), the prefix's own threads (the same position as sync's "new
     threads"), and everything rooted at a hashtag (`#K`).
@@ -417,7 +432,8 @@ as in section 5.2.
   than 20. If a page brings nothing new, every event in that second has
   been seen; step past it with `until` one second earlier.
 - The first sync of a group asks for a limited recent window: Kremvax uses
-  the last 30 days. The first scan of a prefix looks back 90 days, and
+  the last 30 days, as it does the first time it asks for replies to the
+  user. The first scan of a prefix looks back 90 days, and
   the scan of everything 30 days (section 3.3).
 - The client never discards its user's own posts, or threads its user took
   part in. A retention policy for everything else comes in a later phase.

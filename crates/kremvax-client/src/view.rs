@@ -326,6 +326,53 @@ pub struct ThreadSummary {
     pub unknown_starter: bool,
 }
 
+/// A reply to the user: a post by someone else that answers one of the
+/// user's posts, or is in a thread the user started, in any group.
+#[derive(Debug, Clone)]
+pub struct ReplyToYou {
+    pub id: EventId,
+    /// The thread's first post.
+    pub thread: EventId,
+    /// The post it answers.
+    pub parent: EventId,
+    pub group: GroupName,
+    /// Its subject: its own, or else the thread's (spec section 5.5).
+    pub subject: String,
+    pub author: Author,
+    pub created_at: Timestamp,
+    /// It answers one of the user's posts. Otherwise it answers someone
+    /// else in a thread the user started.
+    pub to_your_post: bool,
+    pub unread: bool,
+}
+
+/// The replies to the user, and the threads they are in, whether the user
+/// subscribes to the groups or not. Replies by muted people or in muted
+/// threads, those the reading mode hides, and deleted ones are left out.
+#[derive(Debug, Clone)]
+pub struct RepliesToYou {
+    /// Newest first.
+    pub replies: Vec<ReplyToYou>,
+    /// The threads that hold them, the one with the newest reply to the
+    /// user first, as thread lists show them.
+    pub threads: Vec<ThreadSummary>,
+    /// Replies to the user left out because the user muted their author or
+    /// their thread.
+    pub muted: usize,
+    /// Replies to the user left out because the reading mode hides them:
+    /// by people the user doesn't know.
+    pub unknown: usize,
+    /// The reading mode the list was made for.
+    pub mode: ReadingMode,
+}
+
+impl RepliesToYou {
+    /// Replies to the user not yet read.
+    pub fn unread(&self) -> usize {
+        self.replies.iter().filter(|r| r.unread).count()
+    }
+}
+
 /// A whole thread, ready to draw.
 #[derive(Debug, Clone)]
 pub struct ThreadView {

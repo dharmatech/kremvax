@@ -81,6 +81,7 @@ async fn a_front_end_reads_and_writes_through_json() {
     let features = ok(&alice, &["version"])["features"].clone();
     assert!(features.as_array().unwrap().contains(&json!("json")));
     assert!(features.as_array().unwrap().contains(&json!("paths")));
+    assert!(features.as_array().unwrap().contains(&json!("replies")));
 
     assert_eq!(
         ok(&alice, &["subscribe", "test.kremvax"]),
@@ -117,6 +118,7 @@ async fn a_front_end_reads_and_writes_through_json() {
     assert!(kinds.contains(&&json!(1111)));
     let sync = ok(&alice, &["sync"]);
     assert!(sync["sent"].as_array().unwrap().contains(&json!(thread)));
+    assert_eq!(sync["groups"], json!(["test.kremvax"]));
     assert_eq!(sync["relays"][0]["connected"], true);
     assert_eq!(ok(&alice, &["outbox"])["items"], json!([]));
 
@@ -150,8 +152,19 @@ async fn a_front_end_reads_and_writes_through_json() {
     let reply = reply["id"].as_str().unwrap().to_string();
     ok(&bob, &["sync"]);
 
+    // Alice's sync names bob's reply, and `replies` lists it.
+    assert_eq!(ok(&alice, &["sync"])["replies"], json!([reply]));
+    let mine = ok(&alice, &["replies"]);
+    assert_eq!(mine["mode"], "everyone");
+    assert_eq!(mine["replies"][0]["id"], reply);
+    assert_eq!(mine["replies"][0]["thread"], thread);
+    assert_eq!(mine["replies"][0]["group"], "test.kremvax");
+    assert_eq!(mine["replies"][0]["author"]["name"], "bob");
+    assert_eq!(mine["replies"][0]["to_your_post"], true);
+    assert_eq!(mine["replies"][0]["unread"], true);
+    assert_eq!(ok(&bob, &["replies"])["replies"], json!([]));
+
     // Alice opens the thread: new posts are marked, and then read.
-    ok(&alice, &["sync"]);
     let shown = ok(&alice, &["show", &thread]);
     assert_eq!(shown["subject"], "Hello from Emacs");
     assert_eq!(shown["mode"], "everyone");
@@ -168,6 +181,7 @@ async fn a_front_end_reads_and_writes_through_json() {
         json!([{ "post": 0, "depth": 0 }, { "post": 1, "depth": 1 }])
     );
     assert_eq!(ok(&alice, &["show", &thread])["posts"][1]["unread"], false);
+    assert_eq!(ok(&alice, &["replies"])["replies"][0]["unread"], false);
 
     // Trust bob by his post, and change settings.
     let trusted = ok(&alice, &["trust", &reply]);

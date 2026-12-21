@@ -38,7 +38,7 @@ use crate::Kremvax;
 use crate::error::Result;
 use crate::reading::Reading;
 use crate::store::group_filter;
-use crate::sync::{DRIFT_SECS, RelayPass, RelayReport, SyncOptions, back};
+use crate::sync::{DRIFT_SECS, Found, RelayPass, RelayReport, SyncOptions, back};
 use crate::view::BrowseList;
 
 const DAY: u64 = 24 * 60 * 60;
@@ -161,13 +161,13 @@ impl Kremvax {
         };
         // Replies stored by earlier scans whose thread had not arrived.
         let orphans = self.orphans(prefix).await?;
-        let mut new_authors = HashSet::new();
+        let mut found = Found::default();
         let mut run = Run {
             kremvax: self,
             client,
             opts: &sync_opts,
             relays: &mut report.relays,
-            new_authors: &mut new_authors,
+            found: &mut found,
         };
         let prefixes = match prefix {
             Some(p) => {
@@ -190,7 +190,7 @@ impl Kremvax {
             run.missing(&orphans).await?;
         }
         report.prefixes = prefixes;
-        self.fetch_profiles(client, &sync_opts, &mut report.relays, new_authors)
+        self.fetch_profiles(client, &sync_opts, &mut report.relays, found.authors)
             .await
     }
 
@@ -302,7 +302,7 @@ struct Run<'a> {
     client: &'a Client,
     opts: &'a SyncOptions,
     relays: &'a mut [RelayReport],
-    new_authors: &'a mut HashSet<PublicKey>,
+    found: &'a mut Found,
 }
 
 impl Run<'_> {
@@ -315,7 +315,7 @@ impl Run<'_> {
                 url: &url,
                 opts: self.opts,
                 report: relay_report,
-                new_authors: self.new_authors,
+                found: self.found,
             };
             for query in queries {
                 scan_query(&mut pass, query).await?;
@@ -335,7 +335,7 @@ impl Run<'_> {
                 url: &url,
                 opts: self.opts,
                 report: relay_report,
-                new_authors: self.new_authors,
+                found: self.found,
             };
             pass.fetch_missing(replies.to_vec()).await?;
         }

@@ -16,6 +16,7 @@ pub mod identity;
 pub mod mute;
 pub mod paths;
 pub mod reading;
+mod replies;
 pub mod state;
 pub mod store;
 mod sync;
@@ -45,7 +46,8 @@ pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport, lookup_profile};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{
-    Author, BrowseList, GroupSummary, PostView, ThreadSummary, ThreadView, Voucher,
+    Author, BrowseList, GroupSummary, PostView, RepliesToYou, ReplyToYou, ThreadSummary,
+    ThreadView, Voucher,
 };
 
 use crate::mute::Mutes;
@@ -341,37 +343,7 @@ impl Kremvax {
     ) -> Result<HashMap<GroupName, Vec<ThreadTree>>> {
         let wanted: HashSet<&GroupName> = groups.iter().collect();
         let comments = self.store.comments().await?;
-        let mut roots: HashMap<GroupName, Vec<&Event>> = HashMap::new();
-        let mut loose: HashMap<GroupName, Vec<&Event>> = HashMap::new();
-        let mut replies: HashMap<EventId, Vec<&Event>> = HashMap::new();
-        for event in &comments {
-            match classify(event) {
-                Some(Post::Thread { group }) if wanted.contains(&group) => {
-                    roots.entry(group).or_default().push(event);
-                }
-                Some(Post::LooseReply { group, .. }) if wanted.contains(&group) => {
-                    loose.entry(group).or_default().push(event);
-                }
-                Some(Post::Reply { thread, .. }) => replies.entry(thread).or_default().push(event),
-                _ => {}
-            }
-        }
-        Ok(groups
-            .iter()
-            .map(|group| {
-                let trees = roots
-                    .get(group)
-                    .into_iter()
-                    .flatten()
-                    .map(|root| {
-                        let theirs = replies.get(&root.id).into_iter().flatten().copied();
-                        let strict = loose.get(group).into_iter().flatten().copied();
-                        ThreadTree::build(root, theirs.chain(strict))
-                    })
-                    .collect();
-                (group.clone(), trees)
-            })
-            .collect())
+        Ok(build_trees(&comments, |_, group| wanted.contains(group)))
     }
 
     /// The threads in `group`, most recently active first. Reads only the
@@ -872,6 +844,42 @@ impl Kremvax {
     pub fn sync_positions(&self) -> Result<Vec<SyncPosition>> {
         self.state.positions()
     }
+}
+
+/// The trees of the threads among `comments` that `keep` picks, given
+/// each thread's first post and group, by group. Groups with no thread
+/// picked are left out.
+fn build_trees(
+    comments: &[Event],
+    keep: impl Fn(&Event, &GroupName) -> bool,
+) -> HashMap<GroupName, Vec<ThreadTree>> {
+    let mut roots: HashMap<GroupName, Vec<&Event>> = HashMap::new();
+    let mut loose: HashMap<GroupName, Vec<&Event>> = HashMap::new();
+    let mut replies: HashMap<EventId, Vec<&Event>> = HashMap::new();
+    for event in comments {
+        match classify(event) {
+            Some(Post::Thread { group }) if keep(event, &group) => {
+                roots.entry(group).or_default().push(event);
+            }
+            Some(Post::LooseReply { group, .. }) => loose.entry(group).or_default().push(event),
+            Some(Post::Reply { thread, .. }) => replies.entry(thread).or_default().push(event),
+            _ => {}
+        }
+    }
+    roots
+        .into_iter()
+        .map(|(group, roots)| {
+            let trees = roots
+                .iter()
+                .map(|root| {
+                    let theirs = replies.get(&root.id).into_iter().flatten().copied();
+                    let strict = loose.get(&group).into_iter().flatten().copied();
+                    ThreadTree::build(root, theirs.chain(strict))
+                })
+                .collect();
+            (group, trees)
+        })
+        .collect()
 }
 
 fn check_body(body: &str) -> Result<&str> {

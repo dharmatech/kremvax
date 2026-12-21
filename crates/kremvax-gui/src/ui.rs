@@ -152,6 +152,15 @@ pub fn plural(n: usize, word: &str) -> String {
 }
 
 /// `1 person`, `2 people`.
+/// `1 reply`, `2 replies`.
+pub fn replies(n: usize) -> String {
+    if n == 1 {
+        "1 reply".to_string()
+    } else {
+        format!("{n} replies")
+    }
+}
+
 pub fn people(n: usize) -> String {
     if n == 1 {
         "1 person".to_string()

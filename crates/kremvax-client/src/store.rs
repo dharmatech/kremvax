@@ -39,6 +39,14 @@ pub fn replies_filter(threads: &[EventId]) -> Filter {
     )
 }
 
+/// Posts that tag `person` with `tag`: with `p`, replies to their posts,
+/// and with `P`, posts in threads they started (NIP-22).
+pub fn tagged_filter(tag: SingleLetterTag, person: &PublicKey) -> Filter {
+    Filter::new()
+        .kind(Kind::Comment)
+        .custom_tag(tag, person.to_hex())
+}
+
 /// Deletion requests that name any of the given posts.
 pub fn deletions_filter(ids: &[EventId]) -> Filter {
     Filter::new()
