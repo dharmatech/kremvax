@@ -321,6 +321,8 @@ impl From<&ScanReport> for Scan {
 pub struct Sync {
     pub sent: Vec<String>,
     pub unsent: Vec<Unsent>,
+    /// The groups asked about: the subscribed groups.
+    pub groups: Vec<String>,
     pub relays: Vec<Relay>,
 }
 
@@ -372,6 +374,7 @@ impl From<&SyncReport> for Sync {
                     error: error.clone(),
                 })
                 .collect(),
+            groups: r.groups.iter().map(|g| g.to_string()).collect(),
             relays: r.relays.iter().map(Relay::from).collect(),
         }
     }

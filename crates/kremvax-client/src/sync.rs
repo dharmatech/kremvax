@@ -89,6 +89,10 @@ pub struct SyncReport {
     pub sent: Vec<EventId>,
     /// Outbox posts no relay accepted, with the reason. They stay queued.
     pub unsent: Vec<(EventId, String)>,
+    /// The groups asked about: those subscribed to when the sync started,
+    /// in name order. Empty when there are none, so no posts in groups
+    /// were fetched.
+    pub groups: Vec<GroupName>,
     /// One entry per configured relay, in config order.
     pub relays: Vec<RelayReport>,
 }
@@ -246,6 +250,7 @@ impl Kremvax {
     ) -> Result<()> {
         self.send_outbox(client, opts, report).await?;
 
+        report.groups = self.state.subscriptions()?;
         let mut new_authors = HashSet::new();
         for relay_report in report.relays.iter_mut().filter(|r| r.connected) {
             let url = relay_report.url.clone();
@@ -257,7 +262,7 @@ impl Kremvax {
                 report: relay_report,
                 new_authors: &mut new_authors,
             };
-            pass.fetch_groups().await?;
+            pass.fetch_groups(&report.groups).await?;
         }
         self.fetch_own_events(client, opts, &mut report.relays)
             .await?;
@@ -494,12 +499,11 @@ pub(crate) struct RelayPass<'a> {
 }
 
 impl RelayPass<'_> {
-    async fn fetch_groups(&mut self) -> Result<()> {
-        let groups = self.kremvax.state.subscriptions()?;
+    async fn fetch_groups(&mut self, groups: &[GroupName]) -> Result<()> {
         // Threads this relay had been asked about before this sync.
         let asked = self.kremvax.state.relay_threads(self.url)?;
         for group in groups {
-            self.sync_group(&group, &asked).await?;
+            self.sync_group(group, &asked).await?;
         }
         Ok(())
     }

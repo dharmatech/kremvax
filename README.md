@@ -221,8 +221,9 @@ Then:
 - **Sync** sends what you wrote and fetches new posts. The client also
   syncs at startup, every five minutes, and right after you post;
   Settings turns that off. The line at the bottom says how the last sync
-  went, and **Details** shows each relay's result and anything not sent
-  yet.
+  went and what it covered (it says so when you aren't subscribed to any
+  groups), and **Details** shows each relay's result and anything not
+  sent yet.
 
 To try Browse without public relays, fill the local relay with sample
 groups (it refuses any relay that isn't on your machine):

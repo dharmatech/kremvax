@@ -2278,10 +2278,16 @@ impl Workspace {
             }
             (Some(LastSync::Done { at, report }), false) => {
                 let at = view::utc_datetime(*at);
-                let mut text = match report.new_events() {
-                    0 => format!("Synced at {at}: nothing new."),
-                    1 => format!("Synced at {at}: 1 new post or update."),
-                    n => format!("Synced at {at}: {n} new posts or updates."),
+                // Say what the sync covered, so that "nothing new" isn't
+                // read as "nothing to fetch".
+                let mut text = match (report.groups.is_empty(), report.new_events()) {
+                    (true, _) => format!(
+                        "Synced at {at}. You aren't subscribed to any groups, so no posts \
+                         were fetched."
+                    ),
+                    (false, 0) => format!("Synced at {at}: nothing new in your groups."),
+                    (false, 1) => format!("Synced at {at}: 1 new post or update."),
+                    (false, n) => format!("Synced at {at}: {n} new posts or updates."),
                 };
                 let unreached: Vec<String> = report
                     .relays

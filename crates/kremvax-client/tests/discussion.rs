@@ -38,6 +38,7 @@ async fn two_people_hold_a_threaded_discussion_and_read_it_offline() {
     assert!(!local.posts[0].unread);
 
     let report = sync(&alice).await;
+    assert_eq!(report.groups, [lisp()]);
     assert_eq!(report.sent.len(), 2, "the thread and alice's profile");
     assert!(report.unsent.is_empty());
     assert!(alice.outbox().unwrap().is_empty());

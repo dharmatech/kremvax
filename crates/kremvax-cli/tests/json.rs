@@ -117,6 +117,7 @@ async fn a_front_end_reads_and_writes_through_json() {
     assert!(kinds.contains(&&json!(1111)));
     let sync = ok(&alice, &["sync"]);
     assert!(sync["sent"].as_array().unwrap().contains(&json!(thread)));
+    assert_eq!(sync["groups"], json!(["test.kremvax"]));
     assert_eq!(sync["relays"][0]["connected"], true);
     assert_eq!(ok(&alice, &["outbox"])["items"], json!([]));
 

@@ -802,7 +802,7 @@ async fn sync(k: &Kremvax, json: bool) -> Res {
         }
     }
     print_relays(&report.relays);
-    if k.subscriptions()?.is_empty() {
+    if report.groups.is_empty() {
         println!("You are not subscribed to any groups, so no posts were fetched.");
     }
     if report.relays.iter().all(|r| !r.connected) {

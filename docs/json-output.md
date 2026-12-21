@@ -359,6 +359,7 @@ people.
 {
   "sent": ["…"],
   "unsent": [{ "id": "…", "error": "…" }],
+  "groups": ["comp.lang.lisp"],
   "relays": [
     {
       "url": "wss://nos.lol",
@@ -376,7 +377,9 @@ people.
 ```
 
 This is the library's `SyncReport` as it is. It is printed when the
-sync ends; there are no progress lines.
+sync ends; there are no progress lines. `groups` are the groups the
+sync asked about, the subscribed ones: when it is empty, no posts in
+groups were fetched.
 
 ### Changes: subscribing, relays, muting, trust
 
