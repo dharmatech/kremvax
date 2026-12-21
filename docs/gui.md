@@ -8,10 +8,11 @@ Phase 2, 2026-12-13. The crate is `crates/kremvax-gui`; the binary is
 
 Everything the screens show comes from `kremvax-client` as plain data
 (`GroupSummary`, `ThreadSummary`, `ThreadView`, `PostView`, `SyncReport`,
-`OutboxEntry`), and every change goes through a `Kremvax` method. Sorting,
-unread counts, quoting a reply, checking a draft and reading post bodies
-are all in the library, with tests, so the command-line tool and the GUI
-behave the same. Phase 2 added to the library:
+`OutboxEntry`, `RepliesToYou`), and every change goes through a
+`Kremvax` method. Sorting, unread counts, quoting a reply, checking a
+draft and reading post bodies are all in the library, with tests, so
+the command-line tool and the GUI behave the same. Phase 2 added to the
+library:
 
 - `text`: post bodies (spec section 4.4), parsed into paragraphs, quotes
   and code blocks, and written out as Markdown in which nothing but the
@@ -65,6 +66,25 @@ neither the group nor a group above it has been scanned since startup,
 the peek scans that group first. Reading a peeked thread marks its posts read, as anywhere.
 Switching back to Subscribed with a peeked group selected selects the
 first subscribed group.
+
+### Replies to you
+
+Above the Subscribed/Browse switch, **Replies to you** draws
+`Kremvax::replies_to_you` (`RepliesToYou`): the threads where someone
+answered one of your posts, or posted in a thread you started, in any
+group, with how many of those replies are unread. Sync fetches them
+whatever you subscribe to (issue #1: someone who posted in a group they
+only looked into from Browse never saw the answer). Selecting it shows
+those threads in the middle column, the one with the newest reply to
+you first, each with its group beside the subject. Opening one shows
+the whole thread, as a peek does, and reading it marks the replies
+read. Mutes and the reading mode apply, so the header counts what they
+leave out. It stays selected when switching between Subscribed and
+Browse; choosing a group leaves it.
+
+The status line says what the last sync covered: new replies to you,
+and nothing new in your groups, or, with no subscriptions, that only
+replies to you were fetched.
 
 ## Runtime bridge
 

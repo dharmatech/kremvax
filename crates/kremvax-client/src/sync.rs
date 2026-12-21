@@ -8,11 +8,21 @@
 //! 3. deletion requests for the group's posts:
 //!    `{"kinds":[5], "#e":[...], "since": T}`, 200 ids per filter.
 //!
+//! Then, whatever the user subscribes to, it asks each relay for replies
+//! to them: Kremvax replies tag the author of the post they answer (`p`)
+//! and the author of the thread (`P`), so
+//! `{"kinds":[1111], "#p":[me], "since": T}` and
+//! `{"kinds":[1111], "#P":[me], "since": T}` bring replies to the user's
+//! posts, and every new post in a thread they started, in any group. Two
+//! queries per relay, however many groups there are. The posts they answer
+//! are fetched too, where not stored (a post the user wrote elsewhere).
+//!
 //! `T` is the newest `created_at` seen from that relay for that filter,
-//! minus 10 minutes for clock drift. The first sync of a group looks back
-//! 30 days. A thread the relay has never been asked about (for example, one
-//! first seen on another relay) is asked about from its own `created_at`,
-//! so older replies on this relay are not missed.
+//! minus 10 minutes for clock drift. The first sync of a group, and the
+//! first ask for replies to the user, look back 30 days. A thread the
+//! relay has never been asked about (for example, one first seen on
+//! another relay) is asked about from its own `created_at`, so older
+//! replies on this relay are not missed.
 //!
 //! Positions only move when the relay answered completely (sent EOSE before
 //! the timeout), so a slow relay is asked again next time.
@@ -44,7 +54,9 @@ use nostr_sdk::prelude::*;
 
 use crate::Kremvax;
 use crate::error::{Error, Result};
-use crate::store::{CHUNK, deletions_filter, group_filter, profiles_filter, replies_filter};
+use crate::store::{
+    CHUNK, deletions_filter, group_filter, profiles_filter, replies_filter, tagged_filter,
+};
 use crate::trust;
 
 /// Margin for authors' clocks (spec section 7).
@@ -90,9 +102,13 @@ pub struct SyncReport {
     /// Outbox posts no relay accepted, with the reason. They stay queued.
     pub unsent: Vec<(EventId, String)>,
     /// The groups asked about: those subscribed to when the sync started,
-    /// in name order. Empty when there are none, so no posts in groups
-    /// were fetched.
+    /// in name order. Empty when there are none, so only replies to the
+    /// user were fetched.
     pub groups: Vec<GroupName>,
+    /// Replies to the user stored for the first time, newest first: those
+    /// [`Kremvax::replies_to_you`] lists, so not the user's own posts, nor
+    /// those muted or hidden by the reading mode.
+    pub replies: Vec<EventId>,
     /// One entry per configured relay, in config order.
     pub relays: Vec<RelayReport>,
 }
@@ -199,7 +215,8 @@ impl Kremvax {
     }
 
     /// Send the outbox to every configured relay, then fetch new posts in
-    /// subscribed groups from each of them.
+    /// subscribed groups, and replies to the user in any group, from each
+    /// of them.
     pub async fn sync_with(&self, opts: &SyncOptions) -> Result<SyncReport> {
         let (client, relays) = self.connect(opts.timeout).await?;
         let mut report = SyncReport {
@@ -251,7 +268,7 @@ impl Kremvax {
         self.send_outbox(client, opts, report).await?;
 
         report.groups = self.state.subscriptions()?;
-        let mut new_authors = HashSet::new();
+        let mut found = Found::default();
         for relay_report in report.relays.iter_mut().filter(|r| r.connected) {
             let url = relay_report.url.clone();
             let mut pass = RelayPass {
@@ -260,22 +277,35 @@ impl Kremvax {
                 url: &url,
                 opts,
                 report: relay_report,
-                new_authors: &mut new_authors,
+                found: &mut found,
             };
             pass.fetch_groups(&report.groups).await?;
+            pass.fetch_replies_to_me().await?;
         }
         self.fetch_own_events(client, opts, &mut report.relays)
             .await?;
         // Everyone trusted, so they are named even when they were trusted
         // by key or through others and have posted nothing here yet, and
         // the people the user chose not to trust, for the same reason.
-        new_authors.extend(
+        let mut authors = std::mem::take(&mut found.authors);
+        authors.extend(
             self.fetch_trust_lists(client, opts, &mut report.relays)
                 .await?,
         );
-        new_authors.extend(self.state.distrusts()?.into_iter().map(|(pk, _)| pk));
-        self.fetch_profiles(client, opts, &mut report.relays, new_authors)
-            .await
+        authors.extend(self.state.distrusts()?.into_iter().map(|(pk, _)| pk));
+        self.fetch_profiles(client, opts, &mut report.relays, authors)
+            .await?;
+        // Last, once the trust lists that decide what the reading mode
+        // shows are in.
+        report.replies = self
+            .replies_to_you()
+            .await?
+            .replies
+            .iter()
+            .map(|r| r.id)
+            .filter(|id| found.posts.contains(id))
+            .collect();
+        Ok(())
     }
 
     /// Fetch the user's own profile and trust list from every connected
@@ -291,7 +321,7 @@ impl Kremvax {
         let me = [self.public_key()];
         let filters = [profiles_filter(&me), trust::trust_list_filter(&me)];
         let mut answered = false;
-        let mut ignored = HashSet::new();
+        let mut ignored = Found::default();
         for relay_report in relays.iter_mut().filter(|r| r.connected) {
             let url = relay_report.url.clone();
             let mut pass = RelayPass {
@@ -300,7 +330,7 @@ impl Kremvax {
                 url: &url,
                 opts,
                 report: relay_report,
-                new_authors: &mut ignored,
+                found: &mut ignored,
             };
             let mut complete = true;
             for filter in &filters {
@@ -368,7 +398,7 @@ impl Kremvax {
         if filters.is_empty() {
             return Ok(());
         }
-        let mut ignored = HashSet::new();
+        let mut ignored = Found::default();
         for relay_report in relays.iter_mut().filter(|r| r.connected) {
             let url = relay_report.url.clone();
             let mut pass = RelayPass {
@@ -377,7 +407,7 @@ impl Kremvax {
                 url: &url,
                 opts,
                 report: relay_report,
-                new_authors: &mut ignored,
+                found: &mut ignored,
             };
             for filter in &filters {
                 let (events, _) = pass.fetch(filter.clone()).await;
@@ -478,6 +508,16 @@ pub(crate) fn plan_chunks(
         .collect()
 }
 
+/// What passes over the relays stored for the first time, for what comes
+/// after them.
+#[derive(Default)]
+pub(crate) struct Found {
+    /// Authors of new posts, whose profiles are fetched afterwards.
+    pub authors: HashSet<PublicKey>,
+    /// New posts.
+    pub posts: HashSet<EventId>,
+}
+
 /// What [`RelayPass::accept`] kept.
 #[derive(Default)]
 pub(crate) struct Accepted {
@@ -494,8 +534,8 @@ pub(crate) struct RelayPass<'a> {
     pub url: &'a RelayUrl,
     pub opts: &'a SyncOptions,
     pub report: &'a mut RelayReport,
-    /// Authors of new posts, whose profiles are fetched afterwards.
-    pub new_authors: &'a mut HashSet<PublicKey>,
+    /// What this pass and the others store for the first time.
+    pub found: &'a mut Found,
 }
 
 impl RelayPass<'_> {
@@ -514,17 +554,10 @@ impl RelayPass<'_> {
         let id = group.identifier();
 
         // 1. New threads.
-        let key = format!("threads {id}");
-        let since = match state.position(self.url, &key)? {
-            Some(newest) => back(newest, DRIFT_SECS),
-            None => back(Timestamp::now(), self.opts.first_window.as_secs()),
-        };
-        let (events, complete) = self.fetch(group_filter(group).since(since)).await;
-        let got = self.accept(events).await?;
-        if let (true, Some(newest)) = (complete, got.newest) {
-            state.advance_position(self.url, &key, newest)?;
-        }
-        self.fetch_missing(got.new_events).await?;
+        let new = self
+            .fetch_new(&format!("threads {id}"), group_filter(group))
+            .await?;
+        self.fetch_missing(new).await?;
 
         // 2. Replies to every thread in the group stored locally.
         let threads: Vec<Event> = store
@@ -587,6 +620,60 @@ impl RelayPass<'_> {
         let (complete, newest, _) = self.fetch_chunks(items, deletions_filter).await?;
         if let (true, Some(newest)) = (complete, newest) {
             state.advance_position(self.url, &key, newest)?;
+        }
+        Ok(())
+    }
+
+    /// Replies to the user in any group: posts that tag them as the author
+    /// of the post answered (`p`) or of the thread (`P`), each query with
+    /// a position of its own. Then the threads, and the posts answered,
+    /// that are not stored.
+    async fn fetch_replies_to_me(&mut self) -> Result<()> {
+        let me = self.kremvax.public_key();
+        for tag in [SingleLetterTag::LOWERCASE_P, SingleLetterTag::UPPERCASE_P] {
+            let key = format!("{tag}:{}", me.to_hex());
+            let new = self.fetch_new(&key, tagged_filter(tag, &me)).await?;
+            self.fetch_parents(&new).await?;
+            self.fetch_missing(new).await?;
+        }
+        Ok(())
+    }
+
+    /// Ask for what `filter` matches since this relay's position for `key`
+    /// (minus the drift margin), or over the first window if there is
+    /// none, store it, and move the position if the relay answered in
+    /// full. Returns the events stored for the first time.
+    async fn fetch_new(&mut self, key: &str, filter: Filter) -> Result<Vec<Event>> {
+        let state = &self.kremvax.state;
+        let since = match state.position(self.url, key)? {
+            Some(newest) => back(newest, DRIFT_SECS),
+            None => back(Timestamp::now(), self.opts.first_window.as_secs()),
+        };
+        let (events, complete) = self.fetch(filter.since(since)).await;
+        let got = self.accept(events).await?;
+        if let (true, Some(newest)) = (complete, got.newest) {
+            state.advance_position(self.url, key, newest)?;
+        }
+        Ok(got.new_events)
+    }
+
+    /// Fetch the posts that `replies` answer, where not stored, such as a
+    /// post the user wrote in another client: the reply then hangs under
+    /// it rather than under the thread's first post. ([`Self::fetch_missing`]
+    /// fetches a reply's thread, not its parent.)
+    async fn fetch_parents(&mut self, replies: &[Event]) -> Result<()> {
+        let mut want: Vec<EventId> = Vec::new();
+        for event in replies {
+            if let Some(Post::Reply { parent, .. }) = classify(event)
+                && !want.contains(&parent)
+                && !self.kremvax.store.has(&parent).await?
+            {
+                want.push(parent);
+            }
+        }
+        for chunk in want.chunks(CHUNK) {
+            let (events, _) = self.fetch(Filter::new().ids(chunk.iter().copied())).await;
+            self.accept(events).await?;
         }
         Ok(())
     }
@@ -750,7 +837,8 @@ impl RelayPass<'_> {
             if self.kremvax.store.save(&event).await? {
                 self.report.new += 1;
                 if event.kind == Kind::Comment {
-                    self.new_authors.insert(event.pubkey);
+                    self.found.authors.insert(event.pubkey);
+                    self.found.posts.insert(event.id);
                 }
                 got.new_events.push(event);
             } else {

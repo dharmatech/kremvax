@@ -9,6 +9,12 @@
 //! threads without subscribing (a peek), scanning it first if it has not
 //! been scanned since Kremvax started.
 //!
+//! Above the switch, **Replies to you** lists the threads holding replies
+//! to the user's posts, and posts in threads they started, in any group,
+//! subscribed or not, with how many are unread. Sync fetches them however
+//! few groups the user subscribes to; opening one shows its thread as a
+//! peek does.
+//!
 //! Each post has a menu for trusting, not trusting or muting its author,
 //! or muting the thread. People you trust are marked "trusted" beside
 //! their name, and people you trust through others "trusted via NAME",
@@ -49,8 +55,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
     Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, Mute, Muted, OutboxEntry,
-    PostView, PublicKey, ReadingMode, ScanReport, Shown, SyncReport, ThreadSummary, ThreadView,
-    Timestamp, text, view,
+    PostView, PublicKey, ReadingMode, RepliesToYou, ScanReport, Shown, SyncReport, ThreadSummary,
+    ThreadView, Timestamp, text, view,
 };
 
 use crate::backend::Backend;
@@ -87,6 +93,11 @@ pub struct Workspace {
     backend: Backend,
     me: Option<Author>,
     groups: Vec<GroupSummary>,
+    /// `None` until first read from the store.
+    replies: Option<RepliesToYou>,
+    /// The thread list shows the threads holding replies to the user, and
+    /// `group` is `None`.
+    showing_replies: bool,
     sidebar: Sidebar,
     browse: BrowseState,
     group: Option<GroupName>,
@@ -319,6 +330,8 @@ impl Workspace {
             backend,
             me: None,
             groups: Vec::new(),
+            replies: None,
+            showing_replies: false,
             sidebar: Sidebar::Subscribed,
             browse: BrowseState::default(),
             group: None,
@@ -384,17 +397,24 @@ impl Workspace {
         task.detach();
     }
 
+    /// Read the subscribed groups and the replies to the user, with their
+    /// counts.
     fn refresh_groups(&mut self, cx: &mut Context<Self>) {
         self.tasks.groups = Some(self.backend.run(
             cx,
-            |k| async move { k.groups().await },
+            |k| async move {
+                let groups = k.groups().await?;
+                Ok::<_, kremvax_client::Error>((groups, k.replies_to_you().await?))
+            },
             |this, result, cx| match result {
-                Ok(groups) => {
+                Ok((groups, replies)) => {
                     this.groups = groups;
-                    let selected = this
-                        .group
-                        .as_ref()
-                        .is_some_and(|g| this.groups.iter().any(|s| &s.group == g));
+                    this.replies = Some(replies);
+                    let selected = this.showing_replies
+                        || this
+                            .group
+                            .as_ref()
+                            .is_some_and(|g| this.groups.iter().any(|s| &s.group == g));
                     // In Browse, the selected group may be one being peeked at.
                     if !selected && this.sidebar == Sidebar::Subscribed {
                         let first = this.groups.first().map(|g| g.group.clone());
@@ -417,7 +437,7 @@ impl Workspace {
 
     fn show_subscribed(&mut self, cx: &mut Context<Self>) {
         self.sidebar = Sidebar::Subscribed;
-        if !self.group.as_ref().is_some_and(|g| self.is_subscribed(g)) {
+        if !self.showing_replies && !self.group.as_ref().is_some_and(|g| self.is_subscribed(g)) {
             self.group = None;
             self.set_threads(Vec::new());
             if let Some(first) = self.groups.first().map(|g| g.group.clone()) {
@@ -560,7 +580,8 @@ impl Workspace {
     }
 
     fn select_group(&mut self, group: GroupName, cx: &mut Context<Self>) {
-        if self.group.as_ref() != Some(&group) {
+        if self.showing_replies || self.group.as_ref() != Some(&group) {
+            self.showing_replies = false;
             self.group = Some(group);
             self.show_muted = false;
             self.show_unknown = false;
@@ -571,7 +592,46 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Show the threads holding replies to the user in the thread list.
+    fn show_replies(&mut self, cx: &mut Context<Self>) {
+        if !self.showing_replies {
+            self.showing_replies = true;
+            self.group = None;
+            self.show_muted = false;
+            self.show_unknown = false;
+            let threads = self
+                .replies
+                .as_ref()
+                .map(|r| r.threads.clone())
+                .unwrap_or_default();
+            self.set_threads(threads);
+            self.thread_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        self.refresh_threads(cx);
+        cx.notify();
+    }
+
     fn refresh_threads(&mut self, cx: &mut Context<Self>) {
+        if self.showing_replies {
+            self.tasks.threads = Some(self.backend.run(
+                cx,
+                |k| async move { k.replies_to_you().await },
+                |this, result, cx| {
+                    if !this.showing_replies {
+                        return;
+                    }
+                    match result {
+                        Ok(replies) => {
+                            this.set_threads(replies.threads.clone());
+                            this.replies = Some(replies);
+                            cx.notify();
+                        }
+                        Err(e) => this.report(e, cx),
+                    }
+                },
+            ));
+            return;
+        }
         let Some(group) = self.group.clone() else {
             return;
         };
@@ -1380,6 +1440,7 @@ impl Workspace {
             }))
             .child(Tab::new().flex_1().label("Subscribed"))
             .child(Tab::new().flex_1().label("Browse"));
+        let replies = self.render_replies_entry(cx);
         let body = match self.sidebar {
             Sidebar::Subscribed => self.render_subscribed(cx),
             Sidebar::Browse => self.render_browse(cx),
@@ -1387,8 +1448,51 @@ impl Workspace {
         v_flex()
             .size_full()
             .bg(cx.theme().sidebar)
+            .child(replies)
             .child(div().p_2().child(tabs))
             .child(body)
+            .into_any_element()
+    }
+
+    /// The line that shows the replies to the user, whichever list is
+    /// below it, with how many are unread.
+    fn render_replies_entry(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let unread = self.replies.as_ref().map_or(0, |r| r.unread());
+        h_flex()
+            .id("replies-to-you")
+            .px_3()
+            .py_1p5()
+            .gap_2()
+            .items_center()
+            .cursor_pointer()
+            .border_b_1()
+            .border_color(theme.border)
+            .when(self.showing_replies, |row| row.bg(theme.list_active))
+            .when(!self.showing_replies, |row| {
+                row.hover(|row| row.bg(theme.list_hover))
+            })
+            .child(
+                Icon::new(IconName::Inbox)
+                    .small()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(unread > 0, |d| d.font_weight(FontWeight::BOLD))
+                    .child("Replies to you"),
+            )
+            .when(unread > 0, |row| row.child(unread_badge(unread, cx)))
+            .tooltip(|window, cx| {
+                Tooltip::new(
+                    "Replies to your posts, and posts in threads you started, in any group",
+                )
+                .build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.show_replies(cx)))
             .into_any_element()
     }
 
@@ -1417,17 +1521,7 @@ impl Workspace {
                 .when(g.unknown_posts > 0, |row| {
                     row.child(hidden_count(("group-hidden", i), g.unknown_posts, cx))
                 })
-                .when(g.unread > 0, |row| {
-                    row.child(
-                        div()
-                            .text_xs()
-                            .px_1p5()
-                            .rounded_full()
-                            .bg(theme.primary)
-                            .text_color(theme.primary_foreground)
-                            .child(g.unread.to_string()),
-                    )
-                })
+                .when(g.unread > 0, |row| row.child(unread_badge(g.unread, cx)))
                 .on_click(cx.listener(move |this, _, _, cx| this.select_group(group.clone(), cx)))
         });
         v_flex()
@@ -1718,9 +1812,14 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The middle column: a header for the selected group or the replies
+    /// to the user, the reading mode switch, and the thread list.
     fn render_threads(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let Some(group) = self.group.clone() else {
+        let (header, empty) = if self.showing_replies {
+            self.render_replies_header(cx)
+        } else if let Some(group) = self.group.clone() {
+            self.render_group_header(group, cx)
+        } else {
             return v_flex()
                 .size_full()
                 .items_center()
@@ -1734,6 +1833,90 @@ impl Workspace {
                 ))
                 .into_any_element();
         };
+        let theme = cx.theme();
+        let mode = self.backend.kremvax().reading_mode();
+        let switch = h_flex()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("People you don't know:"),
+            )
+            .child(
+                TabBar::new("reading-mode")
+                    .segmented()
+                    .xsmall()
+                    .selected_index(
+                        ReadingMode::ALL
+                            .iter()
+                            .position(|m| *m == mode)
+                            .unwrap_or(0),
+                    )
+                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                        this.set_reading_mode(ReadingMode::ALL[*ix], cx)
+                    }))
+                    .child(Tab::new().label("Show"))
+                    .child(Tab::new().label("Collapse"))
+                    .child(Tab::new().label("Hide")),
+            );
+        let replies_width = if self.unknown_column { 72. } else { 44. };
+        let columns = h_flex()
+            .px_3()
+            .h(px(24.))
+            .gap_2()
+            .items_center()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().w(px(10.)))
+            .child(div().flex_1().child("Subject"))
+            .child(div().w(px(120.)).child("From"))
+            .child(div().w(px(replies_width)).text_right().child("Replies"))
+            .child(div().w(px(80.)).text_right().child("Latest"));
+        let body = if self.threads.is_empty() {
+            div().p_3().child(ui::hint(empty, cx)).into_any_element()
+        } else {
+            uniform_list(
+                "threads",
+                self.thread_rows.len(),
+                cx.processor(|this, range: Range<usize>, _window, cx| {
+                    range
+                        .map(|ix| this.render_thread_row(ix, cx))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.thread_scroll)
+            .flex_1()
+            .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(switch)
+            .child(columns)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// The selected group's header: its name, what is in it, and
+    /// Subscribe or Unsubscribe (and Scan, in Browse). Also what the thread
+    /// list says when it is empty.
+    fn render_group_header(
+        &self,
+        group: GroupName,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, &'static str) {
+        let theme = cx.theme();
         let summary = self.groups.iter().find(|g| g.group == group);
         let subscribed = summary.is_some();
         let browsed = self.browsed(&group).map(|(node, _)| node);
@@ -1828,91 +2011,76 @@ impl Workspace {
             )
             .children(scan)
             .child(button);
-        let mode = self.backend.kremvax().reading_mode();
-        let switch = h_flex()
+        let only_a_branch = browsed.is_some_and(|node| node.own.is_none());
+        let empty = match (subscribed, self.browse.scanning, only_a_branch) {
+            (true, _, _) => "No threads here yet. Sync to fetch posts, or start a thread.",
+            (false, true, _) => "Looking for this group's threads on your relays…",
+            (false, false, true) => {
+                "No threads in this group itself: the posts are in the groups under it."
+            }
+            (false, false, false) => {
+                "No threads stored for this group. Scan your relays to look for some, or \
+                 start a thread."
+            }
+        };
+        (header.into_any_element(), empty)
+    }
+
+    /// The header above the threads holding replies to the user: how
+    /// many, and what was left out. Also what the list says when empty.
+    fn render_replies_header(&self, cx: &mut Context<Self>) -> (AnyElement, &'static str) {
+        let theme = cx.theme();
+        let mut about = String::new();
+        if let Some(r) = &self.replies {
+            if !r.replies.is_empty() {
+                about = format!(
+                    "{} in {}, {} new.",
+                    ui::replies(r.replies.len()),
+                    ui::plural(r.threads.len(), "thread"),
+                    r.unread()
+                );
+            }
+            if r.unknown > 0 {
+                ui::add_sentence(
+                    &mut about,
+                    &format!("{} from people you don't know hidden.", r.unknown),
+                );
+            }
+            if r.muted > 0 {
+                ui::add_sentence(
+                    &mut about,
+                    &format!("{} from people or threads you muted not shown.", r.muted),
+                );
+            }
+        }
+        ui::add_sentence(
+            &mut about,
+            "Replies to your posts, and posts in threads you started, in any group, \
+             subscribed or not.",
+        );
+        let header = h_flex()
             .px_3()
-            .py_1()
+            .py_2()
             .gap_2()
             .items_center()
             .border_b_1()
             .border_color(theme.border)
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("People you don't know:"),
-            )
-            .child(
-                TabBar::new("reading-mode")
-                    .segmented()
-                    .xsmall()
-                    .selected_index(
-                        ReadingMode::ALL
-                            .iter()
-                            .position(|m| *m == mode)
-                            .unwrap_or(0),
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
+                            .child("Replies to you"),
                     )
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.set_reading_mode(ReadingMode::ALL[*ix], cx)
-                    }))
-                    .child(Tab::new().label("Show"))
-                    .child(Tab::new().label("Collapse"))
-                    .child(Tab::new().label("Hide")),
+                    .child(ui::hint(about, cx)),
             );
-        let replies_width = if self.unknown_column { 72. } else { 44. };
-        let columns = h_flex()
-            .px_3()
-            .h(px(24.))
-            .gap_2()
-            .items_center()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().w(px(10.)))
-            .child(div().flex_1().child("Subject"))
-            .child(div().w(px(120.)).child("From"))
-            .child(div().w(px(replies_width)).text_right().child("Replies"))
-            .child(div().w(px(80.)).text_right().child("Latest"));
-        let body = if self.threads.is_empty() {
-            let only_a_branch = browsed.is_some_and(|node| node.own.is_none());
-            let empty = match (subscribed, self.browse.scanning, only_a_branch) {
-                (true, _, _) => "No threads here yet. Sync to fetch posts, or start a thread.",
-                (false, true, _) => "Looking for this group's threads on your relays…",
-                (false, false, true) => {
-                    "No threads in this group itself: the posts are in the groups \
-                     under it."
-                }
-                (false, false, false) => {
-                    "No threads stored for this group. Scan your relays to look \
-                                   for some, or start a thread."
-                }
-            };
-            div().p_3().child(ui::hint(empty, cx)).into_any_element()
-        } else {
-            uniform_list(
-                "threads",
-                self.thread_rows.len(),
-                cx.processor(|this, range: Range<usize>, _window, cx| {
-                    range
-                        .map(|ix| this.render_thread_row(ix, cx))
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.thread_scroll)
-            .flex_1()
-            .into_any_element()
-        };
-        v_flex()
-            .size_full()
-            .child(header)
-            .child(switch)
-            .child(columns)
-            .child(body)
-            .into_any_element()
+        let empty = "No replies to you yet. When someone answers one of your posts, or \
+                     posts in a thread you started, it shows here, whatever groups you \
+                     subscribe to.";
+        (header.into_any_element(), empty)
     }
 
     fn render_thread_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -2037,6 +2205,18 @@ impl Workspace {
             )
             .when(muted, |row| {
                 row.child(ui::tag("muted", theme.muted_foreground))
+            })
+            // Replies to the user come from any group: say which.
+            .when(self.showing_replies, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .max_w(px(140.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t.group.to_string()),
+                )
             })
             .child(
                 h_flex()
@@ -2280,14 +2460,32 @@ impl Workspace {
                 let at = view::utc_datetime(*at);
                 // Say what the sync covered, so that "nothing new" isn't
                 // read as "nothing to fetch".
-                let mut text = match (report.groups.is_empty(), report.new_events()) {
-                    (true, _) => format!(
-                        "Synced at {at}. You aren't subscribed to any groups, so no posts \
-                         were fetched."
+                let replies = match report.replies.len() {
+                    1 => "1 new reply to you".to_string(),
+                    n => format!("{n} new replies to you"),
+                };
+                let mut text = match (
+                    report.groups.is_empty(),
+                    report.new_events(),
+                    report.replies.len(),
+                ) {
+                    (true, _, 0) => format!(
+                        "Synced at {at}: no new replies to you. You aren't subscribed to any \
+                         groups, so no other posts were fetched."
                     ),
-                    (false, 0) => format!("Synced at {at}: nothing new in your groups."),
-                    (false, 1) => format!("Synced at {at}: 1 new post or update."),
-                    (false, n) => format!("Synced at {at}: {n} new posts or updates."),
+                    (true, _, _) => format!(
+                        "Synced at {at}: {replies}. You aren't subscribed to any groups, so \
+                         no other posts were fetched."
+                    ),
+                    (false, 0, _) => {
+                        format!("Synced at {at}: nothing new in your groups or replies to you.")
+                    }
+                    (false, 1, 0) => format!("Synced at {at}: 1 new post or update."),
+                    (false, n, 0) => format!("Synced at {at}: {n} new posts or updates."),
+                    (false, n, r) => format!(
+                        "Synced at {at}: {n} new posts or updates, including {} to you.",
+                        ui::replies(r)
+                    ),
                 };
                 let unreached: Vec<String> = report
                     .relays
@@ -2455,6 +2653,19 @@ impl Render for Workspace {
             .children(details)
             .child(status)
     }
+}
+
+/// How many posts are unread, in a pill beside a name in the groups
+/// column.
+fn unread_badge(n: usize, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .text_xs()
+        .px_1p5()
+        .rounded_full()
+        .bg(theme.primary)
+        .text_color(theme.primary_foreground)
+        .child(n.to_string())
 }
 
 /// What a post's menu needs to know about its thread.
