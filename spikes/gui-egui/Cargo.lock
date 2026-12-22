@@ -2078,7 +2078,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kremvax-core"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "nostr",
 ]
@@ -3354,7 +3354,7 @@ dependencies = [
 
 [[package]]
 name = "sample-thread"
-version = "0.1.0-alpha.14"
+version = "0.1.0-alpha.15"
 dependencies = [
  "kremvax-core",
  "nostr",
