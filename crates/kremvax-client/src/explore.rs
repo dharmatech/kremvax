@@ -190,7 +190,7 @@ impl Kremvax {
             run.missing(&orphans).await?;
         }
         report.prefixes = prefixes;
-        self.fetch_profiles(client, &sync_opts, &mut report.relays, found.authors)
+        self.fetch_profiles(client, &sync_opts, &mut report.relays, found.people)
             .await
     }
 

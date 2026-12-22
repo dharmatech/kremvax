@@ -147,7 +147,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.10", "features": ["json", "paths", "replies"] }
+{ "version": "0.1.0-alpha.10", "features": ["json", "paths", "replies", "mentions"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -159,6 +159,7 @@ of their own:
 | `json` | 0.1.0-alpha.8 | `--json` itself |
 | `paths` | 0.1.0-alpha.9 | `whoami`, `init` and `init --import` give `secret_key_file` and `config_file` |
 | `replies` | 0.1.0-alpha.10 | the `replies` command, and `replies` in `sync` |
+| `mentions` | 0.1.0-alpha.11 | `mentions` in each post of `show` |
 
 ### `groups`
 
@@ -308,7 +309,10 @@ nothing read.
       "mine": false,
       "pending": false,
       "muted": false,
-      "hidden": false
+      "hidden": false,
+      "mentions": [
+        { "start": 4, "end": 73, "person": PERSON }
+      ]
     }
   ],
   "lines": [
@@ -335,6 +339,15 @@ end that draws from `lines` needs none of the reading-mode rules.
 `parent` is the post a reply hangs under: its parent, or the first post
 when the parent isn't stored (`missing_parent`). It is null for the
 first post, and lets a front end go to a post's parent.
+
+`mentions` are the people the body mentions (spec section 4.4), in
+order: where each `nostr:npub1…` or `nostr:nprofile1…` link is in
+`body`, and the person it names, marked as authors are. `start` and
+`end` count characters (Unicode code points, as Emacs and Python count
+them), `end` not included. A link in code isn't a mention. The text
+output shows each one as `@name` with the person's marks; a front end
+can do the same by replacing `body` from `start` to `end`. Empty when
+the post is deleted.
 
 ### Writing: `post`, `reply`, `delete`, `outbox`
 

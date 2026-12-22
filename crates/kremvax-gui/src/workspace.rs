@@ -1052,7 +1052,11 @@ impl Workspace {
                 let bodies: Vec<Option<String>> = view
                     .posts
                     .iter()
-                    .map(|p| p.body.as_deref().map(text::markdown))
+                    .map(|p| {
+                        p.body
+                            .as_deref()
+                            .map(|b| text::markdown(b, |pk| mention(p, pk)))
+                    })
                     .collect();
                 Ok::<_, kremvax_client::Error>((view, bodies))
             },
@@ -2792,13 +2796,33 @@ fn render_post(
                 post.author.name
             ))
             .into_any_element(),
-        Some(md) => TextView::markdown(
-            SharedString::from(format!("body-{}", post.id.to_hex())),
-            md.clone(),
-        )
-        .markdown_extensions(MarkdownExtensions::default().raw_html(false))
-        .selectable(true)
-        .into_any_element(),
+        Some(md) => {
+            let tips: Vec<(PublicKey, SharedString)> = post
+                .mentions
+                .iter()
+                .map(|m| (m.person.pubkey, ui::mention_tip(&m.person).into()))
+                .collect();
+            TextView::markdown(
+                SharedString::from(format!("body-{}", post.id.to_hex())),
+                md.clone(),
+            )
+            .markdown_extensions(MarkdownExtensions::default().raw_html(false))
+            .selectable(true)
+            // A mention says over it whom it names; a URL, where it goes.
+            .link_tooltip(move |url, window, cx| {
+                let tip = text::mentioned(url)
+                    .and_then(|pk| tips.iter().find(|(k, _)| *k == pk))
+                    .map_or_else(|| url.clone(), |(_, tip)| tip.clone());
+                Tooltip::new(tip).build(window, cx)
+            })
+            // A mention is not for another program to open.
+            .on_link_click(|url, _, _, cx| {
+                if text::mentioned(url).is_none() {
+                    cx.open_url(url);
+                }
+            })
+            .into_any_element()
+        }
         None => div()
             .italic()
             .text_color(theme.muted_foreground)
@@ -2817,6 +2841,14 @@ fn render_post(
         .child(body);
 
     indented(post.depth, content, cx).into_any_element()
+}
+
+/// How `post`'s text shows a mention of `pubkey`.
+fn mention(post: &PostView, pubkey: &PublicKey) -> String {
+    match post.mentions.iter().find(|m| m.person.pubkey == *pubkey) {
+        Some(m) => ui::mention_label(&m.person),
+        None => format!("@{}", view::short_npub(pubkey)),
+    }
 }
 
 /// How many posts the reading mode hides, small, with an explanation in a
