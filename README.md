@@ -77,9 +77,9 @@ Good to know before you start:
   that matters to you. Back the file up if you want to keep a new
   identity. A proposal for encrypted keys and remote signers (NIP-46)
   is in [docs/key-handling.md](docs/key-handling.md).
-- **Posts are public.** On the default relays, relay.primal.net,
-  relay.ditto.pub and offchain.pub, anyone can read what you post.
-  `kremvax delete` asks relays to drop a post, but copies may survive.
+- **Posts are public.** On the default relays, relay.primal.net and
+  relay.ditto.pub, anyone can read what you post. `kremvax delete` asks
+  relays to drop a post, but copies may survive.
 - **Muting, trust and reading modes, but no spam filtering on the
   relays.** You can mute a person or a thread; muting is kept on your
   computer and publishes nothing. You can also trust people, which
@@ -164,8 +164,8 @@ cargo run --release -p kremvax-gui -- --home /tmp/alice   # a separate identity
 ```
 
 The first time, it asks for your name and shows the relays it will use:
-relay.primal.net, relay.ditto.pub and offchain.pub to start with. They
-are public, and the screen says so; to stay private, remove them and add
+relay.primal.net and relay.ditto.pub to start with. They are public, and
+the screen says so; to stay private, remove them and add
 `ws://127.0.0.1:7777`. To use a key you already have, choose **Use a
 key I already have** and paste its `nsec` (or choose a file that holds
 it): the screen shows its public key and looks up its profile on the
@@ -335,10 +335,10 @@ kremvax reply 3fa9c1d2
 kremvax like 3fa9c1d2                      # unlike takes it back
 ```
 
-Without `--relay`, `kremvax init` starts you on three public relays:
-`wss://relay.primal.net`, `wss://relay.ditto.pub` and
-`wss://offchain.pub`. [docs/relay-testing.md](docs/relay-testing.md) has
-how they were tested, and why these. Anything you post there
+Without `--relay`, `kremvax init` starts you on two public relays,
+`wss://relay.primal.net` and `wss://relay.ditto.pub`.
+[docs/relay-testing.md](docs/relay-testing.md) has how they were tested,
+and why these. Anything you post there
 can be read by anyone. Change the list with `kremvax relay add` and
 `kremvax relay remove`.
 

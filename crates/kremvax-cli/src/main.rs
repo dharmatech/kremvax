@@ -26,8 +26,7 @@ Usage: kremvax [--home DIR] [--json] COMMAND [ARGUMENTS]
 Getting started:
   init [--relay URL]...       Create your identity and config. Without
                               --relay, it uses public relays
-                              (relay.primal.net, relay.ditto.pub,
-                              offchain.pub)
+                              (relay.primal.net, relay.ditto.pub)
   init --import [--relay URL]...
                               Use a key you already have from another
                               Nostr client: give its secret key (nsec1...

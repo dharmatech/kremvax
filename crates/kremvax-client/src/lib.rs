@@ -69,15 +69,11 @@ pub const MIN_ID_PREFIX: usize = 4;
 /// The relays a new identity starts with when none are given;
 /// `docs/relay-testing.md` has why these. They are public: anyone can read
 /// what is posted to them.
-pub const DEFAULT_RELAYS: [&str; 3] = [
-    "wss://relay.primal.net",
-    "wss://relay.ditto.pub",
-    "wss://offchain.pub",
-];
+pub const DEFAULT_RELAYS: [&str; 2] = ["wss://relay.primal.net", "wss://relay.ditto.pub"];
 
 /// Relays that were in [`DEFAULT_RELAYS`] once. Identities made then still
 /// use them, and they are just as public.
-const FORMER_DEFAULT_RELAYS: [&str; 1] = ["wss://nos.lol"];
+const FORMER_DEFAULT_RELAYS: [&str; 2] = ["wss://nos.lol", "wss://offchain.pub"];
 
 /// [`DEFAULT_RELAYS`], parsed.
 pub fn default_relays() -> Vec<RelayUrl> {
@@ -1003,6 +999,7 @@ mod tests {
         let public = |url| is_known_public(&RelayUrl::parse(url).unwrap());
         assert!(public("wss://nos.lol"));
         assert!(public("wss://nos.lol/"));
+        assert!(public("wss://offchain.pub"));
         assert!(!public("ws://127.0.0.1:7777"));
         assert!(!public("wss://relay.example"));
     }

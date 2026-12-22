@@ -130,6 +130,27 @@ Decision: `kremvax init` starts with `relay.primal.net`,
   `relay.primal.net` with new ones. `kremvax relay add` adds the others.
 - **`nos.lol` can come back** once issue #9 is settled.
 
+### `offchain.pub` removed (2026-12-22)
+
+`offchain.pub` was a default in v0.1.0-alpha.15 only. It is up nearly all
+the time, but it often refuses keys it doesn't know, with "pubkey is not
+in our web of trust", and everyone new to Kremvax has such a key. Two
+projects measured about 15 events from one address before that starts
+([korri](https://github.com/korri-os/korri/issues/338),
+[Splittio](https://github.com/HomoHabilis/Splittio/pull/7)).
+`nostr.bitcoiner.social`, from the same operator, does the same.
+
+The tests above missed it. They ran once and read everything back at
+once, the refusals come and go, and the relay's info document doesn't
+mention the rule. No post is lost by it, since a post goes to the other
+relays too, but Kremvax doesn't say that one relay refused it.
+
+Decision: `kremvax init` starts with `relay.primal.net` and
+`relay.ditto.pub`. A search found no reports of `relay.ditto.pub`
+refusing new keys. Both are behind Cloudflare, so a third relay
+somewhere else would still help. Before a relay becomes a default, look
+for how others found it treats new keys, as well as testing it.
+
 ## Reproducing
 
 ```sh
@@ -144,7 +165,7 @@ cap. Building needs Go 1.24 or newer and a C compiler (for LMDB).
 To run against a public relay (this publishes test posts there):
 
 ```sh
-KREMVAX_TEST_RELAY=wss://offchain.pub KREMVAX_TEST_TIMEOUT=10 \
+KREMVAX_TEST_RELAY=wss://relay.example KREMVAX_TEST_TIMEOUT=10 \
   cargo test -p kremvax-client --test real_relay -- --nocapture --test-threads=1 --skip history
 ```
 
