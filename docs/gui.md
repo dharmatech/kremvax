@@ -1,8 +1,10 @@
 # The graphical client
 
 Phase 2, 2026-12-13. The crate is `crates/kremvax-gui`; the binary is
-`kremvax-gui`. It is built with GPUI Kit 0.13 (see
-[spike-gui.md](spike-gui.md) for why).
+`kremvax-gui`. It is built with GPUI Kit (see
+[spike-gui.md](spike-gui.md) for why): 0.13 at first, and 1.1 since
+2026-12-22. 1.0 was its first stable release, and moved from a snapshot
+of GPUI to the official GPUI 0.3.0. The update needed no changes here.
 
 ## Rule: it only draws state and sends commands
 

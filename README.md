@@ -539,7 +539,8 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 - `spikes/protocol`: the protocol spike program
 - `docs/spike-gui.md`: results of the Phase 0 GUI framework spike
 - `spikes/sample-thread`, `spikes/gui-egui`, `spikes/gui-gpui`: the GUI
-  spike (the same thread screen in egui and in GPUI Kit)
+  spike (the same thread screen in egui and in GPUI Kit). `gui-egui` is
+  its own Cargo workspace: run it from its directory
 - `spikes/discovery`: the Phase 3 survey program, which only reads from
   relays. It is its own Cargo workspace: run it from its directory with
   `cargo run --release -- survey wss://nos.lol`

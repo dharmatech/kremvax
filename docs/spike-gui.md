@@ -150,8 +150,10 @@ should look and feel polished. To manage the risk:
 
 ```sh
 # egui
-cargo run --release -p gui-egui -- --bench
-cargo run --release -p gui-egui -- --screenshot egui.png
+cd spikes/gui-egui
+cargo run --release -- --bench
+cargo run --release -- --screenshot egui.png
+cd ../..
 
 # GPUI Kit (needs libxkbcommon-x11-dev)
 cargo run --release -p gui-gpui -- --bench
@@ -163,3 +165,7 @@ The repo now pins Rust 1.100.1 in `rust-toolchain.toml`. `gui-gpui` is
 left out of the workspace's default members because it needs
 `libxkbcommon-x11-dev` to link, so plain `cargo build` and `cargo test`
 work without it.
+
+Since 2026-12-22, `gui-egui` is a Cargo workspace of its own, because egui
+and GPUI Kit 1.1 can't share a lock file, and `gui-gpui` builds with GPUI
+Kit 1.1. The results above are for the versions named there.

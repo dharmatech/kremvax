@@ -1015,7 +1015,7 @@ mod tests {
 
     use markdown::mdast::Node;
 
-    /// The options GPUI Kit 0.13 parses with (GitHub-flavored Markdown and
+    /// The options GPUI Kit 1.1 parses with (GitHub-flavored Markdown and
     /// math), with HTML turned off as the GUI does.
     fn parse_options() -> markdown::ParseOptions {
         let mut options = markdown::ParseOptions::gfm();
