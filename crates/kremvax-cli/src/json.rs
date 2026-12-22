@@ -19,7 +19,9 @@ use serde::Serialize;
 /// Features a front end may check for in `kremvax version`: `json`,
 /// `paths` (`whoami` and `init` say where the secret key and config are),
 /// `replies` (the `replies` command, and `sync` names new replies to the
-/// user), and `mentions` (`show` gives each post's mentions).
+/// user), and `mentions` (`show` gives each post's mentions, `post` and
+/// `reply` whom they mention, `replies` mentions of the user, and `sync`
+/// new ones).
 pub const FEATURES: &[&str] = &["json", "paths", "replies", "mentions"];
 
 fn hex(id: &EventId) -> String {
@@ -327,6 +329,8 @@ pub struct Sync {
     pub groups: Vec<String>,
     /// New replies to the user, in any group, newest first.
     pub replies: Vec<String>,
+    /// New posts that only mention the user, in any group, newest first.
+    pub mentions: Vec<String>,
     pub relays: Vec<Relay>,
 }
 
@@ -380,6 +384,7 @@ impl From<&SyncReport> for Sync {
                 .collect(),
             groups: r.groups.iter().map(|g| g.to_string()).collect(),
             replies: r.replies.iter().map(hex).collect(),
+            mentions: r.mentions.iter().map(hex).collect(),
             relays: r.relays.iter().map(Relay::from).collect(),
         }
     }
@@ -475,9 +480,12 @@ pub struct Reply {
     pub subject: String,
     pub author: Person,
     pub created_at: u64,
-    /// It answers one of the user's posts, rather than someone else in a
-    /// thread the user started.
+    /// It answers one of the user's posts.
     pub to_your_post: bool,
+    /// It is in a thread the user started.
+    pub in_your_thread: bool,
+    /// Its text mentions the user, outside quotes.
+    pub mentions_you: bool,
     pub unread: bool,
 }
 
@@ -503,6 +511,8 @@ impl From<&ReplyToYou> for Reply {
             author: Person::from(&r.author),
             created_at: secs(r.created_at),
             to_your_post: r.to_your_post,
+            in_your_thread: r.in_your_thread,
+            mentions_you: r.mentions_you,
             unread: r.unread,
         }
     }
@@ -654,10 +664,21 @@ pub struct Posted {
     /// thread's.
     pub subject: String,
     pub created_at: u64,
+    /// The people it mentions outside quotes, in order: tagged, so they
+    /// can find it.
+    pub mentioned: Vec<Person>,
+    /// `@word`s that named nobody the user trusts, left as text, without
+    /// the `@`.
+    pub unmatched: Vec<String>,
 }
 
 impl Posted {
-    pub fn new(event: &Event, thread: &ThreadView, parent: Option<&EventId>) -> Self {
+    pub fn new(
+        posted: &kremvax_client::Posted,
+        thread: &ThreadView,
+        parent: Option<&EventId>,
+    ) -> Self {
+        let event = &posted.event;
         let subject = match kremvax_client::kremvax_core::subject_tag(event) {
             Some(s) => s.to_string(),
             None => thread.subject.clone(),
@@ -669,6 +690,8 @@ impl Posted {
             group: thread.group.to_string(),
             subject,
             created_at: secs(event.created_at),
+            mentioned: posted.mentioned.iter().map(Person::from).collect(),
+            unmatched: posted.unmatched.clone(),
         }
     }
 }
@@ -1165,6 +1188,8 @@ mod tests {
             author: person("rms"),
             created_at: Timestamp::from(1_766_000_000),
             to_your_post: true,
+            in_your_thread: false,
+            mentions_you: true,
             unread: true,
         };
         let replies = RepliesToYou {
@@ -1187,6 +1212,8 @@ mod tests {
         assert_eq!(r["author"]["name"], "rms");
         assert_eq!(r["created_at"], 1_766_000_000);
         assert_eq!(r["to_your_post"], true);
+        assert_eq!(r["in_your_thread"], false);
+        assert_eq!(r["mentions_you"], true);
         assert_eq!(r["unread"], true);
     }
 

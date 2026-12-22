@@ -159,7 +159,7 @@ of their own:
 | `json` | 0.1.0-alpha.8 | `--json` itself |
 | `paths` | 0.1.0-alpha.9 | `whoami`, `init` and `init --import` give `secret_key_file` and `config_file` |
 | `replies` | 0.1.0-alpha.10 | the `replies` command, and `replies` in `sync` |
-| `mentions` | 0.1.0-alpha.11 | `mentions` in each post of `show` |
+| `mentions` | 0.1.0-alpha.11 | `mentions` in each post of `show`; `mentioned` and `unmatched` from `post` and `reply`; `in_your_thread` and `mentions_you` in `replies`; `mentions` in `sync` |
 
 ### `groups`
 
@@ -266,6 +266,8 @@ is false for a group the user is only looking into.
       "author": PERSON,
       "created_at": 1766300000,
       "to_your_post": true,
+      "in_your_thread": false,
+      "mentions_you": false,
       "unread": true
     }
   ],
@@ -276,7 +278,12 @@ is false for a group the user is only looking into.
 
 The replies to you stored locally, newest first, in every group,
 whether you subscribe to it or not: posts by others that answer one of
-your posts (`to_your_post`), or are in a thread you started. `thread`
+your posts (`to_your_post`), are in a thread you started
+(`in_your_thread`), or mention you outside quotes (`mentions_you`). A
+post can be more than one. Before `mentions_you` came, a reply that
+wasn't `to_your_post` was always in a thread you started; now check
+`in_your_thread`. A mention can be the first post of a thread, whose
+`thread` and `parent` are then its own `id`. `thread`
 is the thread's first post and `parent` the post the reply answers;
 `show` takes the reply's own `id` and shows its whole thread. Anyone
 can tag you, so mutes and the reading mode apply as they do in the
@@ -373,13 +380,22 @@ Without `--json`, `--draft` prints the draft as plain text.
   "parent": null,
   "group": "comp.lang.lisp",
   "subject": "Macros in Elisp",
-  "created_at": 1766000000
+  "created_at": 1766000000,
+  "mentioned": [PERSON],
+  "unmatched": ["nobody"]
 }
 ```
 
 `thread` is the thread's first post, which is `id` itself for a new
 thread; `show` takes either. A reply's `subject` is its own, or else
 its thread's.
+
+`mentioned` are the people the post mentions outside quotes, in order,
+each tagged so they can find it: `@name`s that named someone you trust,
+keys you pasted, and `nostr:` links you wrote. `unmatched` are the
+`@words`, without the `@`, that named nobody you trust and stayed text.
+An `@name` that two people you trust go by, equally near, posts nothing:
+it is a `draft` error whose message names both keys (spec section 4.4).
 
 `delete POST --yes` prints `{ "id": "…", "request": "…" }`, the post
 and the deletion request. `outbox` lists everything waiting to be sent,
@@ -411,6 +427,7 @@ people.
   "unsent": [{ "id": "…", "error": "…" }],
   "groups": ["comp.lang.lisp"],
   "replies": ["…"],
+  "mentions": ["…"],
   "relays": [
     {
       "url": "wss://nos.lol",
@@ -432,7 +449,9 @@ sync ends; there are no progress lines. `groups` are the groups the
 sync asked about, the subscribed ones. Replies to you are fetched
 whatever you subscribe to, so when `groups` is empty, they are all that
 was fetched. `replies` names the new ones, newest first, as the
-`replies` command lists them.
+`replies` command lists them, and `mentions` the new posts there that
+only mention you: neither answers one of your posts nor is in a thread
+you started.
 
 ### Changes: subscribing, relays, muting, trust
 

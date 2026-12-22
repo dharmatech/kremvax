@@ -140,6 +140,8 @@ pub(crate) struct Judged {
     /// The thread goes behind the line at the end of thread lists: the
     /// mode hides whoever started it, and no reply is left to show.
     pub(crate) starter_hidden: bool,
+    /// The mode hides whoever started the thread, whatever its replies.
+    pub(crate) root_hidden: bool,
 }
 
 impl<'a> Reading<'a> {
@@ -207,8 +209,9 @@ impl<'a> Reading<'a> {
                 judged.hidden.insert(reply.id);
             }
         }
-        judged.starter_hidden = self.hides(&root.pubkey, &known)
-            && judged.hidden.len() + judged.muted.len() == replies.len();
+        judged.root_hidden = self.hides(&root.pubkey, &known);
+        judged.starter_hidden =
+            judged.root_hidden && judged.hidden.len() + judged.muted.len() == replies.len();
         judged
     }
 

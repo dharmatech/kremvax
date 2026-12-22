@@ -328,7 +328,8 @@ pub struct ThreadSummary {
 }
 
 /// A reply to the user: a post by someone else that answers one of the
-/// user's posts, or is in a thread the user started, in any group.
+/// user's posts, is in a thread the user started, or mentions the user,
+/// in any group.
 #[derive(Debug, Clone)]
 pub struct ReplyToYou {
     pub id: EventId,
@@ -341,14 +342,27 @@ pub struct ReplyToYou {
     pub subject: String,
     pub author: Author,
     pub created_at: Timestamp,
-    /// It answers one of the user's posts. Otherwise it answers someone
-    /// else in a thread the user started.
+    /// It answers one of the user's posts.
     pub to_your_post: bool,
+    /// It is in a thread the user started.
+    pub in_your_thread: bool,
+    /// Its text mentions the user outside quotes (spec section 4.4). It
+    /// may be the first post of a thread, whose `thread` and `parent` are
+    /// then its own id.
+    pub mentions_you: bool,
     pub unread: bool,
 }
 
-/// The replies to the user, and the threads they are in, whether the user
-/// subscribes to the groups or not. Replies by muted people or in muted
+impl ReplyToYou {
+    /// It is only a mention: neither an answer to one of the user's posts
+    /// nor in a thread they started.
+    pub fn only_mentions(&self) -> bool {
+        self.mentions_you && !self.to_your_post && !self.in_your_thread
+    }
+}
+
+/// The replies to the user, mentions of the user included, and the
+/// threads they are in, whether the user subscribes to the groups or not. Replies by muted people or in muted
 /// threads, those the reading mode hides, and deleted ones are left out.
 #[derive(Debug, Clone)]
 pub struct RepliesToYou {
@@ -433,6 +447,18 @@ pub struct PostView {
     /// The people the body mentions (spec 4.4), in order. Empty when the
     /// post is deleted.
     pub mentions: Vec<Mention>,
+}
+
+/// A post the user just wrote, and what became of the people it names.
+#[derive(Debug, Clone)]
+pub struct Posted {
+    pub event: Event,
+    /// The people it mentions outside quotes, in order, so the people it
+    /// tells.
+    pub mentioned: Vec<Author>,
+    /// The `@word`s that named nobody the user trusts, left as text, as
+    /// typed.
+    pub unmatched: Vec<String>,
 }
 
 /// A mention in a post's body: where its link is, and whom it names.

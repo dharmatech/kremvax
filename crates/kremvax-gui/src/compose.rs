@@ -8,7 +8,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use kremvax_client::{Draft, Event, EventId, GroupName, ReplyDefaults};
+use kremvax_client::{Draft, EventId, GroupName, Posted, ReplyDefaults};
 
 use crate::backend::Backend;
 use crate::ui;
@@ -22,7 +22,7 @@ pub enum ComposeKind {
 
 pub enum ComposeEvent {
     /// The post was saved and queued to be sent.
-    Posted(Event),
+    Posted(Box<Posted>),
     Cancelled,
 }
 
@@ -144,7 +144,7 @@ impl Compose {
             |this, result, cx| {
                 this.posting = false;
                 match result {
-                    Ok(event) => cx.emit(ComposeEvent::Posted(event)),
+                    Ok(posted) => cx.emit(ComposeEvent::Posted(Box::new(posted))),
                     Err(e) => this.error = Some(ui::sentence(&e.to_string())),
                 }
                 cx.notify();
@@ -178,7 +178,8 @@ impl Render for Compose {
             .child(ui::hint(
                 "Plain text. Leave a blank line between paragraphs. Start a line with > to quote. \
                  *emphasis*, **strong** and `code` work, and ``` on its own line starts and ends \
-                 a block of code.",
+                 a block of code. @name mentions someone you trust; paste an npub to mention \
+                 anyone else.",
                 cx,
             ))
             .children(self.error.clone().map(|e| ui::error_text(e, cx)))

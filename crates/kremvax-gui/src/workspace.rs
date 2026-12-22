@@ -11,7 +11,8 @@
 //! group, and its header says so, beside Scan and Subscribe.
 //!
 //! Above the switch, **Replies to you** lists the threads holding replies
-//! to the user's posts, and posts in threads they started, in any group,
+//! to the user's posts, posts in threads they started, and posts that
+//! mention them, in any group,
 //! subscribed or not, with how many are unread. Sync fetches them however
 //! few groups the user subscribes to; opening one shows its thread as a
 //! peek does.
@@ -1295,9 +1296,19 @@ impl Workspace {
     ) {
         let subscription = cx.subscribe_in(&compose, window, |this, _, event, _, cx| {
             match event {
-                ComposeEvent::Posted(event) => {
+                ComposeEvent::Posted(posted) => {
                     this.pane = Pane::Thread;
-                    this.open_thread(event.id, cx);
+                    this.open_thread(posted.event.id, cx);
+                    this.notice = ui::posted_notice(posted).map(|text| Notice {
+                        text,
+                        // An @word left as text may have been meant.
+                        tone: if posted.unmatched.is_empty() {
+                            Tone::Info
+                        } else {
+                            Tone::Warning
+                        },
+                        undo: None,
+                    });
                     this.refresh_groups(cx);
                     this.refresh_browse(cx);
                     this.refresh_threads(cx);
@@ -1493,7 +1504,8 @@ impl Workspace {
             .when(unread > 0, |row| row.child(unread_badge(unread, cx)))
             .tooltip(|window, cx| {
                 Tooltip::new(
-                    "Replies to your posts, and posts in threads you started, in any group",
+                    "Replies to your posts, posts in threads you started, and posts that \
+                     mention you, in any group",
                 )
                 .build(window, cx)
             })
@@ -2045,9 +2057,10 @@ impl Workspace {
         let mut about = String::new();
         if let Some(r) = &self.replies {
             if !r.replies.is_empty() {
+                let mentions = r.replies.iter().filter(|r| r.only_mentions()).count();
                 about = format!(
                     "{} in {}, {} new.",
-                    ui::replies(r.replies.len()),
+                    ui::replies_and_mentions(r.replies.len() - mentions, mentions),
                     ui::plural(r.threads.len(), "thread"),
                     r.unread()
                 );
@@ -2067,8 +2080,8 @@ impl Workspace {
         }
         ui::add_sentence(
             &mut about,
-            "Replies to your posts, and posts in threads you started, in any group, \
-             subscribed or not.",
+            "Replies to your posts, posts in threads you started, and posts that mention \
+             you, in any group, subscribed or not.",
         );
         let header = h_flex()
             .px_3()
@@ -2089,9 +2102,9 @@ impl Workspace {
                     )
                     .child(ui::hint(about, cx)),
             );
-        let empty = "No replies to you yet. When someone answers one of your posts, or \
-                     posts in a thread you started, it shows here, whatever groups you \
-                     subscribe to.";
+        let empty = "No replies to you yet. When someone answers one of your posts, posts \
+                     in a thread you started, or mentions you, it shows here, whatever groups \
+                     you subscribe to.";
         (header.into_any_element(), empty)
     }
 
@@ -2472,21 +2485,18 @@ impl Workspace {
                 let at = view::utc_datetime(*at);
                 // Say what the sync covered, so that "nothing new" isn't
                 // read as "nothing to fetch".
-                let replies = match report.replies.len() {
-                    1 => "1 new reply to you".to_string(),
-                    n => format!("{n} new replies to you"),
-                };
+                let for_you = ui::new_for_you(report.replies.len(), report.mentions.len());
                 let mut text = match (
                     report.groups.is_empty(),
                     report.new_events(),
-                    report.replies.len(),
+                    report.replies.len() + report.mentions.len(),
                 ) {
                     (true, _, 0) => format!(
                         "Synced at {at}: no new replies to you. You aren't subscribed to any \
                          groups, so no other posts were fetched."
                     ),
                     (true, _, _) => format!(
-                        "Synced at {at}: {replies}. You aren't subscribed to any groups, so \
+                        "Synced at {at}: {for_you}. You aren't subscribed to any groups, so \
                          no other posts were fetched."
                     ),
                     (false, 0, _) => {
@@ -2494,10 +2504,9 @@ impl Workspace {
                     }
                     (false, 1, 0) => format!("Synced at {at}: 1 new post or update."),
                     (false, n, 0) => format!("Synced at {at}: {n} new posts or updates."),
-                    (false, n, r) => format!(
-                        "Synced at {at}: {n} new posts or updates, including {} to you.",
-                        ui::replies(r)
-                    ),
+                    (false, n, _) => {
+                        format!("Synced at {at}: {n} new posts or updates, including {for_you}.")
+                    }
                 };
                 let unreached: Vec<String> = report
                     .relays

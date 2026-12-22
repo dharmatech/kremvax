@@ -62,23 +62,71 @@ pub struct Style {
 /// Find the conventions in a body.
 pub fn parse(body: &str) -> Vec<Block> {
     let lines: Vec<&str> = body.lines().collect();
-    blocks(&lines, &mut Vec::new())
+    blocks(&lines, &mut Vec::new(), false)
 }
 
 /// The mentions in a body, in order: where each link is, as a byte range
-/// of `body`, and whom it names. A link in code is not a mention.
+/// of `body`, and whom it names. A link in code is not a mention; one in
+/// a quote is.
 pub fn mentions(body: &str) -> Vec<(Range<usize>, PublicKey)> {
-    let lines: Vec<&str> = body.lines().collect();
-    let mut found = Vec::new();
-    blocks(&lines, &mut found);
-    found
+    names(body)
         .into_iter()
-        .map(|(link, pubkey)| {
-            // Every line, and every piece of one, is a slice of `body`.
-            let start = link.as_ptr() as usize - body.as_ptr() as usize;
-            (start..start + link.len(), pubkey)
+        .filter_map(|n| match n.what {
+            Named::Link(pubkey) => Some((n.range, pubkey)),
+            _ => None,
         })
         .collect()
+}
+
+/// A place in a body where someone is named, outside code: a mention, or
+/// what writing one starts from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name {
+    /// A byte range of the body.
+    pub range: Range<usize>,
+    /// In a `>` quote: someone else's words, left as they are.
+    pub quoted: bool,
+    pub what: Named,
+}
+
+/// How a [`Name`] names someone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    /// A mention: a `nostr:npub1…` or `nostr:nprofile1…` link.
+    Link(PublicKey),
+    /// A key as typed or pasted, `npub1…` or `@npub1…`.
+    Key(PublicKey),
+    /// `@word`, without the `@`: a name to look up.
+    At(String),
+}
+
+/// Everywhere a body names someone, in order: mentions, keys, and
+/// `@word`s, outside code. An `@` inside a word, as in an email address,
+/// starts nothing.
+pub fn names(body: &str) -> Vec<Name> {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut found = Vec::new();
+    blocks(&lines, &mut found, false);
+    found
+        .into_iter()
+        .map(|f| {
+            // Every line, and every piece of one, is a slice of `body`.
+            let start = f.text.as_ptr() as usize - body.as_ptr() as usize;
+            Name {
+                range: start..start + f.text.len(),
+                quoted: f.quoted,
+                what: f.what,
+            }
+        })
+        .collect()
+}
+
+/// A [`Name`] as the parser meets it.
+struct Found<'a> {
+    /// The text that names, a slice of the body.
+    text: &'a str,
+    quoted: bool,
+    what: Named,
 }
 
 /// A body as typed, with each mention replaced by `name` of the person it
@@ -95,9 +143,9 @@ pub fn name_mentions(body: &str, name: impl Fn(&PublicKey) -> String) -> String 
     out
 }
 
-/// Parse lines into blocks, adding each mention's link, a slice of its
-/// line, to `found`.
-fn blocks<'a>(lines: &[&'a str], found: &mut Vec<(&'a str, PublicKey)>) -> Vec<Block> {
+/// Parse lines into blocks, adding to `found` where they name someone.
+/// The lines are inside a `>` quote if `in_quote`.
+fn blocks<'a>(lines: &[&'a str], found: &mut Vec<Found<'a>>, in_quote: bool) -> Vec<Block> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -119,14 +167,14 @@ fn blocks<'a>(lines: &[&'a str], found: &mut Vec<(&'a str, PublicKey)>) -> Vec<B
                 inner.push(text);
                 i += 1;
             }
-            out.push(Block::Quote(blocks(&inner, found)));
+            out.push(Block::Quote(blocks(&inner, found, true)));
         } else {
             let mut para = Vec::new();
             while let Some(&l) = lines.get(i) {
                 if l.trim().is_empty() || fence_open(l).is_some() || quoted(l).is_some() {
                     break;
                 }
-                para.push(spans(l.trim_end(), found));
+                para.push(spans(l.trim_end(), found, in_quote));
                 i += 1;
             }
             out.push(Block::Paragraph(para));
@@ -196,11 +244,12 @@ enum Token {
     Mention(PublicKey),
 }
 
-fn spans<'a>(line: &'a str, found: &mut Vec<(&'a str, PublicKey)>) -> Line {
-    resolve(tokens(line, found))
+fn spans<'a>(line: &'a str, found: &mut Vec<Found<'a>>, quoted: bool) -> Line {
+    resolve(tokens(line, found, quoted))
 }
 
-fn tokens<'a>(line: &'a str, found: &mut Vec<(&'a str, PublicKey)>) -> Vec<Token> {
+fn tokens<'a>(line: &'a str, found: &mut Vec<Found<'a>>, quoted: bool) -> Vec<Token> {
+    let mut found_here = |text: &'a str, what: Named| found.push(Found { text, quoted, what });
     let mut out = Vec::new();
     let mut text = String::new();
     let mut i = 0;
@@ -250,8 +299,15 @@ fn tokens<'a>(line: &'a str, found: &mut Vec<(&'a str, PublicKey)>) -> Vec<Token
             mention_len(rest).filter(|_| !prev.is_some_and(char::is_alphanumeric))
         {
             push_text(&mut out, &mut text);
-            found.push((&rest[..len], pubkey));
+            found_here(&rest[..len], Named::Link(pubkey));
             out.push(Token::Mention(pubkey));
+            i += len;
+        } else if let Some((len, what)) =
+            name_len(rest).filter(|_| !prev.is_some_and(char::is_alphanumeric))
+        {
+            // Text when reading; only writing makes it a mention.
+            found_here(&rest[..len], what);
+            text.push_str(&rest[..len]);
             i += len;
         } else {
             text.push(c);
@@ -343,6 +399,35 @@ fn mention_len(s: &str) -> Option<(usize, PublicKey)> {
         _ => return None,
     };
     Some((SCHEME.len() + len, pubkey))
+}
+
+/// The length of a key or an `@word` at the start of `s`, and what it is:
+/// `npub1…` or `@npub1…` as a key, or else `@` and a name made of letters,
+/// digits, `_`, `-` and `.`, without the punctuation that ends a sentence.
+fn name_len(s: &str) -> Option<(usize, Named)> {
+    if let Some(rest) = s.strip_prefix('@') {
+        if let Some((len, pubkey)) = key_len(rest) {
+            return Some((1 + len, Named::Key(pubkey)));
+        }
+        let len = rest
+            .find(|c: char| !(c.is_alphanumeric() || "_-.".contains(c)))
+            .unwrap_or(rest.len());
+        let word = rest[..len].trim_end_matches(['.', '-']);
+        return (!word.is_empty()).then(|| (1 + word.len(), Named::At(word.to_string())));
+    }
+    key_len(s).map(|(len, pubkey)| (len, Named::Key(pubkey)))
+}
+
+/// The length of an `npub1…` key at the start of `s`, and the key.
+fn key_len(s: &str) -> Option<(usize, PublicKey)> {
+    if !s.get(..5)?.eq_ignore_ascii_case("npub1") {
+        return None;
+    }
+    let len = s
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(s.len());
+    let pubkey = PublicKey::from_bech32(&s[..len].to_ascii_lowercase()).ok()?;
+    Some((len, pubkey))
 }
 
 /// Pair up emphasis markers and turn tokens into spans. A marker that
@@ -578,7 +663,7 @@ mod tests {
     use super::*;
 
     fn spans(line: &str) -> Line {
-        super::spans(line, &mut Vec::new())
+        super::spans(line, &mut Vec::new(), false)
     }
 
     /// Mentions named by their npub's first characters, as `@npub1abcd`.
@@ -872,6 +957,47 @@ mod tests {
             format!("> é @a wrote\n```\n{la} in code\n```\r\nthanks, @b.\n`{la}`")
         );
         assert_eq!(name_mentions("no one", |_| unreachable!()), "no one");
+    }
+
+    #[test]
+    fn names_are_mentions_keys_and_at_words() {
+        let (a, b) = (key(), key());
+        let body = format!(
+            "Hi @nooga, @gavr's idea; mail a@b.com, @{} and {}.\n\
+             See nostr:{} or @. or @- and @x.y.\n\
+             > @quoted nostr:{}\n\
+             `@code {}`",
+            npub(&a),
+            npub(&b),
+            npub(&a),
+            npub(&b),
+            npub(&a)
+        );
+        let names = names(&body);
+        let got: Vec<(&str, bool, Named)> = names
+            .iter()
+            .map(|n| (&body[n.range.clone()], n.quoted, n.what.clone()))
+            .collect();
+        let (at_a, link_a, link_b) = (
+            format!("@{}", npub(&a)),
+            format!("nostr:{}", npub(&a)),
+            format!("nostr:{}", npub(&b)),
+        );
+        assert_eq!(
+            got,
+            vec![
+                ("@nooga", false, Named::At("nooga".into())),
+                ("@gavr", false, Named::At("gavr".into())),
+                (at_a.as_str(), false, Named::Key(a)),
+                (npub(&b).as_str(), false, Named::Key(b)),
+                (link_a.as_str(), false, Named::Link(a)),
+                ("@x.y", false, Named::At("x.y".into())),
+                ("@quoted", true, Named::At("quoted".into())),
+                (link_b.as_str(), true, Named::Link(b)),
+            ]
+        );
+        // Reading shows only the links as mentions.
+        assert_eq!(mentions(&body).len(), 2);
     }
 
     #[test]

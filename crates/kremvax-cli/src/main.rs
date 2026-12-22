@@ -60,8 +60,9 @@ Reading (works offline):
                               in your groups, and replies to you in any
                               group, subscribed or not
   replies                     List the replies to you: posts that answer
-                              yours, or are in threads you started, in any
-                              group. Your reading mode and mutes apply
+                              yours, are in threads you started, or mention
+                              you, in any group. Your reading mode and
+                              mutes apply
   threads GROUP [--all]       List the threads in a group. --all also lists
                               the threads you muted. ✓ marks people you
                               trust, and ✓ via bob people you trust
@@ -81,7 +82,10 @@ Writing (posts are sent at the next sync):
                               Start a new thread. --draft prints the draft
                               the editor would start from, and posts nothing
   reply POST [--file PATH | --draft]
-                              Reply to a post
+                              Reply to a post. In a post or a reply,
+                              @name mentions someone you trust and a
+                              pasted npub anyone: they are tagged, so they
+                              can find it
   delete POST [--yes]         Ask relays to delete one of your posts
   outbox                      List posts waiting to be sent
   profile                     Show your profile
@@ -811,10 +815,17 @@ async fn sync(k: &Kremvax, json: bool) -> Res {
         }
     }
     print_relays(&report.relays);
-    match report.replies.len() {
-        0 => {}
-        1 => println!("1 new reply to you. See it with `kremvax replies`."),
-        n => println!("{n} new replies to you. See them with `kremvax replies`."),
+    match (report.replies.len(), report.mentions.len()) {
+        (0, 0) => {}
+        (1, 0) => println!("1 new reply to you. See it with `kremvax replies`."),
+        (0, 1) => println!("1 new mention of you. See it with `kremvax replies`."),
+        (r, m) => println!(
+            "{}. See them with `kremvax replies`.",
+            sentence_start(&[
+                (r > 0).then(|| format!("{} to you", replies_new(r))),
+                (m > 0).then(|| format!("{} of you", plural_new(m, "mention"))),
+            ])
+        ),
     }
     if report.groups.is_empty() {
         println!("You are not subscribed to any groups, so only replies to you were fetched.");
@@ -834,8 +845,8 @@ async fn replies_to_you(k: &Kremvax, json: bool) -> Res {
     let list = &found.replies;
     if list.is_empty() {
         println!(
-            "No replies to you. Replies to your posts, and posts in threads you started, \
-             arrive at each sync, in any group."
+            "No replies to you. Replies to your posts, posts in threads you started, and \
+             posts that mention you arrive at each sync, in any group."
         );
     } else {
         println!("Replies to you: {}, {} new", list.len(), found.unread());
@@ -860,13 +871,18 @@ async fn replies_to_you(k: &Kremvax, json: bool) -> Res {
         for (r, name) in list.iter().zip(&names) {
             let pad = width - name.chars().count();
             println!(
-                "{} {}  {}  {name}{:pad$}  {:groups$}  {}",
+                "{} {}  {}  {name}{:pad$}  {:groups$}  {}{}",
                 if r.unread { '*' } else { ' ' },
                 short_id(&r.id),
                 utc_date(r.created_at),
                 "",
                 r.group.as_str(),
                 clean(&r.subject),
+                if r.mentions_you {
+                    "  (mentions you)"
+                } else {
+                    ""
+                },
             );
         }
         println!();
@@ -2025,19 +2041,43 @@ async fn write_post(
         Err(e) => Err(e.into()),
     };
     match posted {
-        Ok(event) => {
+        Ok(posted) => {
+            let event = &posted.event;
             if let Some(path) = draft_file {
                 std::fs::remove_file(path)?;
             }
             if json {
                 let thread = k.thread(&event.id).await?;
-                return print_json(&json::Posted::new(&event, &thread, reply_to));
+                return print_json(&json::Posted::new(&posted, &thread, reply_to));
             }
             println!(
                 "Posted {} {}. It will be sent at the next `kremvax sync`.",
                 short_id(&event.id),
-                describe(&event)
+                describe(event)
             );
+            if !posted.mentioned.is_empty() {
+                let names: Vec<String> = posted.mentioned.iter().map(author_name).collect();
+                println!(
+                    "Mentioned {}, who can find it once it is sent.",
+                    and_list(&names)
+                );
+            }
+            if !posted.unmatched.is_empty() {
+                let words: Vec<String> = posted
+                    .unmatched
+                    .iter()
+                    .map(|w| format!("@{}", clean(w)))
+                    .collect();
+                let (who, it) = match words.len() {
+                    1 => ("isn't anyone", "it stays"),
+                    _ => ("aren't anyone", "they stay"),
+                };
+                println!(
+                    "{} {who} you trust, so {it} as text. To mention someone you don't trust, \
+                     paste their npub.",
+                    and_list(&words)
+                );
+            }
             Ok(())
         }
         Err(e) => match draft_file {
@@ -2293,6 +2333,39 @@ fn legend<'a>(authors: impl Iterator<Item = &'a Author> + Clone) -> Vec<String> 
 /// What an event is, for messages: `thread in comp.lang.lisp: "Subject"`.
 fn describe(event: &Event) -> String {
     format!("({})", clean(&kremvax_client::view::describe_event(event)))
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// `1 new reply`, `2 new replies`.
+fn replies_new(n: usize) -> String {
+    if n == 1 {
+        "1 new reply".to_string()
+    } else {
+        format!("{n} new replies")
+    }
+}
+
+/// `1 new mention`, `2 new mentions`.
+fn plural_new(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("1 new {word}")
+    } else {
+        format!("{n} new {word}s")
+    }
+}
+
+/// The parts that are there, joined with `and`.
+fn sentence_start(parts: &[Option<String>]) -> String {
+    let parts: Vec<String> = parts.iter().flatten().cloned().collect();
+    and_list(&parts)
 }
 
 /// `1 more person`, `2 more people`.

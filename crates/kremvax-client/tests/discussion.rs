@@ -64,7 +64,7 @@ async fn two_people_hold_a_threaded_discussion_and_read_it_offline() {
         template.starts_with("Subject: Macros vs. functions\n\nbob wrote:\n> Functions first.\n")
     );
     let draft = compose::parse(&format!("{template}Agreed. Test them by expanding?\n")).unwrap();
-    let r2 = alice.post_draft(&draft, Some(&r1.id)).await.unwrap();
+    let r2 = alice.post_draft(&draft, Some(&r1.id)).await.unwrap().event;
     sync(&alice).await;
 
     // Bob answers alice, and starts a side branch with a new subject.

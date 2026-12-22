@@ -3,7 +3,7 @@
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::*;
-use kremvax_client::{Activity, Author, PublicKey, text, view};
+use kremvax_client::{Activity, Author, Posted, PublicKey, text, view};
 
 /// A color for a person, the same every time.
 pub fn person_color(pubkey: &PublicKey) -> Hsla {
@@ -203,6 +203,88 @@ pub fn replies(n: usize) -> String {
     }
 }
 
+/// What a list of replies to the user holds: `2 replies`, `1 mention`,
+/// `2 replies and 1 mention`. A mention here is a post that only
+/// mentions the user.
+pub fn replies_and_mentions(replies: usize, mentions: usize) -> String {
+    match (replies, mentions) {
+        (r, 0) => self::replies(r),
+        (0, m) => plural(m, "mention"),
+        (r, m) => format!("{} and {}", self::replies(r), plural(m, "mention")),
+    }
+}
+
+/// New posts for the user after a sync: `1 new reply to you`, `2 new
+/// mentions of you`, `1 new reply to you and 1 new mention of you`.
+pub fn new_for_you(replies: usize, mentions: usize) -> String {
+    let replies = match replies {
+        0 => None,
+        1 => Some("1 new reply to you".to_string()),
+        n => Some(format!("{n} new replies to you")),
+    };
+    let mentions = match mentions {
+        0 => None,
+        1 => Some("1 new mention of you".to_string()),
+        n => Some(format!("{n} new mentions of you")),
+    };
+    [replies, mentions]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// What became of the people a post names, for the notice after posting:
+/// whom it mentions, and the `@word`s left as text. `None` when it names
+/// nobody.
+pub fn posted_notice(posted: &Posted) -> Option<String> {
+    let mut out = String::new();
+    if !posted.mentioned.is_empty() {
+        let names: Vec<&str> = posted.mentioned.iter().map(|a| a.name.as_str()).collect();
+        out = format!(
+            "Mentioned {}, who can find the post once it is sent.",
+            and_list(&names)
+        );
+    }
+    if !posted.unmatched.is_empty() {
+        let words: Vec<String> = posted.unmatched.iter().map(|w| format!("@{w}")).collect();
+        let (who, verb) = match words.len() {
+            1 => ("isn't anyone", "stays"),
+            _ => ("aren't anyone", "stay"),
+        };
+        add_sentence(
+            &mut out,
+            &format!(
+                "{} {who} you trust, so {} as text. To mention someone you don't trust, \
+                 paste their npub.",
+                and_list(&words),
+                if words.len() == 1 {
+                    format!("it {verb}")
+                } else {
+                    format!("they {verb}")
+                }
+            ),
+        );
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[impl AsRef<str>]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.as_ref().to_string(),
+        [rest @ .., last] => format!(
+            "{} and {}",
+            rest.iter()
+                .map(|s| s.as_ref())
+                .collect::<Vec<_>>()
+                .join(", "),
+            last.as_ref()
+        ),
+    }
+}
+
 pub fn people(n: usize) -> String {
     if n == 1 {
         "1 person".to_string()
@@ -287,4 +369,58 @@ pub fn sentence(text: &str) -> String {
         out.push('.');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: GPUI's prelude has a `test` macro of its own.
+    use super::{new_for_you, posted_notice, replies_and_mentions};
+    use kremvax_client::nostr_sdk::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+    use kremvax_client::{Author, Posted};
+
+    #[test]
+    fn counts_say_replies_and_mentions() {
+        assert_eq!(replies_and_mentions(2, 0), "2 replies");
+        assert_eq!(replies_and_mentions(0, 1), "1 mention");
+        assert_eq!(replies_and_mentions(1, 2), "1 reply and 2 mentions");
+        assert_eq!(new_for_you(1, 0), "1 new reply to you");
+        assert_eq!(new_for_you(0, 2), "2 new mentions of you");
+        assert_eq!(
+            new_for_you(2, 1),
+            "2 new replies to you and 1 new mention of you"
+        );
+    }
+
+    #[test]
+    fn the_notice_after_posting_says_who_was_mentioned_and_what_stayed_text() {
+        let keys = Keys::generate();
+        let event = EventBuilder::new(Kind::TextNote, "hi")
+            .finalize(&keys)
+            .unwrap();
+        let person = |name: &str| Author {
+            name: name.to_string(),
+            ..Author::new(Keys::generate().public_key(), None)
+        };
+        let posted = |mentioned: Vec<Author>, unmatched: &[&str]| Posted {
+            event: event.clone(),
+            mentioned,
+            unmatched: unmatched.iter().map(|w| w.to_string()).collect(),
+        };
+        assert_eq!(posted_notice(&posted(vec![], &[])), None);
+        assert_eq!(
+            posted_notice(&posted(vec![person("nooga"), person("gavr")], &[])).unwrap(),
+            "Mentioned nooga and gavr, who can find the post once it is sent."
+        );
+        assert_eq!(
+            posted_notice(&posted(vec![person("nooga")], &["foo", "bar", "baz"])).unwrap(),
+            "Mentioned nooga, who can find the post once it is sent. @foo, @bar and @baz \
+             aren't anyone you trust, so they stay as text. To mention someone you don't \
+             trust, paste their npub."
+        );
+        assert_eq!(
+            posted_notice(&posted(vec![], &["foo"])).unwrap(),
+            "@foo isn't anyone you trust, so it stays as text. To mention someone you don't \
+             trust, paste their npub."
+        );
+    }
 }
