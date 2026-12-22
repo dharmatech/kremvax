@@ -207,7 +207,10 @@ Then:
 - **The thread** (right): the whole discussion as a tree. Posts are
   marked read as they scroll into view. A reply that changes the subject
   shows the new one; a deleted post keeps its place as a placeholder;
-  your own posts say "not sent yet" until a relay has them. The **⋯**
+  your own posts say "not sent yet" until a relay has them. The heart
+  on a post likes it, publicly, and clicking it again takes that back;
+  the tooltip says who likes the post. People you muted don't count, nor
+  do people you don't know when the reading mode hides them. The **⋯**
   menu on a post trusts, doesn't trust or mutes its author, or mutes
   the thread. People you trust are marked **trusted** beside their
   name, and people you trust through them **trusted via bob**, with the
@@ -324,6 +327,7 @@ kremvax threads comp.lang.lisp
 kremvax replies                            # replies to you and mentions, in any group
 kremvax show 3fa9c1d2                      # an id from the list
 kremvax reply 3fa9c1d2
+kremvax like 3fa9c1d2                      # unlike takes it back
 ```
 
 Without `--relay`, `kremvax init` starts you on two public relays,

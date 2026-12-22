@@ -25,8 +25,13 @@
 //!   newcomer's question, which Frankie (from `bad-vouch`) answers. A
 //!   reading mode collapses or hides the strangers, and the newcomer stays
 //!   because someone trusted replied to them (step 4).
+//! - `like-flood`: Rex, the troll from `bad-vouch`, posts an ad in
+//!   test.kremvax and another under Nova's question, and 2,500 new keys
+//!   like them. Frankie likes Nova's question. A reading mode that hides
+//!   people you don't know doesn't count the new keys' likes, and Frankie's
+//!   counts though the flood came after it (docs/likes.md).
 //!
-//! The named people in `chain`, `bad-vouch` and `flood` have the same keys
+//! The named people in `chain`, `bad-vouch`, `flood` and `like-flood` have the same keys
 //! every time (made from their names), so one scenario can answer as
 //! someone from another: the flood's Frankie is the one you trusted in
 //! `bad-vouch`. Anyone who reads this file can sign as them, which is fine
@@ -42,7 +47,9 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use kremvax_client::kremvax_core::{GroupName, Post, classify, display_subject, reply, thread};
+use kremvax_client::kremvax_core::{
+    GroupName, Post, classify, display_subject, like, reply, thread,
+};
 use nostr_sdk::prelude::*;
 
 const MINUTE: u64 = 60;
@@ -66,6 +73,9 @@ Scenarios:
                  the threads already on the relay. Nova, a newcomer, asks a
                  question and Frankie answers: trust Frankie and change the
                  reading mode.
+  like-flood     2,500 new keys like the ads that Rex posts in
+                 test.kremvax, and Frankie likes Nova's question: trust
+                 Frankie and change the reading mode.
 
 RELAY defaults to ws://127.0.0.1:7777 and must be on this machine.";
 
@@ -129,6 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "chain" => chain(&client, &url).await?,
         "bad-vouch" => bad_vouch(&client, &url).await?,
         "flood" => flood(&client, &url).await?,
+        "like-flood" => like_flood(&client, &url).await?,
         other => {
             eprintln!("sample-bad-actors: no scenario {other:?}\n\n{USAGE}");
             std::process::exit(2);
@@ -925,4 +936,93 @@ fn parent_age(event: &Event) -> u64 {
     Timestamp::now()
         .as_secs()
         .saturating_sub(event.created_at.as_secs())
+}
+
+/// How many new keys like Rex's thread, and his reply to Nova. Together
+/// they are more than a sync takes (`SyncOptions::max_reactions`).
+const LIKES_ON_THREAD: usize = 2_200;
+const LIKES_ON_REPLY: usize = 300;
+
+async fn like_flood(client: &Client, url: &RelayUrl) -> Result<(), Box<dyn std::error::Error>> {
+    use futures::StreamExt;
+
+    let group = group("test.kremvax");
+    let frankie = Person::new("Frankie", "Friendly, and quick to vouch.");
+    let nova = Person::new("Nova", "New to Emacs, and to Kremvax.");
+    let rex = Person::new("Rex", "Deals, and opinions about your editor.");
+
+    let ad = aged(
+        thread(
+            &group,
+            "Best deal of the year",
+            "Everyone loves it: just look at the likes. https://flood.example/deal",
+        ),
+        &rex.keys,
+        95 * MINUTE,
+    );
+    let question = aged(
+        thread(
+            &group,
+            "Which Emacs manual do I read first?",
+            "There's the Emacs manual, the Emacs Lisp Introduction and the Elisp \
+             reference. Where did you start?",
+        ),
+        &nova.keys,
+        94 * MINUTE,
+    );
+    let reply = aged(
+        reply(
+            &question,
+            &question,
+            "None of them. Buy my course: https://flood.example/course",
+            None,
+            None,
+        )?,
+        &rex.keys,
+        93 * MINUTE,
+    );
+    let mut dice = Dice(0x6b72_656d_6c69_6b65);
+    let mut events = vec![
+        nova.profile(3 * 60 * MINUTE),
+        rex.profile(3 * 60 * MINUTE),
+        frankie.profile(3 * 60 * MINUTE),
+        ad.clone(),
+        question.clone(),
+        reply.clone(),
+        // Before all the others.
+        aged(like(&question, None), &frankie.keys, 90 * MINUTE),
+    ];
+    for i in 0..LIKES_ON_THREAD + LIKES_ON_REPLY {
+        let post = if i < LIKES_ON_THREAD { &ad } else { &reply };
+        let ago = MINUTE + dice.below(80 * 60) as u64;
+        events.push(aged(like(post, None), &Keys::generate(), ago));
+    }
+    // Several at a time: one by one, waiting for each answer takes long.
+    let parts: Vec<&[Event]> = events.chunks(events.len().div_ceil(16)).collect();
+    let sent: usize = futures::stream::iter(parts)
+        .map(|part| send_all(client, url, part))
+        .buffer_unordered(16)
+        .collect::<Vec<usize>>()
+        .await
+        .into_iter()
+        .sum();
+
+    println!(
+        "Sent {sent} of {} events to {url}: Rex's ad in {group}, which {LIKES_ON_THREAD} new \
+         keys like; Nova's question, which Frankie likes; and Rex's ad under it, which \
+         {LIKES_ON_REPLY} more new keys like.",
+        events.len()
+    );
+    println!("Frankie is {}.", frankie.npub());
+    println!();
+    println!("Subscribe, trust Frankie by key, and sync:");
+    println!("  kremvax subscribe {group}");
+    println!("  kremvax trust {}", frankie.npub());
+    println!("  kremvax sync");
+    println!("Everyone's likes count at first. Leave out those of people you don't know:");
+    println!("  kremvax show {}", ad.id.to_hex());
+    println!("  kremvax reading-mode collapse");
+    println!("  kremvax show {}", ad.id.to_hex());
+    println!("  kremvax show {}", question.id.to_hex());
+    Ok(())
 }

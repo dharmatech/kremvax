@@ -3,7 +3,7 @@
 //! All reading happens here, so it works offline. The same filters used
 //! with relays (spec section 6) work against the store.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use kremvax_core::GroupName;
@@ -52,6 +52,13 @@ pub fn deletions_filter(ids: &[EventId]) -> Filter {
     Filter::new()
         .kind(Kind::EventDeletion)
         .events(ids.iter().copied())
+}
+
+/// Reactions (NIP-25) to any of the given posts.
+pub fn reactions_filter(posts: &[EventId]) -> Filter {
+    Filter::new()
+        .kind(Kind::Reaction)
+        .events(posts.iter().copied())
 }
 
 /// Profiles of the given people.
@@ -187,6 +194,23 @@ impl Store {
             }
         }
         Ok(newest)
+    }
+
+    /// Every stored reaction (kind 7). As with [`Store::comments`], going
+    /// through them all once is quicker than asking for a thread's by the
+    /// ids of its posts.
+    pub async fn reactions(&self) -> Result<Vec<Event>> {
+        self.query(Filter::new().kind(Kind::Reaction)).await
+    }
+
+    /// What each stored deletion request asks to delete, with who asks. A
+    /// request counts only for its author's own events.
+    pub async fn deletion_requests(&self) -> Result<HashSet<(PublicKey, EventId)>> {
+        let requests = self.query(Filter::new().kind(Kind::EventDeletion)).await?;
+        Ok(requests
+            .iter()
+            .flat_map(|r| r.tags.event_ids().map(|id| (r.pubkey, id)))
+            .collect())
     }
 
     /// Every stored comment (kind 1111), to look up short ids, or to pick

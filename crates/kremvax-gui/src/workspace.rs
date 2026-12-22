@@ -17,7 +17,12 @@
 //! few groups the user subscribes to; opening one shows its thread as a
 //! peek does.
 //!
-//! Each post has a menu for trusting, not trusting or muting its author,
+//! Each post has a heart that likes it, filled while the user does, with
+//! how many people like it, named in a tooltip. Likes count for the people
+//! whose posts the thread would show: not for muted people, nor for people
+//! the reading mode hides. A like is public, and sent like a post.
+//!
+//! Each post also has a menu for trusting, not trusting or muting its author,
 //! or muting the thread. People you trust are marked "trusted" beside
 //! their name, and people you trust through others "trusted via NAME",
 //! with the whole path in a tooltip; people you chose not to trust are
@@ -72,6 +77,9 @@ const AUTO_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
 const INDENT: f32 = 20.0;
 /// Widest a post's text gets, for comfortable reading.
 const MAX_BODY_WIDTH: f32 = 760.0;
+/// Height of the line with a post's author, which its buttons are centered
+/// on.
+const NAME_LINE: f32 = 26.0;
 /// Height of a row in the thread list.
 const THREAD_ROW: f32 = 30.0;
 /// Posts written in this many days count as recent in Browse.
@@ -87,8 +95,8 @@ const GROUPS_MIN_WIDTH: f32 = 220.0;
 /// The thread list's From, Replies and Latest columns take 310 of this,
 /// leaving the subject some room.
 const THREADS_MIN_WIDTH: f32 = 380.0;
-/// Room for a post's header line: picture, name, date, "new", Reply and
-/// the menu.
+/// Room for a post's header line: picture, name, date, "new", likes, Reply
+/// and the menu.
 const THREAD_MIN_WIDTH: f32 = 300.0;
 
 pub struct Workspace {
@@ -918,6 +926,36 @@ impl Workspace {
                         this.trust_changed(cx);
                     } else {
                         this.marks_changed(cx);
+                    }
+                }
+                Err(e) => this.report(e, cx),
+            },
+        );
+        task.detach();
+    }
+
+    /// Like a post (`on`), or take that back, then redraw its thread and
+    /// send it if syncing on its own, as after a post. No notice: the
+    /// heart says it.
+    fn set_like(&mut self, id: EventId, on: bool, cx: &mut Context<Self>) {
+        let task = self.backend.run(
+            cx,
+            move |k| async move {
+                if on {
+                    k.like(&id).await
+                } else {
+                    k.unlike(&id).await
+                }
+            },
+            |this, result, cx| match result {
+                Ok(_) => {
+                    if let Some(open) = &this.open {
+                        let id = open.view.id;
+                        this.open_thread(id, cx);
+                    }
+                    this.refresh_outbox(cx);
+                    if this.backend.kremvax().auto_sync() {
+                        this.start_sync(cx);
                     }
                 }
                 Err(e) => this.report(e, cx),
@@ -2715,7 +2753,11 @@ fn render_post(
         row.color
     };
 
+    // Who, when and the tags wrap where there is little room. The buttons
+    // beside them don't, so they are always in one place.
     let mut meta = h_flex()
+        .flex_1()
+        .min_w_0()
         .gap_2()
         .items_center()
         .flex_wrap()
@@ -2766,10 +2808,10 @@ fn render_post(
     if post.hidden {
         meta = meta.child(ui::tag("unknown", theme.muted_foreground));
     }
-    meta = meta.child(div().flex_1());
+    let mut buttons = h_flex().flex_none().h(px(NAME_LINE)).gap_2().items_center();
     if post.muted {
         let (workspace, id) = (workspace.clone(), post.id);
-        meta = meta.child(
+        buttons = buttons.child(
             Button::new(SharedString::from(format!("reveal-{}", post.id.to_hex())))
                 .ghost()
                 .xsmall()
@@ -2780,9 +2822,10 @@ fn render_post(
         );
     }
     if !stub {
+        buttons = buttons.children(likes(post, workspace, cx));
         let workspace = workspace.clone();
         let (id, author) = (post.id, post.author.name.clone());
-        meta = meta.child(
+        buttons = buttons.child(
             Button::new(SharedString::from(format!("reply-{}", post.id.to_hex())))
                 .ghost()
                 .xsmall()
@@ -2793,7 +2836,7 @@ fn render_post(
                 }),
         );
     }
-    meta = meta.child(post_menu(post, thread, workspace));
+    buttons = buttons.child(post_menu(post, thread, workspace));
 
     let body = match &row.markdown {
         _ if stub => div()
@@ -2846,10 +2889,56 @@ fn render_post(
         .gap_1()
         .pt_2()
         .pb_3()
-        .child(meta)
+        .child(h_flex().gap_2().items_start().child(meta).child(buttons))
         .child(body);
 
     indented(post.depth, content, cx).into_any_element()
+}
+
+/// A post's likes: a heart that likes the post or takes that back, filled
+/// while the user likes it, and how many people do, who are named in the
+/// tooltip. On the user's own posts it is only a count, once someone likes
+/// them, and a deleted post has none.
+fn likes(post: &PostView, workspace: &WeakEntity<Workspace>, cx: &App) -> Option<AnyElement> {
+    if post.deleted() {
+        return None;
+    }
+    let theme = cx.theme();
+    let likes = &post.likes;
+    let tip = ui::likes_tip(likes);
+    let id = SharedString::from(format!("like-{}", post.id.to_hex()));
+    if post.mine {
+        let tip = tip?;
+        return Some(
+            h_flex()
+                .id(id)
+                .flex_none()
+                .gap_1()
+                .px_1()
+                .items_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(ui::heart(false).xsmall())
+                .child(likes.count.to_string())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element(),
+        );
+    }
+    let (workspace, post, on) = (workspace.clone(), post.id, !likes.mine);
+    let heart = ui::heart(likes.mine).when(likes.mine, |heart| heart.text_color(theme.red));
+    Some(
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .icon(heart)
+            .when(likes.count > 0, |b| b.label(likes.count.to_string()))
+            .accessibility_label(if on { "Like" } else { "Take back your like" })
+            .tooltip(tip.unwrap_or_else(|| "Like this post".to_string()))
+            .on_click(move |_, _, cx| {
+                let _ = workspace.update(cx, |this, cx| this.set_like(post, on, cx));
+            })
+            .into_any_element(),
+    )
 }
 
 /// How `post`'s text shows a mention of `pubkey`.

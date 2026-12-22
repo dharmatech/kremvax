@@ -479,7 +479,7 @@ fn last_of_siblings(depths: &[usize]) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::{Author, PostView, ThreadView};
+    use crate::view::{Author, Likes, PostView, ThreadView};
     use kremvax_core::{GroupName, ThreadTree, reply, thread};
 
     /// A thread view of this tree, everyone shown, in `mode`:
@@ -534,6 +534,7 @@ mod tests {
                 muted: false,
                 hidden: false,
                 mentions: Vec::new(),
+                likes: Likes::default(),
             })
             .collect();
         ThreadView {

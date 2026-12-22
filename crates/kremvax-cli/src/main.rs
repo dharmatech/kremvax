@@ -14,7 +14,7 @@ use std::process::{Command, ExitCode};
 use kremvax_client::nostr_sdk::prelude::{PublicKey, ToBech32};
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
-    Activity, Author, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Mute, Muted,
+    Activity, Author, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Likes, Mute, Muted,
     MutedEntry, Paths, ProfileUpdate, ReadingMode, RelayReport, ScanReport, Shown, ThreadView,
     compose, config, trust,
 };
@@ -86,6 +86,11 @@ Writing (posts are sent at the next sync):
                               @name mentions someone you trust and a
                               pasted npub anyone: they are tagged, so they
                               can find it
+  like POST                   Like a post. Likes are public. `show` counts
+                              the likes of the people whose posts it would
+                              show you: not those you muted, nor people your
+                              reading mode hides
+  unlike POST                 Take back your like
   delete POST [--yes]         Ask relays to delete one of your posts
   outbox                      List posts waiting to be sent
   profile                     Show your profile
@@ -569,6 +574,10 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
             let yes = take_flag(&mut args, "--yes");
             let [id] = positional(args, ["post id"])?;
             delete(&k, &id, yes, json).await?;
+        }
+        "like" | "unlike" => {
+            let [id] = positional(args, ["post id"])?;
+            like(&k, command == "like", &id, json).await?;
         }
         "outbox" => {
             positional(args, [])?;
@@ -1426,10 +1435,13 @@ fn render_thread(view: &ThreadView, all: bool) -> String {
                 .for_each(|l| text(&clean(l))),
             None => text("(deleted by its author)"),
         }
+        if let Some(likes) = likes_line(&post.likes) {
+            text(&likes);
+        }
         text("");
     }
-    // The people shown: who wrote the posts, and whom the texts shown
-    // mention.
+    // The people shown: who wrote the posts, whom the texts shown mention,
+    // and who is named as liking them.
     let shown = lines
         .iter()
         .filter_map(|l| match l.shown {
@@ -1437,17 +1449,52 @@ fn render_thread(view: &ThreadView, all: bool) -> String {
             Shown::Hidden(_) => None,
         })
         .flat_map(move |p| {
-            let mentions = if p.muted && !all {
-                &[][..]
+            let (mentions, likers) = if p.muted && !all {
+                (&[][..], Vec::new())
             } else {
-                &p.mentions[..]
+                (&p.mentions[..], p.likes.named(LIKERS_SHOWN).0)
             };
-            std::iter::once(&p.author).chain(mentions.iter().map(|m| &m.person))
+            std::iter::once(&p.author)
+                .chain(mentions.iter().map(|m| &m.person))
+                .chain(likers)
         });
     for line in legend(shown) {
         let _ = writeln!(out, "{line}");
     }
     out
+}
+
+/// How many people a post's line of likes names.
+const LIKERS_SHOWN: usize = 3;
+
+/// Who likes a post: `♥ 5: you, alice ✓, bob and 2 more`. `None` when
+/// nobody does. When some likes don't count, it says so.
+fn likes_line(likes: &Likes) -> Option<String> {
+    let left_out = likes.left_out();
+    if likes.count == 0 && left_out.is_none() {
+        return None;
+    }
+    let mut out = format!("♥ {}", likes.count);
+    let (named, others) = likes.named(LIKERS_SHOWN);
+    let mut names: Vec<String> = named
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| match (i, likes.mine) {
+            // The user comes first.
+            (0, true) => "you".to_string(),
+            _ => author_name(a),
+        })
+        .collect();
+    if others > 0 && !names.is_empty() {
+        names.push(format!("{others} more"));
+    }
+    if !names.is_empty() {
+        let _ = write!(out, ": {}", and_list(&names));
+    }
+    if let Some(left_out) = left_out {
+        let _ = write!(out, " (not counting {left_out})");
+    }
+    Some(out)
 }
 
 /// `1 post from someone you don't know`, `2 posts from people you don't
@@ -2188,6 +2235,45 @@ async fn delete(k: &Kremvax, id: &str, yes: bool, json: bool) -> Res {
     Ok(())
 }
 
+/// Like a post (`on`), or take that back.
+async fn like(k: &Kremvax, on: bool, id: &str, json: bool) -> Res {
+    let id = k.resolve(id).await?;
+    let view = k.thread(&id).await?;
+    let changed = if on {
+        k.like(&id).await?
+    } else {
+        k.unlike(&id).await?
+    };
+    if json {
+        let after = k.thread(&id).await?;
+        return print_json(&json::LikeChange::new(&id, changed, &after));
+    }
+    let whose = view
+        .posts
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| clean(&p.author.name))
+        .unwrap_or_default();
+    let what = format!(
+        "{} by {whose} in \"{}\"",
+        short_id(&id),
+        clean(&view.subject)
+    );
+    match (on, changed) {
+        (true, true) => println!(
+            "You like {what}. Likes are public: this one goes to relays at the next \
+             `kremvax sync`."
+        ),
+        (true, false) => println!("You already like {what}."),
+        (false, true) => println!(
+            "You no longer like {what}. The request to delete your like goes to relays at \
+             the next `kremvax sync`."
+        ),
+        (false, false) => println!("You don't like {what}, so nothing changed."),
+    }
+    Ok(())
+}
+
 fn outbox(k: &Kremvax, json: bool) -> Res {
     let entries = k.outbox()?;
     if json {
@@ -2569,6 +2655,7 @@ mod tests {
             muted,
             hidden: false,
             mentions: Vec::new(),
+            likes: Likes::default(),
         };
         let mut view = ThreadView {
             id: EventId::from_byte_array([1; 32]),
@@ -2656,6 +2743,7 @@ mod tests {
                 muted: false,
                 hidden: false,
                 mentions,
+                likes: Likes::default(),
             }],
             muted: None,
             mode: ReadingMode::Everyone,
@@ -2671,6 +2759,60 @@ mod tests {
             "✓ marks people you trust.\n\
              ! has the name of someone you trust, but not their key: perhaps a copy.\n"
         ));
+    }
+
+    #[test]
+    fn likes_name_a_few_people_and_what_doesnt_count() {
+        let person = |name: &str, trusted: bool| Author {
+            name: name.to_string(),
+            trusted,
+            ..Author::new(
+                kremvax_client::nostr_sdk::prelude::Keys::generate().public_key(),
+                None,
+            )
+        };
+        let alice = person("alice", true);
+        let line = |likes: &Likes| likes_line(likes).unwrap();
+        assert_eq!(likes_line(&Likes::default()), None);
+        let mut likes = Likes {
+            count: 1,
+            people: vec![alice.clone()],
+            ..Likes::default()
+        };
+        assert_eq!(line(&likes), "♥ 1: alice ✓");
+        likes = Likes {
+            count: 12,
+            mine: true,
+            people: ["me", "alice", "bob", "carol"]
+                .iter()
+                .map(|n| person(n, *n == "alice"))
+                .collect(),
+            ..Likes::default()
+        };
+        assert_eq!(line(&likes), "♥ 12: you, alice ✓, bob and 9 more");
+        likes.unknown = 950;
+        likes.muted = 1;
+        assert_eq!(
+            line(&likes),
+            "♥ 12: you, alice ✓, bob and 9 more (not counting 950 from people you don't \
+             know and 1 from someone you muted)"
+        );
+        likes = Likes {
+            unknown: 1,
+            ..Likes::default()
+        };
+        assert_eq!(
+            line(&likes),
+            "♥ 0 (not counting 1 from someone you don't know)"
+        );
+        // Keys without a name are only counted.
+        let key = Author::new(alice.pubkey, None);
+        likes = Likes {
+            count: 1_755,
+            people: vec![key; 10],
+            ..Likes::default()
+        };
+        assert_eq!(line(&likes), "♥ 1755");
     }
 
     #[test]
@@ -2697,6 +2839,7 @@ mod tests {
             muted: false,
             hidden,
             mentions: Vec::new(),
+            likes: Likes::default(),
         };
         let mut view = ThreadView {
             id: EventId::from_byte_array([1; 32]),

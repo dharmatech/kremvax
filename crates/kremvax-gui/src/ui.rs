@@ -1,9 +1,9 @@
 //! Small drawing helpers shared by the screens.
 
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
-use gpui_kit::component::{ActiveTheme, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
 use gpui_kit::*;
-use kremvax_client::{Activity, Author, Posted, PublicKey, text, view};
+use kremvax_client::{Activity, Author, Likes, Posted, PublicKey, text, view};
 
 /// A color for a person, the same every time.
 pub fn person_color(pubkey: &PublicKey) -> Hsla {
@@ -234,6 +234,53 @@ pub fn new_for_you(replies: usize, mentions: usize) -> String {
         .join(" and ")
 }
 
+/// A heart: an outline, or filled for a post the user likes.
+pub fn heart(filled: bool) -> Icon {
+    // Lucide's heart, whose set has no filled one.
+    const FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"/></svg>"#;
+    if filled {
+        Icon::empty().data(FILLED)
+    } else {
+        Icon::new(IconName::Heart)
+    }
+}
+
+/// The most people a tooltip names as liking a post.
+const LIKERS_SHOWN: usize = 5;
+
+/// Who likes a post, for a tooltip: `You, Alan Kay ✓ and 3 others like
+/// this.`, and on a line of its own, what isn't counted: `Not counted: 950
+/// from people you don't know.` `None` when there is neither.
+pub fn likes_tip(likes: &Likes) -> Option<String> {
+    let (named, others) = likes.named(LIKERS_SHOWN);
+    let mut names: Vec<String> = named
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| match (i, likes.mine) {
+            // The user comes first.
+            (0, true) => "You".to_string(),
+            _ if a.trusted => format!("{} ✓", a.name),
+            _ => a.name.clone(),
+        })
+        .collect();
+    match (others, names.is_empty()) {
+        (0, _) => {}
+        (n, true) => names.push(people(n)),
+        (1, false) => names.push("1 other".to_string()),
+        (n, false) => names.push(format!("{n} others")),
+    }
+    let mut lines = Vec::new();
+    match likes.count {
+        0 => {}
+        1 if !likes.mine => lines.push(format!("{} likes this.", and_list(&names))),
+        _ => lines.push(format!("{} like this.", and_list(&names))),
+    }
+    if let Some(left_out) = likes.left_out() {
+        lines.push(format!("Not counted: {left_out}."));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// What became of the people a post names, for the notice after posting:
 /// whom it mentions, and the `@word`s left as text. `None` when it names
 /// nobody.
@@ -374,9 +421,9 @@ pub fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's prelude has a `test` macro of its own.
-    use super::{new_for_you, posted_notice, replies_and_mentions};
+    use super::{likes_tip, new_for_you, posted_notice, replies_and_mentions};
     use kremvax_client::nostr_sdk::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
-    use kremvax_client::{Author, Posted};
+    use kremvax_client::{Author, Likes, Posted};
 
     #[test]
     fn counts_say_replies_and_mentions() {
@@ -422,5 +469,45 @@ mod tests {
             "@foo isn't anyone you trust, so it stays as text. To mention someone you don't \
              trust, paste their npub."
         );
+    }
+
+    #[test]
+    fn a_tooltip_says_who_likes_a_post() {
+        let person = |name: &str, trusted: bool| Author {
+            name: name.to_string(),
+            trusted,
+            ..Author::new(Keys::generate().public_key(), None)
+        };
+        let tip = |likes: &Likes| likes_tip(likes).unwrap();
+        assert_eq!(likes_tip(&Likes::default()), None);
+        let mut likes = Likes {
+            count: 1,
+            people: vec![person("Alan Kay", true)],
+            ..Likes::default()
+        };
+        assert_eq!(tip(&likes), "Alan Kay ✓ likes this.");
+        likes.mine = true;
+        assert_eq!(tip(&likes), "You like this.");
+        likes.count = 5;
+        likes.people.push(person("nooga", false));
+        assert_eq!(tip(&likes), "You, nooga and 3 others like this.");
+        likes.unknown = 950;
+        assert_eq!(
+            tip(&likes),
+            "You, nooga and 3 others like this.\nNot counted: 950 from people you don't know."
+        );
+        likes = Likes {
+            muted: 1,
+            ..Likes::default()
+        };
+        assert_eq!(tip(&likes), "Not counted: 1 from someone you muted.");
+        // Keys without a name are only counted.
+        let key = Author::new(Keys::generate().public_key(), None);
+        likes = Likes {
+            count: 1_755,
+            people: vec![key; 10],
+            ..Likes::default()
+        };
+        assert_eq!(tip(&likes), "1755 people like this.");
     }
 }
