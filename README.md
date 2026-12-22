@@ -173,8 +173,9 @@ relays listed, so you can check it is yours before anything is saved.
 Then:
 
 - **Replies to you** (top left) lists the threads where someone answered
-  one of your posts, or posted in a thread you started, in any group,
-  whether you subscribe to it or not, with how many you haven't read.
+  one of your posts, posted in a thread you started, or mentioned you, in
+  any group, whether you subscribe to it or not, with how many you
+  haven't read.
   Opening one shows the whole thread. Your reading mode and mutes apply
   to them, since anyone can tag you.
 - **Groups** (left): **Subscribed** lists your groups; subscribe by
@@ -320,7 +321,7 @@ kremvax subscribe comp.lang.lisp
 kremvax post comp.lang.lisp                # opens your editor
 kremvax sync                               # sends your post, fetches new ones
 kremvax threads comp.lang.lisp
-kremvax replies                            # replies to you, in any group
+kremvax replies                            # replies to you and mentions, in any group
 kremvax show 3fa9c1d2                      # an id from the list
 kremvax reply 3fa9c1d2
 ```
@@ -352,9 +353,9 @@ under it. `kremvax browse comp` shows only the branch under `comp`, and
 before you subscribe. Scanning only reads; it never sends your outbox.
 
 You don't need to subscribe to a group to hear back from it. Whatever
-you subscribe to, `sync` also fetches the replies to your posts and the
-new posts in threads you started, in any group, and says how many are
-new. `kremvax replies` lists them, newest first, with `*` on the ones
+you subscribe to, `sync` also fetches the replies to your posts, the
+new posts in threads you started, and posts that mention you, in any
+group, and says how many are new. `kremvax replies` lists them, newest first, with `*` on the ones
 you haven't read; `kremvax show ID` shows one in its thread. A group
 you only looked into isn't otherwise kept up to date: `browse GROUP
 --scan` looks again.

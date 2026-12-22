@@ -75,8 +75,10 @@ first subscribed group.
 
 Above the Subscribed/Browse switch, **Replies to you** draws
 `Kremvax::replies_to_you` (`RepliesToYou`): the threads where someone
-answered one of your posts, or posted in a thread you started, in any
-group, with how many of those replies are unread. Sync fetches them
+answered one of your posts, posted in a thread you started, or mentioned
+you outside a quote (issue #7), in any group, with how many of those
+posts are unread. The header counts replies and mentions apart: a
+mention there is a post that only mentions you. Sync fetches them
 whatever you subscribe to (issue #1: someone who posted in a group they
 only looked into from Browse never saw the answer). Selecting it shows
 those threads in the middle column, the one with the newest reply to
@@ -86,9 +88,19 @@ read. Mutes and the reading mode apply, so the header counts what they
 leave out. It stays selected when switching between Subscribed and
 Browse; choosing a group leaves it.
 
-The status line says what the last sync covered: new replies to you,
-and nothing new in your groups, or, with no subscriptions, that only
-replies to you were fetched.
+The status line says what the last sync covered: new replies to you and
+new mentions of you, and nothing new in your groups, or, with no
+subscriptions, that only replies to you were fetched.
+
+### Writing mentions
+
+The compose form's hint says that `@name` mentions someone you trust and
+a pasted npub anyone. Posting writes the mentions in the library
+(`Kremvax::post_draft`, spec section 4.4). An `@name` that two people
+you trust go by, equally near, stops the post with the library's
+message under the form, naming both keys. After posting, a notice says
+whom the post mentioned, and, as a warning, which `@words` named nobody
+you trust and stayed text.
 
 ## Runtime bridge
 
@@ -248,7 +260,12 @@ checked with a thread that mentions a trusted nooga, a copy with the same
 name, a key with no profile, nooga again in a quote, and a link in code:
 `@nooga ✓` (the check mark comes from a fallback font, which works),
 `@nooga (not the nooga you trust)`, a short npub, and the code as typed,
-with the tooltips over each.
+with the tooltips over each. Writing them was checked with four
+identities: a reply from the compose form naming two trusted people and
+one nobody trusts (the amber notice, the links in the posted reply), the
+mention arriving in a window subscribed to nothing (status line, count,
+"1 mention in 1 thread"), and `@nooga` once two trusted people go by
+nooga (the red message under the form, nothing posted).
 
 ## GPUI Kit notes from Phase 2
 

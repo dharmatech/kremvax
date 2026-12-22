@@ -107,8 +107,14 @@ pub struct SyncReport {
     pub groups: Vec<GroupName>,
     /// Replies to the user stored for the first time, newest first: those
     /// [`Kremvax::replies_to_you`] lists, so not the user's own posts, nor
-    /// those muted or hidden by the reading mode.
+    /// those muted or hidden by the reading mode, and not those that only
+    /// mention the user.
     pub replies: Vec<EventId>,
+    /// Posts stored for the first time that only mention the user
+    /// ([`ReplyToYou::only_mentions`](crate::ReplyToYou::only_mentions)),
+    /// newest first. A reply to the user that also mentions them is in
+    /// `replies`.
+    pub mentions: Vec<EventId>,
     /// One entry per configured relay, in config order.
     pub relays: Vec<RelayReport>,
 }
@@ -297,14 +303,15 @@ impl Kremvax {
             .await?;
         // Last, once the trust lists that decide what the reading mode
         // shows are in.
-        report.replies = self
+        let (mentions, replies): (Vec<_>, Vec<_>) = self
             .replies_to_you()
             .await?
             .replies
-            .iter()
-            .map(|r| r.id)
-            .filter(|id| found.posts.contains(id))
-            .collect();
+            .into_iter()
+            .filter(|r| found.posts.contains(&r.id))
+            .partition(|r| r.only_mentions());
+        report.replies = replies.iter().map(|r| r.id).collect();
+        report.mentions = mentions.iter().map(|r| r.id).collect();
         Ok(())
     }
 

@@ -13,6 +13,7 @@ pub mod config;
 mod error;
 mod explore;
 pub mod identity;
+mod mention;
 pub mod mute;
 pub mod paths;
 pub mod reading;
@@ -47,8 +48,8 @@ pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport, lookup_profile};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{
-    Author, BrowseList, GroupSummary, Mention, PostView, RepliesToYou, ReplyToYou, ThreadSummary,
-    ThreadView, Voucher,
+    Author, BrowseList, GroupSummary, Mention, PostView, Posted, RepliesToYou, ReplyToYou,
+    ThreadSummary, ThreadView, Voucher,
 };
 
 use crate::mute::Mutes;
@@ -724,27 +725,44 @@ impl Kremvax {
     }
 
     /// Start a new thread. It is signed, stored locally (so it shows at
-    /// once), marked read, and queued for the next sync.
+    /// once), marked read, and queued for the next sync. Its mentions are
+    /// written as [`Kremvax::post_draft`] says.
     pub async fn post_thread(&self, group: &GroupName, subject: &str, body: &str) -> Result<Event> {
+        Ok(self.write_thread(group, subject, body).await?.event)
+    }
+
+    async fn write_thread(&self, group: &GroupName, subject: &str, body: &str) -> Result<Posted> {
         let subject = subject.trim();
         if subject.is_empty() {
             return Err(DraftError::EmptySubject.into());
         }
         compose::check_subject(subject)?;
-        let body = check_body(body)?;
-        let event = kremvax_core::thread(group, subject, body).finalize(&self.keys)?;
+        let written = self.write_mentions(check_body(body)?).await?;
+        let event = kremvax_core::thread(group, subject, &written.body)
+            .tags(written.mentioned.iter().map(|pk| Tag::public_key(*pk)))
+            .finalize(&self.keys)?;
         self.publish_locally(&event).await?;
-        Ok(event)
+        self.posted(event, written).await
     }
 
     /// Reply to `parent`. `subject` changes the subject; `None`, an empty
-    /// subject or the parent's own subject keeps the parent's.
+    /// subject or the parent's own subject keeps the parent's. Its
+    /// mentions are written as [`Kremvax::post_draft`] says.
     pub async fn post_reply(
         &self,
         parent: &EventId,
         subject: Option<&str>,
         body: &str,
     ) -> Result<Event> {
+        Ok(self.write_reply(parent, subject, body).await?.event)
+    }
+
+    async fn write_reply(
+        &self,
+        parent: &EventId,
+        subject: Option<&str>,
+        body: &str,
+    ) -> Result<Posted> {
         let body = check_body(body)?;
         let parent_event = self
             .store
@@ -761,23 +779,52 @@ impl Kremvax {
         if let Some(s) = subject {
             compose::check_subject(s)?;
         }
+        let written = self.write_mentions(body).await?;
+        // The parent's author is tagged already, as the reply's `p`.
+        let tags = written
+            .mentioned
+            .iter()
+            .filter(|pk| **pk != parent_event.pubkey)
+            .map(|pk| Tag::public_key(*pk));
         // No relay hint: the store does not record where events were seen.
-        let event = kremvax_core::reply(&root, &parent_event, body, subject, None)
+        let event = kremvax_core::reply(&root, &parent_event, &written.body, subject, None)
             .map_err(|e| Error::Nostr(e.to_string()))?
+            .tags(tags)
             .finalize(&self.keys)?;
         self.publish_locally(&event).await?;
-        Ok(event)
+        self.posted(event, written).await
+    }
+
+    /// What became of a post's mentions, for the caller to say.
+    async fn posted(&self, event: Event, written: mention::Written) -> Result<Posted> {
+        let names = self.authors(written.mentioned.iter().copied()).await?;
+        Ok(Posted {
+            event,
+            mentioned: written
+                .mentioned
+                .iter()
+                .map(|pk| names[pk].clone())
+                .collect(),
+            unmatched: written.unmatched,
+        })
     }
 
     /// Post a parsed draft: a new thread if it has a `Group:` header and
     /// `reply_to` is `None`, otherwise a reply.
-    pub async fn post_draft(&self, draft: &Draft, reply_to: Option<&EventId>) -> Result<Event> {
+    ///
+    /// Each `@word` outside code and quotes that names someone the user
+    /// trusts becomes a mention, and so does a key typed or pasted; the
+    /// people mentioned are tagged, so they can find the post (see the
+    /// `mention` module). An `@word` that names nobody the user trusts is
+    /// left as text, and one that names several of them, equally near,
+    /// stops the post.
+    pub async fn post_draft(&self, draft: &Draft, reply_to: Option<&EventId>) -> Result<Posted> {
         match reply_to {
             Some(parent) => {
                 if draft.group.as_deref().is_some_and(|g| !g.is_empty()) {
                     return Err(DraftError::GroupInReply.into());
                 }
-                self.post_reply(parent, draft.subject.as_deref(), &draft.body)
+                self.write_reply(parent, draft.subject.as_deref(), &draft.body)
                     .await
             }
             None => {
@@ -787,7 +834,7 @@ impl Kremvax {
                     .filter(|g| !g.trim().is_empty())
                     .ok_or(DraftError::MissingGroup)?;
                 let group = GroupName::parse(group)?;
-                self.post_thread(&group, draft.subject.as_deref().unwrap_or(""), &draft.body)
+                self.write_thread(&group, draft.subject.as_deref().unwrap_or(""), &draft.body)
                     .await
             }
         }

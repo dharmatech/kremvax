@@ -245,6 +245,26 @@ Mentions and references use NIP-21 `nostr:` URIs:
 - To cite another post, write `nostr:nevent1...` in the text and add a `q`
   tag, as NIP-22 describes.
 
+Kremvax reads `nostr:nprofile1...` mentions too, and shows every mention
+by the name the reader's own store gives the key, never by text around
+the link. When writing (issue #7):
+
+- An `@word` outside code and quotes is looked up among the people the
+  writer trusts, directly or through others, by display name or name
+  without regard to case, the nearest first. One match becomes a
+  `nostr:npub1...` link. Several equally near stop the post, so that the
+  wrong person isn't told. None leaves the word as text.
+- A key typed or pasted, `npub1...` or `@npub1...`, becomes a link
+  whoever it names.
+- Each person mentioned outside quotes gets one `p` tag (a reply's parent
+  author has one already). A mention inside a `>` quote keeps its link
+  but adds no tag: quoting a post doesn't tell the people it mentions a
+  second time.
+
+A post that mentions the reader outside quotes is news for them, like a
+reply to them: Kremvax lists it with the replies to the user, whatever
+group it is in. Sync finds it by its `p` tag.
+
 ### 4.5 Deletion
 
 To retract a post, its author publishes a NIP-09 deletion request:

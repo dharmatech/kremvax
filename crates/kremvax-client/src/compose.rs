@@ -46,6 +46,13 @@ pub enum DraftError {
     EmptySubject,
     SubjectTooLong(usize),
     EmptyBody,
+    /// An `@word` names more than one person the user trusts, as the
+    /// nearest of them: each described by name, short npub and how trust
+    /// reaches them.
+    AmbiguousMention {
+        word: String,
+        people: Vec<String>,
+    },
 }
 
 impl fmt::Display for DraftError {
@@ -70,6 +77,13 @@ impl fmt::Display for DraftError {
                 "the subject is {n} characters long; keep it under {MAX_SUBJECT_CHARS}"
             ),
             Self::EmptyBody => write!(f, "the body is empty"),
+            Self::AmbiguousMention { word, people } => write!(
+                f,
+                "@{word} could mean {} people you trust: {}. Paste the npub of the one you \
+                 mean instead of @{word}",
+                people.len(),
+                people.join("; ")
+            ),
         }
     }
 }
