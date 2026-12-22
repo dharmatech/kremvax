@@ -147,7 +147,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.11", "features": ["json", "paths", "replies", "mentions"] }
+{ "version": "0.1.0-alpha.12", "features": ["json", "paths", "replies", "mentions"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
