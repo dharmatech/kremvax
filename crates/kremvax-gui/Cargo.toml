@@ -16,3 +16,8 @@ path = "src/main.rs"
 gpui-kit = "1.1"
 kremvax-client = { path = "../kremvax-client" }
 tokio = { workspace = true }
+
+[dev-dependencies]
+gpui-kit = { version = "1.1", features = ["test-support"] }
+nostr-sdk = { workspace = true, features = ["local-relay"] }
+tempfile = { workspace = true }

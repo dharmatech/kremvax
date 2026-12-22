@@ -259,3 +259,39 @@ async fn a_mention_reaches_whom_it_names_and_a_quote_of_it_does_not() {
     assert!(report.mentions.is_empty() && report.replies.is_empty());
     assert_eq!(nooga.replies_to_you().await.unwrap().replies.len(), 1);
 }
+
+/// Whom an `@word` can be completed to: everyone you trust who has a
+/// name, people trusted directly before people trusted through others.
+/// Not you, not someone you don't trust, and not someone trusted whose
+/// profile hasn't been fetched.
+#[tokio::test]
+async fn the_people_you_trust_can_be_mentioned_by_name_nearest_first() {
+    let relay = MockRelay::run().await.unwrap();
+    let url = relay.url().await;
+    let dir = tempfile::tempdir().unwrap();
+    let urls = std::slice::from_ref(&url);
+    let you = person(&dir, "you", urls).await;
+    let kay = named(&dir, "kay", "Alan Kay", urls).await;
+    let steele = named(&dir, "steele", "Guy Steele", urls).await;
+    let sussman = named(&dir, "sussman", "Gerry Sussman", urls).await;
+    let joy = named(&dir, "joy", "Bill Joy", urls).await;
+    steele.trust(sussman.public_key()).await.unwrap();
+    steele.trust(joy.public_key()).await.unwrap();
+    sync(&steele).await;
+    assert!(you.mentionable().await.unwrap().is_empty());
+
+    you.trust(steele.public_key()).await.unwrap();
+    you.trust(kay.public_key()).await.unwrap();
+    you.trust(Keys::generate().public_key()).await.unwrap();
+    you.distrust(joy.public_key()).await.unwrap();
+    sync(&you).await;
+
+    let people = you.mentionable().await.unwrap();
+    let mut names: Vec<&str> = people.iter().map(|p| p.author.name.as_str()).collect();
+    assert_eq!(names.pop(), Some("Gerry Sussman"), "through Guy Steele");
+    names.sort();
+    assert_eq!(names, ["Alan Kay", "Guy Steele"]);
+    let sussman = people.last().unwrap();
+    assert_eq!(sussman.author.trust_path().as_deref(), Some("Guy Steele"));
+    assert!(sussman.matches("suss") && sussman.matches("GE"));
+}
