@@ -241,6 +241,31 @@ pub(crate) fn one_line(text: &str, max: usize) -> String {
     out
 }
 
+/// The first words of a post's body on one line, to tell it from its
+/// author's other posts: without what it quotes and the lines that
+/// introduce a quote (`alice wrote:`), unless there is nothing else, and
+/// with each mention as `@name`.
+pub(crate) fn excerpt(body: &str, name: impl Fn(&PublicKey) -> String) -> String {
+    let quoted = |line: &str| line.trim_start().starts_with('>');
+    let lines: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).collect();
+    let own: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, line)| {
+            let introduces =
+                line.trim_end().ends_with("wrote:") && lines.get(i + 1).is_some_and(|l| quoted(l));
+            !quoted(line) && !introduces
+        })
+        .map(|(_, line)| *line)
+        .collect();
+    let words = if own.is_empty() { &lines } else { &own };
+    let named = crate::text::name_mentions(&words.join("\n"), |pk| format!("@{}", name(pk)));
+    one_line(&named, EXCERPT)
+}
+
+/// The longest [`excerpt`], in characters.
+const EXCERPT: usize = 120;
+
 /// A subscribed group and how much is in it locally, muted threads and
 /// posts, and those the reading mode hides, left out.
 #[derive(Debug, Clone)]
@@ -524,6 +549,106 @@ impl Likes {
     }
 }
 
+/// One of the user's posts, and who likes it.
+#[derive(Debug, Clone)]
+pub struct LikedPost {
+    pub id: EventId,
+    /// The thread's first post, which may be this one.
+    pub thread: EventId,
+    pub group: GroupName,
+    /// Its subject: its own, or else the thread's (spec section 5.5).
+    pub subject: String,
+    /// The first words of the body on one line, quotes left out.
+    pub excerpt: String,
+    pub created_at: Timestamp,
+    /// When the latest like that counts was made.
+    pub liked_at: Timestamp,
+    /// How many people's likes are news to the user.
+    pub new: usize,
+    /// The people whose likes are news, to be named, in the order of
+    /// [`Likes::people`] and at most as many.
+    pub new_people: Vec<Author>,
+    /// Who likes it, as the thread shows it.
+    pub likes: Likes,
+}
+
+impl LikedPost {
+    /// What tells it from the user's other posts: the subject of a thread
+    /// they started, or the first words of a reply.
+    pub fn title(&self) -> &str {
+        if self.id == self.thread || self.excerpt.is_empty() {
+            &self.subject
+        } else {
+            &self.excerpt
+        }
+    }
+
+    /// Who likes it, in a few words: `nooga`, `nooga and Alan Kay`, `nooga
+    /// and 2 others`, `3 people`. Those whose likes are news are named
+    /// first. People the user trusts are marked `✓`.
+    pub fn who(&self) -> String {
+        let old = self.likes.people.iter();
+        let old = old.filter(|a| self.new_people.iter().all(|new| new.pubkey != a.pubkey));
+        a_few(self.new_people.iter().chain(old), self.likes.count)
+    }
+
+    /// Whose likes are news, in the same words.
+    pub fn who_new(&self) -> String {
+        a_few(self.new_people.iter(), self.new)
+    }
+}
+
+/// A few of `total` people, given the first of them. Two are named only if
+/// they are all there is. Someone without a profile is only counted.
+/// Anyone can copy a name, so people the user trusts are marked, and copies
+/// of their names too.
+fn a_few<'a>(people: impl Iterator<Item = &'a Author>, total: usize) -> String {
+    let named: Vec<&Author> = people.filter(|a| a.is_named()).take(2).collect();
+    let others = total.saturating_sub(named.len());
+    let name = |a: &Author| match (a.trusted, a.shares_trusted_name) {
+        (_, true) => format!("{0} (not the {0} you trust)", a.name),
+        (true, _) => format!("{} ✓", a.name),
+        _ => a.name.clone(),
+    };
+    match (named.as_slice(), others) {
+        ([], 1) => "someone".to_string(),
+        ([], n) => format!("{n} people"),
+        ([one], 0) => name(one),
+        ([one, two], 0) => format!("{} and {}", name(one), name(two)),
+        ([one, ..], _) if total == 2 => format!("{} and 1 other", name(one)),
+        ([one, ..], _) => format!("{} and {} others", name(one), total - 1),
+    }
+}
+
+/// The user's posts that people like, whether the user subscribes to the
+/// groups or not. A post is listed when at least one like counts, by the
+/// rule for [`Likes`]. Posts in muted threads and posts the user deleted
+/// are left out.
+#[derive(Debug, Clone)]
+pub struct LikesOfYou {
+    /// The one with the latest like first.
+    pub posts: Vec<LikedPost>,
+    /// Likes that don't count, of any of the user's posts: those of people
+    /// the user doesn't know, whom the reading mode hides.
+    pub unknown: usize,
+    /// Likes that don't count: those of people the user muted, and any in
+    /// threads the user muted.
+    pub muted: usize,
+    /// The reading mode the list was made for.
+    pub mode: ReadingMode,
+    /// The likes that seeing this list makes old news, those that don't
+    /// count included.
+    pub(crate) unseen: Vec<EventId>,
+}
+
+impl LikesOfYou {
+    /// How many posts have likes that are news. Posts, not people, so that
+    /// a crowd liking one post counts once.
+    pub fn new_posts(&self) -> usize {
+        self.posts.iter().filter(|p| p.new > 0).count()
+    }
+}
+
 /// A post the user just wrote, and what became of the people it names.
 #[derive(Debug, Clone)]
 pub struct Posted {
@@ -601,6 +726,78 @@ mod tests {
         let other = Keys::generate().public_key();
         let list = crate::trust::trust_list(&[other]).finalize(&keys).unwrap();
         assert_eq!(describe_event(&list), "trust list, 1 person");
+    }
+
+    #[test]
+    fn likes_are_told_in_a_few_words() {
+        let person = |name: Option<&str>| {
+            let profile = name.map(|n| Metadata::new().name(n));
+            Author::new(Keys::generate().public_key(), profile.as_ref())
+        };
+        let post = |names: &[Option<&str>], count: usize, new: usize| LikedPost {
+            id: EventId::from_byte_array([1; 32]),
+            thread: EventId::from_byte_array([2; 32]),
+            group: GroupName::parse("test.kremvax").unwrap(),
+            subject: "Terminals".into(),
+            excerpt: "A VT220.".into(),
+            created_at: Timestamp::from(0),
+            liked_at: Timestamp::from(0),
+            new,
+            new_people: vec![],
+            likes: Likes {
+                count,
+                people: names.iter().map(|n| person(*n)).collect(),
+                ..Likes::default()
+            },
+        };
+        let (nooga, kay) = (Some("nooga"), Some("Alan Kay"));
+        assert_eq!(post(&[nooga], 1, 0).who(), "nooga");
+        assert_eq!(post(&[nooga, kay], 2, 0).who(), "nooga and Alan Kay");
+        assert_eq!(post(&[nooga, None], 2, 0).who(), "nooga and 1 other");
+        assert_eq!(post(&[nooga, kay, None], 3, 0).who(), "nooga and 2 others");
+        assert_eq!(post(&[None], 1, 0).who(), "someone");
+        assert_eq!(post(&[None; 10], 1_755, 0).who(), "1755 people");
+
+        // Those whose likes are new come first, and are named once.
+        let mut news = post(&[nooga, kay], 2, 1);
+        news.new_people = vec![news.likes.people[1].clone()];
+        assert_eq!(news.who(), "Alan Kay and nooga");
+        assert_eq!(news.who_new(), "Alan Kay");
+        // A flood of keys doesn't push out the names there are.
+        let mut flood = post(&[nooga; 1], 2_001, 2_000);
+        flood.new_people = vec![person(None); 10];
+        assert_eq!(flood.who(), "nooga and 2000 others");
+        assert_eq!(flood.who_new(), "2000 people");
+
+        // A name can be copied, so say whose it is.
+        let mut marked = post(&[nooga], 1, 0);
+        marked.likes.people[0].trusted = true;
+        assert_eq!(marked.who(), "nooga ✓");
+        marked.likes.people[0].trusted = false;
+        marked.likes.people[0].shares_trusted_name = true;
+        assert_eq!(marked.who(), "nooga (not the nooga you trust)");
+
+        // A reply goes by its words, a thread by its subject.
+        let mut one = post(&[nooga], 1, 1);
+        assert_eq!(one.title(), "A VT220.");
+        one.thread = one.id;
+        assert_eq!(one.title(), "Terminals");
+    }
+
+    #[test]
+    fn excerpts_leave_out_quotes() {
+        let keys = Keys::generate();
+        let npub = keys.public_key().to_bech32().unwrap();
+        let of = |body: &str| excerpt(body, |_| "alice".to_string());
+        assert_eq!(of("First\n\nand second."), "First and second.");
+        assert_eq!(
+            of("bob wrote:\n> Why?\n>\n> > Because.\n\nI wrote:\nsee above."),
+            "I wrote: see above."
+        );
+        assert_eq!(of("> Only a quote."), "> Only a quote.");
+        assert_eq!(of(&format!("Ask nostr:{npub} first.")), "Ask @alice first.");
+        assert_eq!(of(&"word ".repeat(50)).chars().count(), EXCERPT + 1);
+        assert_eq!(of(""), "");
     }
 
     #[test]

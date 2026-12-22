@@ -3,7 +3,9 @@
 Date: 2026-12-22. Status: phase 1 is built. dharmatech tried it by hand
 the same day and kept it as it was. How it works now is in the spec
 (sections 4.7, 5.7, 6 and 7), [gui.md](gui.md) and
-[json-output.md](json-output.md). Phases 2 and 3 are not started.
+[json-output.md](json-output.md). Phase 2 is a prototype on the branch
+`likes-of-you`, to be tried by hand (section 7); the spec and the
+reference docs follow if it is kept. Phase 3 is not started.
 
 ## Summary
 
@@ -17,6 +19,8 @@ the same day and kept it as it was. How it works now is in the spec
   those of the people you trust.
 - **Emoji reactions are stored but not shown,** so that a later version
   can show them without fetching everything again.
+- **You hear about likes of your posts quietly** (phase 2): a list of
+  their own, a small grey number, and a sentence in the status line.
 
 ## 1. What the network does
 
@@ -36,7 +40,7 @@ nos.lol could not be reached that day, so this is one relay's picture.
 | Phase | In |
 |---|---|
 | 1 Like and count (**built**) | A heart on each post, how many like it and who, and taking it back; `kremvax like` and `unlike`, and likes in `show` and the JSON. Likes are fetched for the groups you subscribe to. |
-| 2 Likes of your posts | "nooga and 2 others liked your post", in any group, quieter than replies and not counted as unread. Asked for by the ids of your posts: by `p` tag, reactions to your notes in other clients would come too, and the `k` tag that would tell them apart is optional (1,557 of the newest 2,496 reactions of all kinds had one). |
+| 2 Likes of your posts (**prototype**) | "nooga and 2 others liked your post", in any group, quieter than replies and not counted as unread. Asked for by the ids of your posts: by `p` tag, reactions to your notes in other clients would come too, and the `k` tag that would tell them apart is optional (1,557 of the newest 2,496 reactions of all kinds had one). |
 | 3 Using likes | Sorting threads by likes; showing emoji reactions; a like from someone you trust making a newcomer known in the thread, as a reply does. |
 
 ## 3. How phase 1 works
@@ -121,3 +125,81 @@ Proposed and agreed on 2026-12-22, after trying it:
 
 The walkthrough is
 [2026-12-22-likes.md](walkthroughs/2026-12-22-likes.md).
+
+## 7. Phase 2: likes of your posts
+
+Proposed on 2026-12-22, and agreed the same day as proposed, before
+building.
+
+**Where it shows.** An entry of its own, **Likes**, under Replies to you.
+It lists your posts that people like, the latest like first: who (`nooga
+and 2 others`), and under that which post and its group. Choosing one
+opens its thread at the post. A small grey number says how many posts
+have new likes. The status line says it once, after the sync that brings
+it: `nooga and 2 others liked your post.`
+
+- Not inside Replies to you: that lists threads, by their newest reply,
+  and a like is of one post.
+- Not only in the status line: the next sync overwrites it, often within
+  five minutes.
+
+**What is news.** A like that counts (section 3), made since this home
+first ran a version that tells of likes, until you open Likes, which
+settles all of them. Older likes are listed, but never announced, whether
+they were here already or arrive later, with a new relay, a new
+subscription or an imported key.
+
+- The number counts posts, not people, so a flood on one of your posts
+  adds 1 in Show and nothing in Collapse or Hide.
+- Opening Likes settles the likes it leaves out as well. Otherwise a flood
+  would be news on going back to Show.
+- Reading the thread settles nothing: it doesn't say which likes are new.
+- In a thread you muted, no like is news, and the post isn't listed.
+- In `state.db`, the time is a `meta` entry, `likes_since`, and likes you
+  have seen get read marks, as posts do. The schema version stays 5, so
+  alpha.13 can still open the home.
+
+**Grouping, and taking back.** One row for each post. Those whose likes
+are new are named first, then as in the thread's tooltip. The names carry
+the ✓ of people you trust, or `(not the nooga you trust)`: anyone can take
+a name. A like taken back is gone without a word, and so is the row if it
+was the only one. A person's like of a post is news once: after you have
+seen it, taking it back and liking the post again is not.
+
+**The command line.** `kremvax likes` lists them and settles them, with
+`--json` too; `--peek` leaves them new, for a front end that wants the
+number. `sync` says what the status line does, and its JSON gets `likes`,
+the ids of your posts with new likes. The feature name is `likes_of_you`.
+
+**Syncing.** Likes in the groups you subscribe to arrive already. For your
+posts in other groups, sync asks by their ids, with phase 1's limit and
+its second request for the people you trust, then for deletion requests
+for those likes. Each post has a position of its own, so a post that turns
+up later is asked about from when it was written. Someone who only posts
+where they subscribe costs no query.
+
+### Not in phase 2
+
+- A post you wrote on another computer, in a group you don't subscribe
+  to, until this home has the post, by a scan or a reply to it.
+- Marking which likes are new in the thread itself.
+- Turning the news off. Muting someone, or a thread, works.
+
+### What was checked
+
+- Tests: someone who subscribes to nothing, older likes with an imported
+  key, taking back and liking again before and after seeing it, mutes, the
+  reading modes, someone known in the thread, a muted thread, a deleted
+  post, a flood with a small limit, and the JSON. The real-relay test for
+  likes has a part for this, and passes on khatru with LMDB and with
+  Badger. Not run on public relays.
+- alpha.13 opens a home that this version used, and the other way around.
+- `sample-bad-actors like-flood --post ID`, which is new: 2,500 new keys
+  like one of your posts. A sync then takes 3.3 seconds in a debug build,
+  as long as in alpha.13, since the flood is asked for again until its 10
+  minutes for clocks are over. `kremvax likes` took 0.09.
+- The window by screenshot: both themes, the narrowest window, the
+  tooltip, a thread opened at a post far down, and Show and Collapse.
+
+The walkthrough is
+[2026-12-22-likes-of-your-posts.md](walkthroughs/2026-12-22-likes-of-your-posts.md).

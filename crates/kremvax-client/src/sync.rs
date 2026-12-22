@@ -23,6 +23,12 @@
 //! queries per relay, however many groups there are. The posts they answer
 //! are fetched too, where not stored (a post the user wrote elsewhere).
 //!
+//! Then it asks for reactions to the user's own posts in groups they don't
+//! subscribe to, by the ids of the posts, as in 3, and for deletion
+//! requests for those reactions. (By the `p` tag, reactions to the user's
+//! notes in other clients would come too.) Someone who only posts in
+//! groups they subscribe to costs no query here.
+//!
 //! `T` is the newest `created_at` seen from that relay for that filter,
 //! minus 10 minutes for clock drift. The first sync of a group, and the
 //! first ask for replies to the user, look back 30 days. A thread the
@@ -59,11 +65,13 @@ use kremvax_core::{GroupName, Post, classify, liked, reaction_target};
 use nostr_sdk::prelude::*;
 
 use crate::error::{Error, Result};
+use crate::replies::root_of;
 use crate::store::{
     CHUNK, deletions_filter, group_filter, profiles_filter, reactions_filter, replies_filter,
     tagged_filter,
 };
 use crate::trust;
+use crate::view::LikedPost;
 use crate::{Kremvax, text};
 
 /// Margin for authors' clocks (spec section 7).
@@ -129,6 +137,11 @@ pub struct SyncReport {
     /// newest first. A reply to the user that also mentions them is in
     /// `replies`.
     pub mentions: Vec<EventId>,
+    /// The user's posts that likes this sync stored are news of, the one
+    /// with the latest like first, as [`Kremvax::likes_of_you`] lists
+    /// them. [`LikedPost::new`] and [`LikedPost::new_people`] go by those
+    /// likes alone.
+    pub likes: Vec<LikedPost>,
     /// One entry per configured relay, in config order.
     pub relays: Vec<RelayReport>,
 }
@@ -137,6 +150,23 @@ impl SyncReport {
     /// Events stored for the first time.
     pub fn new_events(&self) -> usize {
         self.relays.iter().map(|r| r.new).sum()
+    }
+
+    /// The new likes of the user's posts in a sentence, if there are any:
+    /// `nooga and 2 others liked your post.`
+    pub fn news_of_likes(&self) -> Option<String> {
+        match self.likes.as_slice() {
+            [] => None,
+            [post] => {
+                let who = post.who_new();
+                let who = match who.as_str() {
+                    "someone" => "Someone",
+                    who => who,
+                };
+                Some(format!("{who} liked your post."))
+            }
+            posts => Some(format!("{} of your posts have new likes.", posts.len())),
+        }
     }
 }
 
@@ -301,6 +331,7 @@ impl Kremvax {
             };
             pass.fetch_groups(&report.groups).await?;
             pass.fetch_replies_to_me().await?;
+            pass.fetch_likes_of_mine(&report.groups).await?;
         }
         self.fetch_own_events(client, opts, &mut report.relays)
             .await?;
@@ -326,7 +357,36 @@ impl Kremvax {
             .partition(|r| r.only_mentions());
         report.replies = replies.iter().map(|r| r.id).collect();
         report.mentions = mentions.iter().map(|r| r.id).collect();
+        report.likes = self.news_of_likes(&found.likes).await?;
         Ok(())
+    }
+
+    /// The user's posts that are not in any of `groups`, with when they
+    /// were written, but for those the user deleted.
+    async fn own_posts_outside(&self, groups: &[GroupName]) -> Result<Vec<(EventId, Timestamp)>> {
+        let me = self.public_key();
+        let comments = self.store.comments().await?;
+        let by_id: HashMap<EventId, &Event> = comments.iter().map(|e| (e.id, e)).collect();
+        let inside = |post: &Event| {
+            let group = match classify(post) {
+                Some(Post::LooseReply { group, .. }) => Some(group),
+                _ => root_of(post, &by_id).and_then(|root| match classify(root) {
+                    Some(Post::Thread { group }) => Some(group),
+                    _ => None,
+                }),
+            };
+            group.is_some_and(|g| groups.contains(&g))
+        };
+        let mut posts: Vec<(EventId, Timestamp)> = comments
+            .iter()
+            .filter(|e| e.pubkey == me && !inside(e))
+            .map(|e| (e.id, e.created_at))
+            .collect();
+        if !posts.is_empty() {
+            let deleted = self.store.deletion_requests().await?;
+            posts.retain(|(id, _)| !deleted.contains(&(me, *id)));
+        }
+        Ok(posts)
     }
 
     /// Fetch the user's own profile and trust list from every connected
@@ -538,6 +598,8 @@ pub(crate) struct Found {
     pub people: HashSet<PublicKey>,
     /// New posts.
     pub posts: HashSet<EventId>,
+    /// New likes, of anyone's posts.
+    pub likes: HashSet<EventId>,
 }
 
 /// What [`RelayPass::accept`] kept.
@@ -645,7 +707,8 @@ impl RelayPass<'_> {
         // 3. Reactions to the group's posts.
         let key = format!("reactions {id}");
         let items = since_position(state.position(self.url, &key)?);
-        let (complete, newest) = self.fetch_reactions(group, items).await?;
+        let place = format!("in {group}");
+        let (complete, newest) = self.fetch_reactions(&place, items).await?;
         if let (true, Some(newest)) = (complete, newest) {
             state.advance_position(self.url, &key, newest)?;
         }
@@ -656,15 +719,7 @@ impl RelayPass<'_> {
         // asked about from when they were made.
         let key = format!("deletions {id}");
         let wanted: HashSet<EventId> = posts.iter().map(|p| p.id).collect();
-        let mut reactions = self
-            .kremvax
-            .standing_reactions(|post| wanted.contains(post))
-            .await?;
-        reactions.sort_by_key(|r| std::cmp::Reverse(r.created_at));
-        let reactions = reactions
-            .iter()
-            .take(self.opts.max_reactions)
-            .map(|r| (r.id, back(r.created_at, DRIFT_SECS)));
+        let reactions = self.reactions_to_check(&wanted).await?;
         let items = since_position(state.position(self.url, &key)?).chain(reactions);
         let (complete, newest, _) = self.fetch_chunks(items, deletions_filter).await?;
         if let (true, Some(newest)) = (complete, newest) {
@@ -673,15 +728,35 @@ impl RelayPass<'_> {
         Ok(())
     }
 
-    /// Fetch the reactions to some of `group`'s posts, each from the time
-    /// given with it, and at most [`SyncOptions::max_reactions`] for each
-    /// request, but for those of the user and the people they trust.
+    /// The stored reactions to `posts` that may have been taken back since,
+    /// each with the time to ask for deletion requests from: the newest,
+    /// as many as one request for reactions may bring.
+    async fn reactions_to_check(
+        &self,
+        posts: &HashSet<EventId>,
+    ) -> Result<Vec<(EventId, Timestamp)>> {
+        let mut reactions = self
+            .kremvax
+            .standing_reactions(|post| posts.contains(post))
+            .await?;
+        reactions.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        Ok(reactions
+            .iter()
+            .take(self.opts.max_reactions)
+            .map(|r| (r.id, back(r.created_at, DRIFT_SECS)))
+            .collect())
+    }
+
+    /// Fetch the reactions to some posts, each from the time given with it,
+    /// and at most [`SyncOptions::max_reactions`] for each request, but for
+    /// those of the user and the people they trust. `place` says which
+    /// posts, for the report: `in comp.lang.lisp`.
     /// Returns whether the relay answered in full, up to that limit, and
     /// the position for the next sync: the newest `created_at` seen, or
     /// now, when there were more than the limit.
     async fn fetch_reactions(
         &mut self,
-        group: &GroupName,
+        place: &str,
         items: impl IntoIterator<Item = (EventId, Timestamp)>,
     ) -> Result<(bool, Option<Timestamp>)> {
         let mut complete = true;
@@ -720,7 +795,7 @@ impl RelayPass<'_> {
             // clocks, all of a quick one would be asked for at every sync.
             newest = Some(Timestamp::now());
             self.report.problems.push(format!(
-                "more than {most} likes and other reactions in {group} at once: took \
+                "more than {most} likes and other reactions {place} at once: took \
                  the newest, and those of the people you trust"
             ));
         }
@@ -739,6 +814,35 @@ impl RelayPass<'_> {
             self.fetch_parents(&new).await?;
             self.fetch_missing(new).await?;
         }
+        Ok(())
+    }
+
+    /// Reactions to the user's own posts outside `groups`, whose posts
+    /// [`Self::sync_group`] asks about, and deletion requests for those
+    /// reactions. Each post has a position of its own, so that one that
+    /// turns up later, or whose group the user stops following, is asked
+    /// about from when it was written.
+    async fn fetch_likes_of_mine(&mut self, groups: &[GroupName]) -> Result<()> {
+        let state = &self.kremvax.state;
+        let posts = self.kremvax.own_posts_outside(groups).await?;
+        if posts.is_empty() {
+            return Ok(());
+        }
+        let key = |post: &EventId| format!("reactions to {}", post.to_hex());
+        let mut items = Vec::with_capacity(posts.len());
+        for (id, created_at) in &posts {
+            let position = state.position(self.url, &key(id))?;
+            items.push((*id, back(position.unwrap_or(*created_at), DRIFT_SECS)));
+        }
+        let place = "to your posts in groups you don't subscribe to";
+        let (complete, newest) = self.fetch_reactions(place, items).await?;
+        if let (true, Some(newest)) = (complete, newest) {
+            let keys: Vec<String> = posts.iter().map(|(id, _)| key(id)).collect();
+            state.advance_positions(self.url, &keys, newest)?;
+        }
+        let wanted: HashSet<EventId> = posts.iter().map(|(id, _)| *id).collect();
+        let reactions = self.reactions_to_check(&wanted).await?;
+        self.fetch_chunks(reactions, deletions_filter).await?;
         Ok(())
     }
 
@@ -946,6 +1050,9 @@ impl RelayPass<'_> {
                         .people
                         .extend(text::mentions(&event.content).into_iter().map(|(_, pk)| pk));
                     self.found.posts.insert(event.id);
+                }
+                if liked(&event).is_some() {
+                    self.found.likes.insert(event.id);
                 }
                 got.new_events.push(event);
             } else {

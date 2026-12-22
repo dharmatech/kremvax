@@ -14,6 +14,7 @@ mod error;
 mod explore;
 pub mod identity;
 mod like;
+mod likes_of_you;
 mod mention;
 pub mod mute;
 pub mod paths;
@@ -51,8 +52,8 @@ pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport, lookup_profile};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{
-    Author, BrowseList, GroupSummary, Likes, Mention, PostView, Posted, RepliesToYou, ReplyToYou,
-    ThreadSummary, ThreadView, Voucher,
+    Author, BrowseList, GroupSummary, LikedPost, Likes, LikesOfYou, Mention, PostView, Posted,
+    RepliesToYou, ReplyToYou, ThreadSummary, ThreadView, Voucher,
 };
 
 use crate::like::Counted;

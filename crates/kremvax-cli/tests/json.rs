@@ -194,7 +194,36 @@ async fn a_front_end_reads_and_writes_through_json() {
     assert_eq!(ok(&alice, &["like", &reply])["changed"], false);
     assert_eq!(err(&alice, &["like", &thread], 1)["kind"], "error");
     ok(&alice, &["sync"]);
-    ok(&bob, &["sync"]);
+
+    // Bob's sync names the post, and `likes` lists it, as new until he has
+    // seen it without --peek.
+    let features = ok(&bob, &["version"])["features"].clone();
+    assert!(
+        features
+            .as_array()
+            .unwrap()
+            .contains(&json!("likes_of_you"))
+    );
+    assert_eq!(ok(&bob, &["sync"])["likes"], json!([reply]));
+    for args in [&["likes", "--peek"][..], &["likes"]] {
+        let mine = ok(&bob, args);
+        assert_eq!(mine["mode"], "everyone");
+        assert_eq!(mine["posts"].as_array().unwrap().len(), 1);
+        let post = &mine["posts"][0];
+        assert_eq!(post["id"], reply);
+        assert_eq!(post["thread"], thread);
+        assert_eq!(post["group"], "test.kremvax");
+        assert_eq!(post["subject"], "Hello from Emacs");
+        assert_eq!(post["excerpt"], "Welcome!");
+        assert_eq!(post["new"], 1);
+        assert_eq!(post["new_people"][0]["name"], "alice");
+        assert_eq!(post["likes"]["people"][0]["name"], "alice");
+        assert!(post["liked_at"].as_u64() >= post["created_at"].as_u64());
+    }
+    assert_eq!(ok(&bob, &["likes"])["posts"][0]["new"], 0);
+    assert_eq!(ok(&bob, &["sync"])["likes"], json!([]));
+    assert_eq!(ok(&alice, &["likes"])["posts"], json!([]));
+    assert_eq!(err(&bob, &["likes", &reply], 2)["kind"], "usage");
     let likes = ok(&bob, &["show", &thread])["posts"][1]["likes"].clone();
     assert_eq!(
         (&likes["count"], &likes["mine"]),

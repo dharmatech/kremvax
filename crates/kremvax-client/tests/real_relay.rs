@@ -330,6 +330,23 @@ async fn likes_body(url: &RelayUrl, dir: &TempDir, crowd: &[Keys]) {
     sync(&alice).await;
     assert_eq!(likers(&alice).await, ["bob"]);
 
+    // Alice hears of it when she doesn't follow the group either.
+    alice.unsubscribe(&group).unwrap();
+    let r = alice
+        .post_reply(&t.id, None, "Like this too.")
+        .await
+        .unwrap();
+    sync(&alice).await;
+    sync(&bob).await;
+    assert!(bob.like(&r.id).await.unwrap());
+    sync(&bob).await;
+    let report = sync(&alice).await;
+    assert!(report.groups.is_empty());
+    let news: Vec<EventId> = report.likes.iter().map(|p| p.id).collect();
+    assert_eq!(news, [r.id]);
+    assert_eq!(report.likes[0].who_new(), "bob");
+    assert!(sync(&alice).await.likes.is_empty());
+
     // Three newer likes, and a reader who takes two, but trusts bob.
     tokio::time::sleep(Duration::from_millis(2100)).await;
     let later: Vec<Event> = crowd

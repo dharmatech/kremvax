@@ -180,7 +180,10 @@ fn mentions(body: &str, me: &PublicKey) -> bool {
 /// The first post of the thread `event` is in, if it is stored: the
 /// thread a reply names, or for a strict NIP-22 reply, the one found by
 /// following its parents.
-fn root_of<'a>(event: &'a Event, by_id: &HashMap<EventId, &'a Event>) -> Option<&'a Event> {
+pub(crate) fn root_of<'a>(
+    event: &'a Event,
+    by_id: &HashMap<EventId, &'a Event>,
+) -> Option<&'a Event> {
     let mut current = event;
     for _ in 0..MAX_DEPTH {
         let next = match classify(current)? {
