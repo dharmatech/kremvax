@@ -90,9 +90,37 @@ read. Mutes and the reading mode apply, so the header counts what they
 leave out. It stays selected when switching between Subscribed and
 Browse; choosing a group leaves it.
 
-The status line says what the last sync covered: new replies to you and
-new mentions of you, and nothing new in your groups, or, with no
-subscriptions, that only replies to you were fetched.
+The status line says what the last sync covered (`ui::sync_news`): new
+replies to you and new mentions of you, then new likes of your posts, and
+nothing new in your groups, or, with no subscriptions, that nothing else
+was fetched.
+
+### Likes of your posts
+
+Under Replies to you, **Likes** draws `Kremvax::likes_of_you`
+(`LikesOfYou`): the user's posts that people like, in any group, the
+latest like first ([likes.md](likes.md), section 7, says how it was
+decided). It is quieter than replies on purpose: the label is never bold,
+and instead of a badge there is a small grey number, of the posts with new
+likes, not of the people.
+
+Selecting it lists the posts in the middle column, in rows of two lines:
+who likes the post (`LikedPost::who`: `nooga and 2 others`, the new ones
+first), and under that the subject of a thread or the first words of a
+reply, with the group. The tooltip is the heart's (`ui::likes_tip`), and
+the header counts what mutes and the reading mode leave out. Choosing a
+row opens the thread scrolled to the post, which is shaded
+(`Workspace::open_at`, `OpenThread::focus`) until the thread is chosen
+from a thread list or another one is opened.
+
+Drawing the list makes the likes old news (`Kremvax::mark_likes_seen`), so
+the number goes away. The posts that had new likes keep their dot and bold
+names until Likes is selected again (`Workspace::fresh_likes`), though
+their likes are seen by then.
+
+After a sync that brings new likes, the status line says `nooga and 2
+others liked your post.`, or, of several posts, `2 of your posts have new
+likes.`
 
 ### Likes
 
@@ -323,7 +351,13 @@ were checked against the sample-bad-actors like-flood example: liking a
 post and taking that back, the tooltip with names, with only a count,
 and with likes left out, 1755 likes gone in Collapse, the grey count on
 the user's own post, both themes, and the narrowest window, where the
-first try pushed ⋯ onto a line of its own.
+first try pushed ⋯ onto a line of its own. Likes of your posts were
+checked with six identities, one of which subscribes to nothing: the
+number beside Replies to you's badge, the list, its tooltip and its dot,
+a thread opened at a post far down, a like taken back and made again, a
+flood on one post (`like-flood --post`) in Show and in Collapse, the dark
+theme, and the narrowest window. The first try had too little room for
+the count of a flood.
 
 ## Tests of the form
 

@@ -1,11 +1,9 @@
 # Likes
 
-Date: 2026-12-22. Status: phase 1 is built. dharmatech tried it by hand
-the same day and kept it as it was. How it works now is in the spec
-(sections 4.7, 5.7, 6 and 7), [gui.md](gui.md) and
-[json-output.md](json-output.md). Phase 2 is a prototype on the branch
-`likes-of-you`, to be tried by hand (section 7); the spec and the
-reference docs follow if it is kept. Phase 3 is not started.
+Date: 2026-12-22. Status: phases 1 and 2 are built. dharmatech tried each
+by hand the same day and kept it as it was. How they work now is in the
+spec (sections 4.7, 5.7, 6 and 7), [gui.md](gui.md) and
+[json-output.md](json-output.md). Phase 3 is not started.
 
 ## Summary
 
@@ -40,7 +38,7 @@ nos.lol could not be reached that day, so this is one relay's picture.
 | Phase | In |
 |---|---|
 | 1 Like and count (**built**) | A heart on each post, how many like it and who, and taking it back; `kremvax like` and `unlike`, and likes in `show` and the JSON. Likes are fetched for the groups you subscribe to. |
-| 2 Likes of your posts (**prototype**) | "nooga and 2 others liked your post", in any group, quieter than replies and not counted as unread. Asked for by the ids of your posts: by `p` tag, reactions to your notes in other clients would come too, and the `k` tag that would tell them apart is optional (1,557 of the newest 2,496 reactions of all kinds had one). |
+| 2 Likes of your posts (**built**) | "nooga and 2 others liked your post", in any group, quieter than replies and not counted as unread. Asked for by the ids of your posts: by `p` tag, reactions to your notes in other clients would come too, and the `k` tag that would tell them apart is optional (1,557 of the newest 2,496 reactions of all kinds had one). |
 | 3 Using likes | Sorting threads by likes; showing emoji reactions; a like from someone you trust making a newcomer known in the thread, as a reply does. |
 
 ## 3. How phase 1 works
@@ -128,8 +126,8 @@ The walkthrough is
 
 ## 7. Phase 2: likes of your posts
 
-Proposed on 2026-12-22, and agreed the same day as proposed, before
-building.
+Proposed on 2026-12-22, agreed as proposed before building, and kept the
+same day after trying it.
 
 **Where it shows.** An entry of its own, **Likes**, under Replies to you.
 It lists your posts that people like, the latest like first: who (`nooga

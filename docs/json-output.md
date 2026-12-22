@@ -60,6 +60,7 @@ additions.
 | Browse the hierarchy | `browse [PREFIX] [--scan]` |
 | Thread list | `threads GROUP` |
 | Replies to you, in any group | `replies` |
+| Your posts that people like, in any group | `likes`, or `likes --peek` for the number of new ones |
 | A thread (marks it read) | `show POST` |
 | New thread, reply | `post --draft`, `reply POST --draft`, then `post --file -` or `reply POST --file -` |
 | Sync, in the background | `sync` |
@@ -147,7 +148,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.13", "features": ["json", "paths", "replies", "mentions", "likes"] }
+{ "version": "0.1.0-alpha.13", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -161,6 +162,7 @@ of their own:
 | `replies` | 0.1.0-alpha.10 | the `replies` command, and `replies` in `sync` |
 | `mentions` | 0.1.0-alpha.11 | `mentions` in each post of `show`; `mentioned` and `unmatched` from `post` and `reply`; `in_your_thread` and `mentions_you` in `replies`; `mentions` in `sync` |
 | `likes` | 0.1.0-alpha.13 | the `like` and `unlike` commands, and `likes` in each post of `show` |
+| `likes_of_you` | 0.1.0-alpha.14 | the `likes` command, and `likes` in `sync` |
 
 ### `groups`
 
@@ -293,6 +295,49 @@ thread: the replies they leave out are only counted, in
 left out. `unread` comes from the same read marks as `show`: reading
 the thread marks the reply read. Unlike `show`, `replies` marks
 nothing read.
+
+### `likes [--peek]`
+
+```json
+{
+  "mode": "everyone",
+  "posts": [
+    {
+      "id": "…",
+      "thread": "…",
+      "group": "test.kremvax",
+      "subject": "Who remembers their first terminal?",
+      "excerpt": "A VT220, amber, borrowed from work and never quite returned.",
+      "created_at": 1766300000,
+      "liked_at": 1766400000,
+      "new": 1,
+      "new_people": [PERSON],
+      "likes": LIKES
+    }
+  ],
+  "muted_likes": 0,
+  "hidden_likes": 950
+}
+```
+
+Your posts that people like, the one with the latest like first, in
+every group, whether you subscribe to it or not. A post is listed when at
+least one like counts, by the rule for `likes` in `show`, and `LIKES` is
+what `show` gives for it. Posts in threads you muted are left out.
+`hidden_likes` and `muted_likes` are all the likes that don't count, of
+listed posts and others.
+
+`id` is your post, and `thread` the first post of its thread, which is
+`id` itself when you started it. `excerpt` is the start of the body on
+one line, without what it quotes, to tell a reply from your others.
+`liked_at` is when the latest like that counts was made.
+
+`new` is how many people's likes you haven't seen, and `new_people` the
+first of them, at most ten, ordered as in `likes`. A like is new if it was
+made after you first ran a version with this command. `likes` counts as
+seeing them all, those left out included: the `new` it prints is as it
+was before. With `--peek` they stay new, so a front end can show a number
+without clearing it.
 
 ### `show POST`
 
@@ -454,6 +499,7 @@ people.
   "groups": ["comp.lang.lisp"],
   "replies": ["…"],
   "mentions": ["…"],
+  "likes": ["…"],
   "relays": [
     {
       "url": "wss://nos.lol",
@@ -472,12 +518,13 @@ people.
 
 This is the library's `SyncReport` as it is. It is printed when the
 sync ends; there are no progress lines. `groups` are the groups the
-sync asked about, the subscribed ones. Replies to you are fetched
-whatever you subscribe to, so when `groups` is empty, they are all that
-was fetched. `replies` names the new ones, newest first, as the
+sync asked about, the subscribed ones. Replies to you and likes of your
+posts are fetched whatever you subscribe to, so when `groups` is empty,
+they are all that was fetched. `replies` names the new ones, newest first, as the
 `replies` command lists them, and `mentions` the new posts there that
 only mention you: neither answers one of your posts nor is in a thread
-you started.
+you started. `likes` names your posts with likes that this sync brought
+and that are new, as the `likes` command says.
 
 ### Changes: subscribing, relays, muting, trust
 

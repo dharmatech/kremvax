@@ -1,8 +1,8 @@
 # Walkthrough: likes of your posts
 
 > A journal entry, not kept up to date (see [README](README.md)).
-> Written 2026-12-22 for the prototype on the branch `likes-of-you`,
-> after v0.1.0-alpha.13. Linux.
+> Written 2026-12-22 for commit `66bfc2d`, the prototype on the branch
+> `likes-of-you`, after v0.1.0-alpha.13. Linux.
 
 When somebody likes one of your posts, Kremvax now tells you, in any
 group, whether you subscribe to it or not. **Likes**, under Replies to
@@ -191,3 +191,7 @@ place of the clicks. Went through parts 4 to 7 in the window by
 screenshot, your window in the light theme and nooga's in the dark one at
 its narrowest. Also opened a home made by v0.1.0-alpha.13, with a like
 already in it: the like is listed, and isn't new.
+
+**2026-12-22, dharmatech, Linux.** Tried it in the two windows and the
+terminal that Claude had set up with these commands, and kept it as it
+was. No changes asked for.

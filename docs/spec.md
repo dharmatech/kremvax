@@ -408,6 +408,10 @@ default, must have that turned off.)
   Kremvax counts a like if the reader would be shown a post by that
   person in that thread: not if the reader muted them, nor if the
   reading mode hides them there. It says how many it left out.
+- A client that tells its user about likes of their posts SHOULD go by
+  the same rule, so that a crowd of new keys can't call on them, and
+  SHOULD tell of a person's like of a post once: not when it is taken
+  back, nor when that person likes the post again.
 
 ## 6. Relay queries
 
@@ -442,8 +446,15 @@ Anyone can publish any number of reactions, so a client SHOULD limit how
 many it takes. Kremvax takes the newest 2,000 from each relay for each
 filter of up to 200 posts. When there are more, it sends that filter
 again with `authors`, naming the user and the people they trust, so
-that a flood can't crowd them out. Reactions to posts in groups the user
-doesn't subscribe to are not fetched in this version.
+that a flood can't crowd them out.
+
+Last, sync asks for reactions to the user's own posts in groups they
+don't subscribe to, with the same filter and limit, and for deletion
+requests naming those reactions, so that the user hears of likes wherever
+they post. It asks by the ids of the posts, not with `#p`, which would
+also bring reactions to the user's notes in other clients: the `k` tag
+that would tell them apart is optional. Reactions to other people's posts
+in those groups are not fetched in this version.
 
 What counts as a reply to the user is where it sits, not only how it
 is tagged: a post by someone else whose parent is the user's, or whose
@@ -485,7 +496,9 @@ as in section 5.2.
   - Kremvax keeps one position per relay, group and query: new threads
     (`#I`), replies (`#E`), reactions and deletion requests (`#e`, one
     each). Replies to the user keep one per relay and query (`#p`,
-    `#P`).
+    `#P`). Reactions to the user's posts in groups they don't subscribe
+    to keep one per relay and post, so a post that turns up later is
+    asked about from its own `created_at`.
   - Scans keep one per relay and query too: everything under a prefix
     (`#t`), the prefix's own threads (the same position as sync's "new
     threads"), and everything rooted at a hashtag (`#K`).
@@ -507,6 +520,11 @@ as in section 5.2.
   page can end in the middle of a second), until a response holds fewer
   than 20. If a page brings nothing new, every event in that second has
   been seen; step past it with `until` one second earlier.
+- A like of one of the user's posts is news from its `created_at` on, if
+  that is after the client first ran on this computer in a version that
+  tells of likes, until the user has been shown it. So older likes are
+  not announced after an update, an import or a new relay. Both are kept
+  locally, like read marks, and never published.
 - The first sync of a group asks for a limited recent window: Kremvax uses
   the last 30 days, as it does the first time it asks for replies to the
   user. The first scan of a prefix looks back 90 days, and
