@@ -39,4 +39,4 @@ were written.
 | 2026-12-21 | [Reading mentions](2026-12-21-reading-mentions.md): `nostr:npub1…` links shown as @name, marked as authors are (issue #7) | `2cc95d7`, branch `mentions-reading`, after v0.1.0-alpha.10 |
 | 2026-12-21 | [Writing mentions](2026-12-21-writing-mentions.md): `@name` becomes a mention when you post, and the person hears about it in Replies to you (issue #7) | `41dd440`, branch `mentions-writing`, after the reading-mentions merge |
 | 2026-12-22 | [Completing names](2026-12-22-mention-completion.md): typing `@` and a letter lists the people you trust, and picking one puts a chip in the text (issue #8) | `20ec625`, after the update to GPUI Kit 1.1 |
-| 2026-12-22 | [Likes](2026-12-22-likes.md): a heart on each post, whose likes count, and a flood of them | the prototype on branch `likes`, after v0.1.0-alpha.12 |
+| 2026-12-22 | [Likes](2026-12-22-likes.md): a heart on each post, whose likes count, and a flood of them | `b80d8a1`, branch `likes`, after v0.1.0-alpha.12 |

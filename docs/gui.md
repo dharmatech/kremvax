@@ -94,6 +94,25 @@ The status line says what the last sync covered: new replies to you and
 new mentions of you, and nothing new in your groups, or, with no
 subscriptions, that only replies to you were fetched.
 
+### Likes
+
+Each post has a heart beside Reply: an outline, filled and red while the
+user likes the post, with how many people do ([likes.md](likes.md) says
+how it was decided). Clicking it likes the post or takes that back
+(`Kremvax::like`, `unlike`), redraws the thread, and syncs at once if
+background sync is on. There is no notice: the heart says it. On the
+user's own posts it is grey, not a button, and only there once someone
+likes the post. Deleted posts and the stubs of muted posts have none.
+
+Whose likes count is the library's business (`PostView::likes`). The
+tooltip names up to five people (`Likes::named`), the user first, then
+those they trust, and counts the others, who include everyone without a
+profile. On a line of its own it says what isn't counted, such as `Not
+counted: 950 from people you don't know.`
+
+A post's buttons are a block that never wraps, at the top right. The
+name, date and tags wrap beside it.
+
 ### Writing mentions
 
 The compose form's hint says that `@name` mentions someone you trust and
@@ -299,7 +318,12 @@ nooga, and two more trusted through one of them: the list scrolled by
 key and by wheel, picks by Enter, Tab and mouse, undo, Escape, the chips
 and their tooltips in a quote and in new text, an `@word` that wraps to
 the next line while it is listed, a window too short for the list to go
-under the line, Ctrl+Enter with the list open, and both themes.
+under the line, Ctrl+Enter with the list open, and both themes. Likes
+were checked against the sample-bad-actors like-flood example: liking a
+post and taking that back, the tooltip with names, with only a count,
+and with likes left out, 1755 likes gone in Collapse, the grey count on
+the user's own post, both themes, and the narrowest window, where the
+first try pushed ⋯ onto a line of its own.
 
 ## Tests of the form
 

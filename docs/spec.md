@@ -38,6 +38,7 @@ Kremvax also uses these standard events:
 |---|---|---|
 | 0 | Profile (name, about, picture) | NIP-01, NIP-24 |
 | 5 | Deletion request | NIP-09 |
+| 7 | Like (a reaction) | NIP-25 |
 
 ## 3. Groups
 
@@ -291,6 +292,33 @@ starting from the newest version of the user's profile it has, so other
 fields (such as `nip05` and `lud16`) are kept. See section 8 for when it
 holds back.
 
+### 4.7 Likes
+
+A like is a NIP-25 reaction with the content `+`:
+
+```json
+{
+  "kind": 7,
+  "content": "+",
+  "tags": [
+    ["e", "<post-id>", "<relay-hint>", "<post-author>"],
+    ["p", "<post-author>", "<relay-hint>"],
+    ["k", "1111"]
+  ]
+}
+```
+
+- A like is public, as every event is.
+- Kremvax makes no dislikes (`-`) and no emoji reactions, and doesn't let
+  people like their own posts.
+- To take a like back, its author publishes a deletion request (section
+  4.5) that names the like, with `["k", "7"]`.
+- A like made after another was taken back MUST have a later
+  `created_at` than that one. With the same date it would be the same
+  event, which the deletion request covers.
+
+Section 5.7 says which likes count.
+
 ## 5. Reading events
 
 Kremvax reads liberally: it accepts events from other clients whenever
@@ -367,6 +395,20 @@ A client therefore keeps both the post and the deletion request. (Stores
 that apply NIP-09 by removing the post, as `nostr-sqlite` does by
 default, must have that turned off.)
 
+### 5.7 Likes
+
+- A reaction (kind 7) is to the event its last `e` tag names (NIP-25). It
+  is a like when its content is `+` or empty. An emoji is not a like,
+  not even ❤️ or 👍. Kremvax stores emoji reactions and dislikes, but
+  shows neither.
+- A like that its author asked to delete doesn't count.
+- A person counts once for each post, however many likes they published,
+  and a post's own author doesn't count.
+- Keys cost nothing, so a client SHOULD NOT count every like alike.
+  Kremvax counts a like if the reader would be shown a post by that
+  person in that thread: not if the reader muted them, nor if the
+  reading mode hides them there. It says how many it left out.
+
 ## 6. Relay queries
 
 Relays index single-letter tags, so each of these is one filter. Lists of
@@ -383,17 +425,25 @@ relays limit filter sizes. Long results come in pages (section 7).
 | Everything rooted at a hashtag, from any client | `{"kinds": [1111], "#K": ["#"], "since": T}` |
 | Fetch posts by id | `{"ids": ["<id>", ...]}` |
 | Profiles | `{"kinds": [0], "authors": ["<pubkey>", ...]}` |
-| Deletion requests | `{"kinds": [5], "#e": ["<post-id>", ...]}` |
+| Reactions, likes among them | `{"kinds": [7], "#e": ["<post-id>", ...], "since": T}` |
+| Deletion requests | `{"kinds": [5], "#e": ["<post-or-reaction-id>", ...]}` |
 
 Syncing a subscribed group uses the first two filters, then asks for
-deletion requests naming the group's posts. Then, whatever the user
-subscribes to, sync asks for replies to the user with the `#p` and
-`#P` filters, two queries per relay however many groups there are, so
-a reply to a post in a group the user only looked into still arrives.
-Afterwards it fetches by id any thread or parent that a new reply
-points to but that is not stored (section 5.3), including the user's
-own posts that a reply to them answers, and the profiles of people who
-wrote new posts.
+reactions to the group's posts, and for deletion requests naming those
+posts or the reactions to them. Then, whatever the user subscribes to,
+sync asks for replies to the user with the `#p` and `#P` filters, two
+queries per relay however many groups there are, so a reply to a post in
+a group the user only looked into still arrives. Afterwards it fetches
+by id any thread or parent that a new reply points to but that is not
+stored (section 5.3), including the user's own posts that a reply to
+them answers, and the profiles of people who wrote new posts.
+
+Anyone can publish any number of reactions, so a client SHOULD limit how
+many it takes. Kremvax takes the newest 2,000 from each relay for each
+filter of up to 200 posts. When there are more, it sends that filter
+again with `authors`, naming the user and the people they trust, so
+that a flood can't crowd them out. Reactions to posts in groups the user
+doesn't subscribe to are not fetched in this version.
 
 What counts as a reply to the user is where it sits, not only how it
 is tagged: a post by someone else whose parent is the user's, or whose
@@ -420,9 +470,9 @@ as in section 5.2.
 ## 7. Local-first behavior
 
 - Every valid event received that Kremvax uses (threads, replies,
-  profiles and deletion requests) is stored locally. Anything else is
-  dropped. All reading happens from the local store, so reading works
-  offline.
+  reactions, profiles and deletion requests) is stored locally. Anything
+  else is dropped. All reading happens from the local store, so reading
+  works offline.
 - A new post is signed when its author finishes writing it, stored locally
   at once (so it appears in the tree immediately), and placed in an outbox.
 - The outbox is sent to every configured relay at the next sync. A post
@@ -433,13 +483,19 @@ as in section 5.2.
   minutes, because authors set `created_at` themselves and clocks drift.
   Duplicates are dropped by id.
   - Kremvax keeps one position per relay, group and query: new threads
-    (`#I`), replies (`#E`) and deletion requests (`#e`). Replies to the
-    user keep one per relay and query (`#p`, `#P`).
+    (`#I`), replies (`#E`), reactions and deletion requests (`#e`, one
+    each). Replies to the user keep one per relay and query (`#p`,
+    `#P`).
   - Scans keep one per relay and query too: everything under a prefix
     (`#t`), the prefix's own threads (the same position as sync's "new
     threads"), and everything rooted at a hashtag (`#K`).
   - A position moves only when the relay finished answering (sent EOSE)
-    in time, and never past the time of the sync.
+    in time, and never past the time of the sync. When there were more
+    reactions than Kremvax takes, it moves to the time of the sync, so
+    that a flood isn't fetched again.
+  - Deletion requests for a reaction are always asked for from the
+    reaction's own `created_at`, since a relay may have had the request
+    before Kremvax saw the reaction.
   - A thread the relay has not been asked about before, such as one first
     seen on another relay, is asked about from its own `created_at`
     minus 10 minutes, so older replies held by that relay are not missed.
@@ -479,7 +535,7 @@ as in section 5.2.
 
 ## 9. Not in this version
 
-- Reactions, zaps and direct messages
+- Emoji reactions, dislikes, zaps and direct messages
 - Media uploads
 - Editing posts (Nostr events cannot be changed; edits would need a new
   convention)
@@ -516,5 +572,6 @@ as in section 5.2.
 - [NIP-21](https://github.com/nostr-protocol/nips/blob/master/21.md): `nostr:` URIs
 - [NIP-22](https://github.com/nostr-protocol/nips/blob/master/22.md): comments (kind 1111)
 - [NIP-24](https://github.com/nostr-protocol/nips/blob/master/24.md): extra profile fields
+- [NIP-25](https://github.com/nostr-protocol/nips/blob/master/25.md): reactions
 - [NIP-73](https://github.com/nostr-protocol/nips/blob/master/73.md): external content ids, including hashtags
 - [Open topical communities draft](https://github.com/damus-io/dips/pull/4) (Damus DIP, pull request 4)

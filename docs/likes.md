@@ -1,7 +1,9 @@
 # Likes
 
-Date: 2026-12-22. Status: phase 1 is a prototype on the branch `likes`,
-for dharmatech to try by hand. Phases 2 and 3 are not started.
+Date: 2026-12-22. Status: phase 1 is built. dharmatech tried it by hand
+the same day and kept it as it was. How it works now is in the spec
+(sections 4.7, 5.7, 6 and 7), [gui.md](gui.md) and
+[json-output.md](json-output.md). Phases 2 and 3 are not started.
 
 ## Summary
 
@@ -33,7 +35,7 @@ nos.lol could not be reached that day, so this is one relay's picture.
 
 | Phase | In |
 |---|---|
-| 1 Like and count (**prototype**) | A heart on each post, how many like it and who, and taking it back; `kremvax like` and `unlike`, and likes in `show` and the JSON. Likes are fetched for the groups you subscribe to. |
+| 1 Like and count (**built**) | A heart on each post, how many like it and who, and taking it back; `kremvax like` and `unlike`, and likes in `show` and the JSON. Likes are fetched for the groups you subscribe to. |
 | 2 Likes of your posts | "nooga and 2 others liked your post", in any group, quieter than replies and not counted as unread. Asked for by the ids of your posts: by `p` tag, reactions to your notes in other clients would come too, and the `k` tag that would tell them apart is optional (1,557 of the newest 2,496 reactions of all kinds had one). |
 | 3 Using likes | Sorting threads by likes; showing emoji reactions; a like from someone you trust making a newcomer known in the thread, as a reply does. |
 
@@ -84,7 +86,7 @@ narrow window, ⋯ could end up on a line of its own
 
 ## 4. Decisions
 
-Proposed on 2026-12-22, to be checked by using it:
+Proposed and agreed on 2026-12-22, after trying it:
 
 1. **Whose likes count:** the rule above.
 2. **No dislikes,** though the standard has them.
@@ -93,7 +95,7 @@ Proposed on 2026-12-22, to be checked by using it:
 5. **No notice when you like something.** The heart says it. A trust list
    gets a notice that it is public; a like doesn't.
 
-## 5. Not in the prototype
+## 5. Not in phase 1
 
 - Likes in a group you only look into from Browse, or on a thread under
   Replies to you in a group you don't subscribe to. You can like posts
@@ -101,9 +103,6 @@ Proposed on 2026-12-22, to be checked by using it:
 - Anything about likes in the thread list.
 - The status line after a sync counts likes among "new posts or
   updates".
-
-Left for when it is kept: the spec (sections 2, 4, 6 and 9),
-[gui.md](gui.md) and [json-output.md](json-output.md).
 
 ## 6. What was checked
 

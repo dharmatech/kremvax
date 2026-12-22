@@ -147,7 +147,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.12", "features": ["json", "paths", "replies", "mentions"] }
+{ "version": "0.1.0-alpha.12", "features": ["json", "paths", "replies", "mentions", "likes"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -160,6 +160,7 @@ of their own:
 | `paths` | 0.1.0-alpha.9 | `whoami`, `init` and `init --import` give `secret_key_file` and `config_file` |
 | `replies` | 0.1.0-alpha.10 | the `replies` command, and `replies` in `sync` |
 | `mentions` | 0.1.0-alpha.11 | `mentions` in each post of `show`; `mentioned` and `unmatched` from `post` and `reply`; `in_your_thread` and `mentions_you` in `replies`; `mentions` in `sync` |
+| `likes` | 0.1.0-alpha.13 | the `like` and `unlike` commands, and `likes` in each post of `show` |
 
 ### `groups`
 
@@ -319,7 +320,8 @@ nothing read.
       "hidden": false,
       "mentions": [
         { "start": 4, "end": 73, "person": PERSON }
-      ]
+      ],
+      "likes": LIKES
     }
   ],
   "lines": [
@@ -356,7 +358,21 @@ output shows each one as `@name` with the person's marks; a front end
 can do the same by replacing `body` from `start` to `end`. Empty when
 the post is deleted.
 
-### Writing: `post`, `reply`, `delete`, `outbox`
+`likes` is who likes the post, `LIKES` above and below:
+
+```json
+{ "count": 12, "mine": true, "people": [PERSON], "hidden": 950, "muted": 1 }
+```
+
+`count` is how many people's likes count (spec section 5.7), and `mine`
+whether yours is one of them. `people` are the first of them, at most
+ten: you, then the people you trust, the nearest first, then the rest,
+the earliest like first. Someone without a stored profile has a short
+npub for a name, as elsewhere; the text output only counts those.
+`hidden` and `muted` are likes left out of `count`: from people the
+reading mode hides, and from people you muted. A deleted post has none.
+
+### Writing: `post`, `reply`, `like`, `delete`, `outbox`
 
 `post [GROUP] --draft` and `reply POST --draft` print the draft the
 editor would have started with, and post nothing. A new thread's has
@@ -397,9 +413,19 @@ keys you pasted, and `nostr:` links you wrote. `unmatched` are the
 An `@name` that two people you trust go by, equally near, posts nothing:
 it is a `draft` error whose message names both keys (spec section 4.4).
 
+`like POST` and `unlike POST` print the post, whether anything changed,
+and its likes after the change, so a front end can redraw them without
+`show`, which would mark the thread read:
+
+```json
+{ "id": "…", "changed": true, "likes": LIKES }
+```
+
+Liking your own post, or a deleted one, is an error of the kind `error`.
+
 `delete POST --yes` prints `{ "id": "…", "request": "…" }`, the post
 and the deletion request. `outbox` lists everything waiting to be sent,
-posts and also profiles, trust lists and deletion requests:
+posts and also likes, profiles, trust lists and deletion requests:
 
 ```json
 {
