@@ -98,7 +98,7 @@ cargo run -p kremvax-client --example sample-showcase ws://127.0.0.1:7777
 cargo run --release -p kremvax-gui -- --home /tmp/kremvax-test
 ```
 
-On the first screen, remove the two public relays and add
+On the first screen, remove the public relays and add
 `ws://127.0.0.1:7777`. Then subscribe to `comp.lang.lisp`, or find the
 groups under **Browse**. `sample-showcase` prints the keys of two
 people; trust them in Settings to see the trust marks. The README's

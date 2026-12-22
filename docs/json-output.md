@@ -502,7 +502,7 @@ people.
   "likes": ["…"],
   "relays": [
     {
-      "url": "wss://nos.lol",
+      "url": "wss://relay.primal.net",
       "connected": true,
       "accepted": 1,
       "received": 40,
@@ -550,7 +550,7 @@ is empty after the other three.
 ### Lists: `relays`, `muted`, `trusted`
 
 ```json
-{ "relays": ["wss://nos.lol", "wss://relay.primal.net"] }
+{ "relays": ["wss://relay.primal.net", "wss://relay.ditto.pub"] }
 ```
 
 ```json

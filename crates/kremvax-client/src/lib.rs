@@ -66,10 +66,18 @@ use crate::trust::TrustWeb;
 /// Shortest id prefix accepted when looking up a post.
 pub const MIN_ID_PREFIX: usize = 4;
 
-/// The relays a new identity starts with when none are given. Both passed
-/// every test in `docs/relay-testing.md`. They are public: anyone can read
+/// The relays a new identity starts with when none are given;
+/// `docs/relay-testing.md` has why these. They are public: anyone can read
 /// what is posted to them.
-pub const DEFAULT_RELAYS: [&str; 2] = ["wss://nos.lol", "wss://relay.primal.net"];
+pub const DEFAULT_RELAYS: [&str; 3] = [
+    "wss://relay.primal.net",
+    "wss://relay.ditto.pub",
+    "wss://offchain.pub",
+];
+
+/// Relays that were in [`DEFAULT_RELAYS`] once. Identities made then still
+/// use them, and they are just as public.
+const FORMER_DEFAULT_RELAYS: [&str; 1] = ["wss://nos.lol"];
 
 /// [`DEFAULT_RELAYS`], parsed.
 pub fn default_relays() -> Vec<RelayUrl> {
@@ -77,6 +85,15 @@ pub fn default_relays() -> Vec<RelayUrl> {
         .iter()
         .map(|r| RelayUrl::parse(r).expect("default relay URLs are valid"))
         .collect()
+}
+
+/// Whether `url` is a relay known to be public: one that new identities
+/// start with, or once did. False says nothing about other relays.
+pub fn is_known_public(url: &RelayUrl) -> bool {
+    DEFAULT_RELAYS
+        .iter()
+        .chain(&FORMER_DEFAULT_RELAYS)
+        .any(|r| RelayUrl::parse(r).is_ok_and(|r| r == *url))
 }
 
 /// Changes to the user's profile. `None` leaves a field as it is; an empty
@@ -979,6 +996,16 @@ fn tag<const N: usize>(values: [&str; N]) -> Result<Tag> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_relays_past_and_present_are_known_to_be_public() {
+        assert!(default_relays().iter().all(is_known_public));
+        let public = |url| is_known_public(&RelayUrl::parse(url).unwrap());
+        assert!(public("wss://nos.lol"));
+        assert!(public("wss://nos.lol/"));
+        assert!(!public("ws://127.0.0.1:7777"));
+        assert!(!public("wss://relay.example"));
+    }
 
     #[tokio::test]
     async fn init_uses_default_relays_only_when_none_are_given() {

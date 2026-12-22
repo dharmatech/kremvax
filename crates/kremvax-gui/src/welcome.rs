@@ -15,7 +15,7 @@ use gpui_kit::*;
 use kremvax_client::nostr_sdk::prelude::ToBech32;
 use kremvax_client::{
     Kremvax, Paths, ProfileUpdate, PublicKey, RelayUrl, config, default_relays, identity,
-    lookup_profile,
+    is_known_public, lookup_profile,
 };
 
 use crate::backend::{self, Backend};
@@ -457,15 +457,14 @@ impl Render for Welcome {
             Mode::Create => self.render_name(cx),
             Mode::Import => self.render_key(cx),
         };
-        let defaults = default_relays();
-        let public = self.relays.iter().any(|r| defaults.contains(r));
+        let public = self.relays.iter().any(is_known_public);
         let relay_rows = self.relays.iter().enumerate().map(|(i, url)| {
             let url = url.clone();
             h_flex()
                 .gap_2()
                 .items_center()
                 .child(div().flex_1().child(url.to_string()))
-                .when(defaults.contains(&url), |row| {
+                .when(is_known_public(&url), |row| {
                     row.child(ui::tag("public", cx.theme().warning))
                 })
                 .child(
