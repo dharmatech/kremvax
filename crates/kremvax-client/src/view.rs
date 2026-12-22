@@ -1,6 +1,7 @@
 //! Plain data for screens: what the CLI prints and the GUI will draw.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use kremvax_core::{GroupName, GroupNode};
 use nostr_sdk::prelude::*;
@@ -429,6 +430,19 @@ pub struct PostView {
     /// trust in this thread). The body is still here for showing on
     /// request. Never unread, and never set on the thread's first post.
     pub hidden: bool,
+    /// The people the body mentions (spec 4.4), in order. Empty when the
+    /// post is deleted.
+    pub mentions: Vec<Mention>,
+}
+
+/// A mention in a post's body: where its link is, and whom it names.
+#[derive(Debug, Clone)]
+pub struct Mention {
+    /// The `nostr:npub1…` or `nostr:nprofile1…` link, as a byte range of
+    /// the body.
+    pub range: Range<usize>,
+    /// Named and marked as authors are.
+    pub person: Author,
 }
 
 impl PostView {

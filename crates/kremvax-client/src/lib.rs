@@ -25,6 +25,7 @@ pub mod trust;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::{Mutex, MutexGuard};
 
 use kremvax_core::tree::MAX_DEPTH;
@@ -46,7 +47,7 @@ pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport, lookup_profile};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{
-    Author, BrowseList, GroupSummary, PostView, RepliesToYou, ReplyToYou, ThreadSummary,
+    Author, BrowseList, GroupSummary, Mention, PostView, RepliesToYou, ReplyToYou, ThreadSummary,
     ThreadView, Voucher,
 };
 
@@ -461,8 +462,14 @@ impl Kremvax {
         let pending = self.state.outbox_ids()?;
         let deleted = self.deleted_among(&events).await?;
         let (web, mutes) = self.standings().await?;
+        let mentions: HashMap<EventId, Vec<(Range<usize>, PublicKey)>> = events
+            .iter()
+            .filter(|e| !deleted.contains(&e.id))
+            .map(|e| (e.id, text::mentions(&e.content)))
+            .collect();
+        let mentioned = mentions.values().flatten().map(|(_, pk)| *pk);
         let names = self
-            .authors_with(&web, events.iter().map(|e| e.pubkey))
+            .authors_with(&web, events.iter().map(|e| e.pubkey).chain(mentioned))
             .await?;
         let me = self.public_key();
         let reading = Reading::new(self.reading_mode(), me, &web, &mutes);
@@ -501,6 +508,15 @@ impl Kremvax {
                     pending: pending.contains(&event.id),
                     muted,
                     hidden,
+                    mentions: mentions
+                        .get(&event.id)
+                        .into_iter()
+                        .flatten()
+                        .map(|(range, pk)| Mention {
+                            range: range.clone(),
+                            person: names[pk].clone(),
+                        })
+                        .collect(),
                 }
             })
             .collect();

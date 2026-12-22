@@ -18,9 +18,9 @@ use serde::Serialize;
 
 /// Features a front end may check for in `kremvax version`: `json`,
 /// `paths` (`whoami` and `init` say where the secret key and config are),
-/// and `replies` (the `replies` command, and `sync` names new replies to
-/// the user).
-pub const FEATURES: &[&str] = &["json", "paths", "replies"];
+/// `replies` (the `replies` command, and `sync` names new replies to the
+/// user), and `mentions` (`show` gives each post's mentions).
+pub const FEATURES: &[&str] = &["json", "paths", "replies", "mentions"];
 
 fn hex(id: &EventId) -> String {
     id.to_hex()
@@ -539,6 +539,28 @@ pub struct Post {
     pub pending: bool,
     pub muted: bool,
     pub hidden: bool,
+    /// The people the body mentions, in order; empty when deleted.
+    pub mentions: Vec<Mention>,
+}
+
+/// A mention in a post's body: where its `nostr:` link is, counted in
+/// characters (Unicode code points), and whom it names.
+#[derive(Debug, Serialize)]
+pub struct Mention {
+    pub start: usize,
+    pub end: usize,
+    pub person: Person,
+}
+
+impl Mention {
+    fn new(body: &str, m: &kremvax_client::Mention) -> Self {
+        let start = body[..m.range.start].chars().count();
+        Self {
+            start,
+            end: start + body[m.range.clone()].chars().count(),
+            person: Person::from(&m.person),
+        }
+    }
 }
 
 /// A line of the thread: one post, or a run of posts the reading mode
@@ -575,6 +597,11 @@ impl From<&ThreadView> for Show {
                     pending: p.pending,
                     muted: p.muted,
                     hidden: p.hidden,
+                    mentions: p
+                        .body
+                        .as_deref()
+                        .map(|b| p.mentions.iter().map(|m| Mention::new(b, m)).collect())
+                        .unwrap_or_default(),
                 })
                 .collect(),
             lines: v
@@ -1047,6 +1074,7 @@ mod tests {
             pending: false,
             muted: false,
             hidden,
+            mentions: Vec::new(),
         };
         let mut view = ThreadView {
             id: id(1),
@@ -1163,9 +1191,31 @@ mod tests {
     }
 
     #[test]
+    fn mentions_count_characters() {
+        let bob = person("bob");
+        let link = format!("nostr:{}", bob.pubkey.to_bech32().unwrap());
+        let body = format!("é {link}!");
+        let range = kremvax_client::text::mentions(&body)[0].0.clone();
+        let m = value(&Mention::new(
+            &body,
+            &kremvax_client::Mention {
+                range,
+                person: bob.clone(),
+            },
+        ));
+        assert_eq!(m["start"], 2);
+        assert_eq!(m["end"], 2 + link.len());
+        assert_eq!(m["person"]["name"], "bob");
+        assert_eq!(m["person"]["npub"], bob.npub());
+    }
+
+    #[test]
     fn version_lists_the_features() {
         let v = value(&Version::new());
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(v["features"], json!(["json", "paths", "replies"]));
+        assert_eq!(
+            v["features"],
+            json!(["json", "paths", "replies", "mentions"])
+        );
     }
 }

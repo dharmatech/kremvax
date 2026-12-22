@@ -11,7 +11,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use kremvax_client::nostr_sdk::prelude::ToBech32;
+use kremvax_client::nostr_sdk::prelude::{PublicKey, ToBech32};
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
     Activity, Author, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Mute, Muted,
@@ -1405,15 +1405,29 @@ fn render_thread(view: &ThreadView, all: bool) -> String {
             text("(a reply to a post that is not available here)");
         }
         match &post.body {
-            Some(body) => body.lines().for_each(|l| text(&clean(l))),
+            Some(body) => kremvax_client::text::name_mentions(body, |pk| mention_name(post, pk))
+                .lines()
+                .for_each(|l| text(&clean(l))),
             None => text("(deleted by its author)"),
         }
         text("");
     }
-    let shown = lines.iter().filter_map(|l| match l.shown {
-        Shown::Post(i) => Some(&view.posts[i].author),
-        Shown::Hidden(_) => None,
-    });
+    // The people shown: who wrote the posts, and whom the texts shown
+    // mention.
+    let shown = lines
+        .iter()
+        .filter_map(|l| match l.shown {
+            Shown::Post(i) => Some(&view.posts[i]),
+            Shown::Hidden(_) => None,
+        })
+        .flat_map(move |p| {
+            let mentions = if p.muted && !all {
+                &[][..]
+            } else {
+                &p.mentions[..]
+            };
+            std::iter::once(&p.author).chain(mentions.iter().map(|m| &m.person))
+        });
     for line in legend(shown) {
         let _ = writeln!(out, "{line}");
     }
@@ -2240,6 +2254,15 @@ fn author_name(author: &Author) -> String {
     out
 }
 
+/// How a post's text shows a mention of `pubkey`: `@` and the person's
+/// name with their marks.
+fn mention_name(post: &kremvax_client::PostView, pubkey: &PublicKey) -> String {
+    match post.mentions.iter().find(|m| m.person.pubkey == *pubkey) {
+        Some(m) => format!("@{}", author_name(&m.person)),
+        None => format!("@{}", kremvax_client::view::short_npub(pubkey)),
+    }
+}
+
 /// What the marks among `authors` mean, one line each, for the end of a
 /// list.
 fn legend<'a>(authors: impl Iterator<Item = &'a Author> + Clone) -> Vec<String> {
@@ -2472,6 +2495,7 @@ mod tests {
             pending: false,
             muted,
             hidden: false,
+            mentions: Vec::new(),
         };
         let mut view = ThreadView {
             id: EventId::from_byte_array([1; 32]),
@@ -2516,6 +2540,67 @@ mod tests {
     }
 
     #[test]
+    fn mentions_show_by_name_with_marks() {
+        use kremvax_client::nostr_sdk::prelude::{EventId, Keys, Timestamp};
+        use kremvax_client::{Mention, PostView};
+        let person = |name: &str, trusted: bool, copy: bool| Author {
+            name: name.to_string(),
+            trusted,
+            shares_trusted_name: copy,
+            ..Author::new(Keys::generate().public_key(), None)
+        };
+        let (bob, fake) = (person("bob", true, false), person("bob", false, true));
+        let link = |a: &Author| format!("nostr:{}", a.pubkey.to_bech32().unwrap());
+        let body = format!(
+            "Ask {} or {}?\n`{}` is code.",
+            link(&bob),
+            link(&fake),
+            link(&bob)
+        );
+        let mentions = kremvax_client::text::mentions(&body)
+            .into_iter()
+            .zip([bob.clone(), fake.clone()])
+            .map(|((range, _), person)| Mention { range, person })
+            .collect();
+        let view = ThreadView {
+            id: EventId::from_byte_array([1; 32]),
+            group: GroupName::parse("comp.lang.lisp").unwrap(),
+            subject: "Macros".into(),
+            posts: vec![PostView {
+                id: EventId::from_byte_array([1; 32]),
+                author: person("carol", false, false),
+                created_at: Timestamp::from(1_765_000_000),
+                parent: None,
+                depth: 0,
+                prefix: String::new(),
+                continuation: String::new(),
+                changed_subject: None,
+                body: Some(body),
+                missing_parent: false,
+                unread: false,
+                mine: false,
+                pending: false,
+                muted: false,
+                hidden: false,
+                mentions,
+            }],
+            muted: None,
+            mode: ReadingMode::Everyone,
+        };
+        let out = render_thread(&view, false);
+        assert!(out.contains("\nAsk @bob ✓ or @bob !?\n"), "{out}");
+        assert!(
+            out.contains(&format!("\n`{}` is code.\n", link(&bob))),
+            "{out}"
+        );
+        // The marks are explained though only mentions carry them.
+        assert!(out.ends_with(
+            "✓ marks people you trust.\n\
+             ! has the name of someone you trust, but not their key: perhaps a copy.\n"
+        ));
+    }
+
+    #[test]
     fn posts_from_people_you_dont_know_fold_or_go() {
         use kremvax_client::PostView;
         use kremvax_client::nostr_sdk::prelude::{EventId, Keys, Timestamp};
@@ -2538,6 +2623,7 @@ mod tests {
             pending: false,
             muted: false,
             hidden,
+            mentions: Vec::new(),
         };
         let mut view = ThreadView {
             id: EventId::from_byte_array([1; 32]),

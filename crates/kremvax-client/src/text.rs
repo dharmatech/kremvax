@@ -3,14 +3,21 @@
 //! A body is plain text that follows a few long-standing conventions:
 //! blank lines between paragraphs, `>` at the start of quoted lines,
 //! `*emphasis*`, `**strong**`, `` `code` ``, code blocks fenced with three
-//! backticks, and bare URLs. [`parse`] finds exactly those and nothing
-//! else: a line starting with `#` is not a heading, `1.` does not start a
-//! list, and HTML is never interpreted. Every line break the author typed
-//! is kept.
+//! backticks, bare URLs, and mentions: `nostr:npub1…` and
+//! `nostr:nprofile1…` links naming a person (NIP-21, NIP-27). [`parse`]
+//! finds exactly those and nothing else: a line starting with `#` is not a
+//! heading, `1.` does not start a list, and HTML is never interpreted.
+//! Every line break the author typed is kept.
 //!
 //! [`to_markdown`] writes a parsed body as CommonMark in which everything
 //! else shows exactly as typed, for clients that draw text with a Markdown
 //! renderer. Such a renderer should still be told not to interpret HTML.
+//! [`mentions`] says where the mentions are, for clients that show the
+//! text as typed but a mention by name.
+
+use std::ops::Range;
+
+use nostr_sdk::prelude::{FromBech32, Nip19, PublicKey, ToBech32};
 
 /// A paragraph, a quote or a code block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +44,8 @@ pub enum Span {
     Code(String),
     /// A bare `http://` or `https://` URL.
     Url(String),
+    /// A `nostr:npub1…` or `nostr:nprofile1…` link: the person it names.
+    Mention(PublicKey),
 }
 
 /// How a run of text is emphasized.
@@ -53,10 +62,42 @@ pub struct Style {
 /// Find the conventions in a body.
 pub fn parse(body: &str) -> Vec<Block> {
     let lines: Vec<&str> = body.lines().collect();
-    blocks(&lines)
+    blocks(&lines, &mut Vec::new())
 }
 
-fn blocks(lines: &[&str]) -> Vec<Block> {
+/// The mentions in a body, in order: where each link is, as a byte range
+/// of `body`, and whom it names. A link in code is not a mention.
+pub fn mentions(body: &str) -> Vec<(Range<usize>, PublicKey)> {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut found = Vec::new();
+    blocks(&lines, &mut found);
+    found
+        .into_iter()
+        .map(|(link, pubkey)| {
+            // Every line, and every piece of one, is a slice of `body`.
+            let start = link.as_ptr() as usize - body.as_ptr() as usize;
+            (start..start + link.len(), pubkey)
+        })
+        .collect()
+}
+
+/// A body as typed, with each mention replaced by `name` of the person it
+/// names.
+pub fn name_mentions(body: &str, name: impl Fn(&PublicKey) -> String) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut at = 0;
+    for (range, pubkey) in mentions(body) {
+        out.push_str(&body[at..range.start]);
+        out.push_str(&name(&pubkey));
+        at = range.end;
+    }
+    out.push_str(&body[at..]);
+    out
+}
+
+/// Parse lines into blocks, adding each mention's link, a slice of its
+/// line, to `found`.
+fn blocks<'a>(lines: &[&'a str], found: &mut Vec<(&'a str, PublicKey)>) -> Vec<Block> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -78,14 +119,14 @@ fn blocks(lines: &[&str]) -> Vec<Block> {
                 inner.push(text);
                 i += 1;
             }
-            out.push(Block::Quote(blocks(&inner)));
+            out.push(Block::Quote(blocks(&inner, found)));
         } else {
             let mut para = Vec::new();
             while let Some(&l) = lines.get(i) {
                 if l.trim().is_empty() || fence_open(l).is_some() || quoted(l).is_some() {
                     break;
                 }
-                para.push(spans(l.trim_end()));
+                para.push(spans(l.trim_end(), found));
                 i += 1;
             }
             out.push(Block::Paragraph(para));
@@ -152,13 +193,14 @@ enum Token {
     },
     Code(String),
     Url(String),
+    Mention(PublicKey),
 }
 
-fn spans(line: &str) -> Line {
-    resolve(tokens(line))
+fn spans<'a>(line: &'a str, found: &mut Vec<(&'a str, PublicKey)>) -> Line {
+    resolve(tokens(line, found))
 }
 
-fn tokens(line: &str) -> Vec<Token> {
+fn tokens<'a>(line: &'a str, found: &mut Vec<(&'a str, PublicKey)>) -> Vec<Token> {
     let mut out = Vec::new();
     let mut text = String::new();
     let mut i = 0;
@@ -203,6 +245,13 @@ fn tokens(line: &str) -> Vec<Token> {
         {
             push_text(&mut out, &mut text);
             out.push(Token::Url(rest[..len].to_string()));
+            i += len;
+        } else if let Some((len, pubkey)) =
+            mention_len(rest).filter(|_| !prev.is_some_and(char::is_alphanumeric))
+        {
+            push_text(&mut out, &mut text);
+            found.push((&rest[..len], pubkey));
+            out.push(Token::Mention(pubkey));
             i += len;
         } else {
             text.push(c);
@@ -275,6 +324,27 @@ fn url_len(s: &str) -> Option<usize> {
     (end > scheme).then_some(end)
 }
 
+/// The length of a mention at the start of `s`, a `nostr:` link to an
+/// `npub1…` or an `nprofile1…`, and whom it names. Other `nostr:` links,
+/// to posts for one, are not mentions.
+fn mention_len(s: &str) -> Option<(usize, PublicKey)> {
+    const SCHEME: &str = "nostr:";
+    if !s.get(..SCHEME.len())?.eq_ignore_ascii_case(SCHEME) {
+        return None;
+    }
+    let rest = &s[SCHEME.len()..];
+    let len = rest
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(rest.len());
+    // Bech32 is all lowercase or all uppercase.
+    let pubkey = match Nip19::from_bech32(&rest[..len].to_ascii_lowercase()).ok()? {
+        Nip19::Pubkey(pubkey) => pubkey,
+        Nip19::Profile(profile) => profile.public_key,
+        _ => return None,
+    };
+    Some((SCHEME.len() + len, pubkey))
+}
+
 /// Pair up emphasis markers and turn tokens into spans. A marker that
 /// pairs with nothing is plain text.
 fn resolve(tokens: Vec<Token>) -> Line {
@@ -318,6 +388,7 @@ fn resolve(tokens: Vec<Token>) -> Line {
             Token::Marker { size, .. } => push_span(&mut out, &"*".repeat(size), style),
             Token::Code(c) => out.push(Span::Code(c)),
             Token::Url(u) => out.push(Span::Url(u)),
+            Token::Mention(pubkey) => out.push(Span::Mention(pubkey)),
         }
     }
     out
@@ -346,9 +417,10 @@ const NBSP: char = '\u{a0}';
 
 /// A body as CommonMark that shows everything apart from the conventions
 /// exactly as typed: other punctuation is escaped, line breaks are hard
-/// breaks, and spaces that a Markdown renderer would fold are kept.
-pub fn markdown(body: &str) -> String {
-    to_markdown(&parse(body))
+/// breaks, and spaces that a Markdown renderer would fold are kept. Each
+/// mention is a link to `nostr:npub1…`, its text `name` of the person.
+pub fn markdown(body: &str, name: impl Fn(&PublicKey) -> String) -> String {
+    to_markdown(&parse(body), &name)
 }
 
 /// One line of plain text as CommonMark that shows exactly as written,
@@ -361,22 +433,22 @@ pub fn literal(line: &str) -> String {
 }
 
 /// Parsed blocks as CommonMark. See [`markdown`].
-pub fn to_markdown(blocks: &[Block]) -> String {
+pub fn to_markdown(blocks: &[Block], name: &dyn Fn(&PublicKey) -> String) -> String {
     blocks
         .iter()
-        .map(block_markdown)
+        .map(|b| block_markdown(b, name))
         .collect::<Vec<_>>()
         .join("\n\n")
 }
 
-fn block_markdown(block: &Block) -> String {
+fn block_markdown(block: &Block, name: &dyn Fn(&PublicKey) -> String) -> String {
     match block {
         Block::Paragraph(lines) => lines
             .iter()
-            .map(|l| line_markdown(l))
+            .map(|l| line_markdown(l, name))
             .collect::<Vec<_>>()
             .join("\\\n"),
-        Block::Quote(inner) => to_markdown(inner)
+        Block::Quote(inner) => to_markdown(inner, name)
             .lines()
             .map(|l| {
                 if l.is_empty() {
@@ -399,7 +471,7 @@ fn block_markdown(block: &Block) -> String {
     }
 }
 
-fn line_markdown(line: &[Span]) -> String {
+fn line_markdown(line: &[Span], name: &dyn Fn(&PublicKey) -> String) -> String {
     let mut out = String::new();
     for span in line {
         match span {
@@ -430,9 +502,40 @@ fn line_markdown(line: &[Span]) -> String {
                 out.push_str(&format!("{ticks}{pad}{code}{pad}{ticks}"));
             }
             Span::Url(url) => out.push_str(&format!("<{url}>")),
+            Span::Mention(pubkey) => {
+                // One line of text: a name can hold anything.
+                let text: String = name(pubkey)
+                    .chars()
+                    .map(|c| {
+                        if c.is_whitespace() || c.is_control() {
+                            ' '
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                out.push('[');
+                push_escaped(&mut out, &text);
+                out.push_str("](");
+                out.push_str(&mention_url(pubkey));
+                out.push(')');
+            }
         }
     }
     out
+}
+
+/// The URL a mention links to: `nostr:npub1…`.
+pub fn mention_url(pubkey: &PublicKey) -> String {
+    format!("nostr:{}", pubkey.to_bech32().expect("a key encodes"))
+}
+
+/// The person a mention's link names, from [`mention_url`]'s URL.
+pub fn mentioned(url: &str) -> Option<PublicKey> {
+    match mention_len(url)? {
+        (len, pubkey) if len == url.len() => Some(pubkey),
+        _ => None,
+    }
 }
 
 /// Text with every ASCII punctuation character escaped, so that nothing
@@ -470,7 +573,35 @@ fn longest_run(s: &str, c: char) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use nostr_sdk::prelude::{EventId, Keys, Nip19Profile, RelayUrl};
+
     use super::*;
+
+    fn spans(line: &str) -> Line {
+        super::spans(line, &mut Vec::new())
+    }
+
+    /// Mentions named by their npub's first characters, as `@npub1abcd`.
+    fn markdown(body: &str) -> String {
+        super::markdown(body, short)
+    }
+
+    fn short(pubkey: &PublicKey) -> String {
+        format!("@{}", &pubkey.to_bech32().unwrap()[..9])
+    }
+
+    fn key() -> PublicKey {
+        Keys::generate().public_key()
+    }
+
+    fn npub(pubkey: &PublicKey) -> String {
+        pubkey.to_bech32().unwrap()
+    }
+
+    fn nprofile(pubkey: &PublicKey) -> String {
+        let relay = RelayUrl::parse("wss://relay.example.com").unwrap();
+        Nip19Profile::new(*pubkey, [relay]).to_bech32().unwrap()
+    }
 
     fn text(t: &str) -> Span {
         Span::Text {
@@ -682,6 +813,78 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mentions_are_nostr_links_to_people() {
+        let (a, b) = (key(), key());
+        let line = format!("hi nostr:{} and nostr:{}!", npub(&a), nprofile(&b));
+        assert_eq!(
+            spans(&line),
+            vec![
+                text("hi "),
+                Span::Mention(a),
+                text(" and "),
+                Span::Mention(b),
+                text("!"),
+            ]
+        );
+        // Bech32 may be all uppercase, and so may the scheme.
+        let upper = format!("NOSTR:{}", npub(&a).to_uppercase());
+        assert_eq!(spans(&upper), vec![Span::Mention(a)]);
+    }
+
+    #[test]
+    fn other_nostr_links_are_text() {
+        let a = npub(&key());
+        let note = EventId::from_hex(&"ab".repeat(32))
+            .unwrap()
+            .to_bech32()
+            .unwrap();
+        let broken = format!("nostr:{}x", &a[..a.len() - 1]);
+        for s in [
+            format!("nostr:{note}"),
+            format!("xnostr:{a}"),
+            format!("npub: {a}"),
+            broken,
+            "nostr:".to_string(),
+        ] {
+            assert_eq!(spans(&s), vec![text(&s)], "{s}");
+        }
+        let code = format!("`nostr:{a}`");
+        assert_eq!(spans(&code), vec![Span::Code(format!("nostr:{a}"))]);
+    }
+
+    #[test]
+    fn mentions_say_where_they_are() {
+        let (a, b) = (key(), key());
+        let (la, lb) = (
+            format!("nostr:{}", npub(&a)),
+            format!("nostr:{}", nprofile(&b)),
+        );
+        let body = format!("> é {la} wrote\n```\n{la} in code\n```\r\nthanks, {lb}.\n`{la}`");
+        let found = mentions(&body);
+        assert_eq!(found.len(), 2);
+        assert_eq!(&body[found[0].0.clone()], la);
+        assert_eq!(found[0].1, a);
+        assert_eq!(&body[found[1].0.clone()], lb);
+        assert_eq!(found[1].1, b);
+        assert_eq!(
+            name_mentions(&body, |pk| if *pk == a { "@a".into() } else { "@b".into() }),
+            format!("> é @a wrote\n```\n{la} in code\n```\r\nthanks, @b.\n`{la}`")
+        );
+        assert_eq!(name_mentions("no one", |_| unreachable!()), "no one");
+    }
+
+    #[test]
+    fn mention_urls_go_both_ways() {
+        let a = key();
+        let url = mention_url(&a);
+        assert_eq!(url, format!("nostr:{}", npub(&a)));
+        assert_eq!(mentioned(&url), Some(a));
+        assert_eq!(mentioned(&format!("nostr:{}", nprofile(&a))), Some(a));
+        assert_eq!(mentioned(&format!("{url}.")), None);
+        assert_eq!(mentioned("https://example.com"), None);
+    }
+
     // --- Checked with the Markdown parser GPUI Kit's text view uses ----------
 
     use markdown::mdast::Node;
@@ -879,6 +1082,21 @@ mod tests {
         assert_eq!(
             r.text,
             "Hi you and all, see https://x.org/a_b?c=(d).\n\nquoted code\n\necho <hi> *"
+        );
+    }
+
+    #[test]
+    fn markdown_links_mentions_by_name() {
+        let a = key();
+        let body = format!("*hi* nostr:{} and `nostr:{}`", npub(&a), npub(&a));
+        let md = super::markdown(&body, |_| "@a]b\n[c ✓".to_string());
+        let tree = markdown::to_mdast(&md, &parse_options()).expect("parses");
+        let mut out = Rendered::default();
+        walk(&tree, &mut out);
+        assert_eq!(out.links, vec![mention_url(&a)]);
+        assert_eq!(
+            out.text.replace(NBSP, " "),
+            format!("hi @a]b [c ✓ and nostr:{}", npub(&a))
         );
     }
 }

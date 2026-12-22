@@ -530,6 +530,7 @@ mod tests {
                 pending: false,
                 muted: false,
                 hidden: false,
+                mentions: Vec::new(),
             })
             .collect();
         ThreadView {

@@ -113,6 +113,12 @@ library's `text::markdown` turns a body into Markdown in which:
 - the conventions become Markdown: `*em*`, `**strong**`, `` `code` ``,
   `>` quotes (nested, and code inside quotes), fenced code, bare URLs as
   autolinks;
+- a mention (`nostr:npub1…` or `nostr:nprofile1…`, issue #7) becomes a
+  link to `nostr:npub1…` whose text the GUI chooses: `@name` from the
+  mentioned person's profile, then ✓ if the user trusts them, or "(not
+  trusted)", and "(not the NAME you trust)" for a copy of a trusted
+  person's name, as a post's header says them. Over it, a tooltip gives
+  the short npub and how trust reaches them; a click does nothing yet;
 - every other ASCII punctuation character is escaped, so `<b>`, `# x`,
   `1.`, `|`, `$x$`, `~~` and `[a](b)` show as typed;
 - line breaks are hard breaks and repeated spaces are kept.
@@ -124,6 +130,12 @@ GFM and math) and check that nothing else turns into structure.
 
 Image links are shown as links, not loaded: loading an image tells its
 host who is reading. An opt-in setting could come later.
+
+The name in a mention is always the one the reader's own store gives the
+key, never text the author wrote: anyone can copy a name, and a label of
+the author's choosing would let a post call someone else's key by a
+trusted person's name. Sync fetches the profiles of people mentioned in
+new posts, so they are named even when they have written nothing here.
 
 ## Fonts
 
@@ -231,7 +243,12 @@ brings the count beside **Replies to you** and "1 new reply to you" in
 the status line; the entry lists the thread with its group, opening it
 shows the reply and clears the count, and it stays selected across the
 Subscribed/Browse switch. Peeking at `test.kremvax` in Browse shows the
-note that Kremvax doesn't keep it up to date.
+note that Kremvax doesn't keep it up to date. Mentions (issue #7) were
+checked with a thread that mentions a trusted nooga, a copy with the same
+name, a key with no profile, nooga again in a quote, and a link in code:
+`@nooga ✓` (the check mark comes from a fallback font, which works),
+`@nooga (not the nooga you trust)`, a short npub, and the code as typed,
+with the tooltips over each.
 
 ## GPUI Kit notes from Phase 2
 

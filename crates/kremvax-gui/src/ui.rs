@@ -120,6 +120,48 @@ pub fn who(author: &Author) -> String {
     }
 }
 
+/// A mention in a post's text: `@name`, then ✓ for someone the user
+/// trusts, or words for someone they chose not to trust and for a copy of
+/// a trusted person's name, as the post's header says them.
+pub fn mention_label(author: &Author) -> String {
+    let mut out = format!("@{}", author.name);
+    if author.trusted {
+        out.push_str(" ✓");
+    } else if author.distrusted {
+        out.push_str(" (not trusted)");
+    }
+    if author.shares_trusted_name {
+        out.push_str(&format!(" (not the {} you trust)", author.name));
+    }
+    out
+}
+
+/// The tooltip over a mention: who it names, by key, and how the user
+/// stands with them.
+pub fn mention_tip(author: &Author) -> String {
+    let mut out = who(author);
+    if author.distrusted {
+        add_sentence(&mut out, "You chose not to trust them.");
+    } else if let Some(path) = author.trust_path() {
+        add_sentence(
+            &mut out,
+            &format!("Trusted through others: you → {path} → {}.", author.name),
+        );
+    } else if author.trusted {
+        add_sentence(&mut out, "You trust them.");
+    }
+    if author.shares_trusted_name {
+        add_sentence(
+            &mut out,
+            &format!(
+                "Not the {} you trust: another key with that name.",
+                author.name
+            ),
+        );
+    }
+    out
+}
+
 /// An error message.
 pub fn error_text(text: impl Into<SharedString>, cx: &App) -> Div {
     div()

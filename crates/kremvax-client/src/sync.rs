@@ -43,8 +43,8 @@
 //! spreads through (Phase 3 design, section 8, step 3), a hop at a time:
 //! the lists of everyone within the trust depth minus one hop, so at
 //! depth 2 the lists of the people the user trusts. Last, it fetches the
-//! profiles of people who wrote new posts, of everyone trusted, and of
-//! the people the user chose not to trust.
+//! profiles of people who wrote new posts or are mentioned in them, of
+//! everyone trusted, and of the people the user chose not to trust.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -52,12 +52,12 @@ use std::time::{Duration, Instant};
 use kremvax_core::{GroupName, Post, classify};
 use nostr_sdk::prelude::*;
 
-use crate::Kremvax;
 use crate::error::{Error, Result};
 use crate::store::{
     CHUNK, deletions_filter, group_filter, profiles_filter, replies_filter, tagged_filter,
 };
 use crate::trust;
+use crate::{Kremvax, text};
 
 /// Margin for authors' clocks (spec section 7).
 pub const DRIFT_SECS: u64 = 10 * 60;
@@ -287,7 +287,7 @@ impl Kremvax {
         // Everyone trusted, so they are named even when they were trusted
         // by key or through others and have posted nothing here yet, and
         // the people the user chose not to trust, for the same reason.
-        let mut authors = std::mem::take(&mut found.authors);
+        let mut authors = std::mem::take(&mut found.people);
         authors.extend(
             self.fetch_trust_lists(client, opts, &mut report.relays)
                 .await?,
@@ -512,8 +512,9 @@ pub(crate) fn plan_chunks(
 /// after them.
 #[derive(Default)]
 pub(crate) struct Found {
-    /// Authors of new posts, whose profiles are fetched afterwards.
-    pub authors: HashSet<PublicKey>,
+    /// Authors of new posts and the people they mention, whose profiles
+    /// are fetched afterwards.
+    pub people: HashSet<PublicKey>,
     /// New posts.
     pub posts: HashSet<EventId>,
 }
@@ -837,7 +838,10 @@ impl RelayPass<'_> {
             if self.kremvax.store.save(&event).await? {
                 self.report.new += 1;
                 if event.kind == Kind::Comment {
-                    self.found.authors.insert(event.pubkey);
+                    self.found.people.insert(event.pubkey);
+                    self.found
+                        .people
+                        .extend(text::mentions(&event.content).into_iter().map(|(_, pk)| pk));
                     self.found.posts.insert(event.id);
                 }
                 got.new_events.push(event);
