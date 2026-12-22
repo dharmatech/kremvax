@@ -1,0 +1,34 @@
+# Kremvax documentation
+
+Short pages that link to each other. Start with whatever interests you.
+
+## Using Kremvax
+
+- [Getting started](../README.md#trying-it): build it, make an identity,
+  and find your way around
+- [Web of trust](web-of-trust.md): whose posts you see, with no
+  moderators
+- [Kremvax on a Mac](macos.md)
+- [Walkthroughs](walkthroughs/README.md): step-by-step sessions, each
+  written for the version of its day
+
+## Building on Kremvax
+
+- [The protocol](spec.md): the Nostr events Kremvax writes and reads
+- [JSON output](json-output.md): use the command-line tool from another
+  program, as the [Emacs client](https://github.com/dharmatech/kremvax.el)
+  does
+- [Inside the graphical client](gui.md)
+
+## Design notes
+
+Why things are the way they are. Each is dated, and may describe plans
+that have since changed.
+
+- [Groups, discovery and spam defense](phase-3-design.md)
+- [Keys and signers](key-handling.md)
+- [Likes](likes.md)
+- [Completing @mentions](mention-completion.md)
+- [Testing against real relays](relay-testing.md)
+- Early experiments: [the protocol](spike-protocol.md) and [the GUI
+  framework](spike-gui.md)

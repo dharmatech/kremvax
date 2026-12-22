@@ -39,6 +39,7 @@ Kremvax also uses these standard events:
 | 0 | Profile (name, about, picture) | NIP-01, NIP-24 |
 | 5 | Deletion request | NIP-09 |
 | 7 | Like (a reaction) | NIP-25 |
+| 30000 | Trust list (a follow set) | NIP-51 |
 
 ## 3. Groups
 
@@ -319,6 +320,37 @@ A like is a NIP-25 reaction with the content `+`:
 
 Section 5.7 says which likes count.
 
+### 4.8 Trust list
+
+A trust list names the people its author vouches for. It is a NIP-51
+follow set with the `d` tag `kremvax-trust`:
+
+```json
+{
+  "kind": 30000,
+  "content": "",
+  "tags": [
+    ["d", "kremvax-trust"],
+    ["title", "Kremvax trust"],
+    ["p", "<pubkey>"],
+    ["p", "<pubkey>"]
+  ]
+}
+```
+
+- A trust list is public, so that trust can spread through it.
+- There is one `p` tag per person, in the order the author came to trust
+  them. Readers use that order to choose between two equally short paths
+  to the same person.
+- Each version replaces the whole list, so it MUST have a later
+  `created_at` than the last. With the same date, relays may keep the old
+  one (NIP-01).
+- When the author trusts nobody any more, Kremvax publishes an empty
+  list, so that relays don't keep the old one.
+- Whom the author chose *not* to trust, or muted, is never published.
+
+[web-of-trust.md](web-of-trust.md) says how Kremvax uses these lists.
+
 ## 5. Reading events
 
 Kremvax reads liberally: it accepts events from other clients whenever
@@ -429,6 +461,7 @@ relays limit filter sizes. Long results come in pages (section 7).
 | Everything rooted at a hashtag, from any client | `{"kinds": [1111], "#K": ["#"], "since": T}` |
 | Fetch posts by id | `{"ids": ["<id>", ...]}` |
 | Profiles | `{"kinds": [0], "authors": ["<pubkey>", ...]}` |
+| Trust lists | `{"kinds": [30000], "authors": ["<pubkey>", ...], "#d": ["kremvax-trust"]}` |
 | Reactions, likes among them | `{"kinds": [7], "#e": ["<post-id>", ...], "since": T}` |
 | Deletion requests | `{"kinds": [5], "#e": ["<post-or-reaction-id>", ...]}` |
 
@@ -591,5 +624,6 @@ as in section 5.2.
 - [NIP-22](https://github.com/nostr-protocol/nips/blob/master/22.md): comments (kind 1111)
 - [NIP-24](https://github.com/nostr-protocol/nips/blob/master/24.md): extra profile fields
 - [NIP-25](https://github.com/nostr-protocol/nips/blob/master/25.md): reactions
+- [NIP-51](https://github.com/nostr-protocol/nips/blob/master/51.md): lists, including follow sets
 - [NIP-73](https://github.com/nostr-protocol/nips/blob/master/73.md): external content ids, including hashtags
 - [Open topical communities draft](https://github.com/damus-io/dips/pull/4) (Damus DIP, pull request 4)

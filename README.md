@@ -22,6 +22,9 @@ are a made-up sample, from the `sample-showcase` example on a local
 relay. Its names are a tribute to some computing pioneers, who never
 wrote any of it.*
 
+**[Documentation](docs/README.md)**: how to use Kremvax, how to build on
+it, and why it is the way it is.
+
 ## Status: alpha
 
 Kremvax is an experimental alpha. It works well enough for real
@@ -91,8 +94,8 @@ Good to know before you start:
   (the default), collapse the people you don't know, or show only the
   people you trust and the people they reply to. That is the answer to
   one person with a thousand keys: a thousand new keys are a thousand
-  people you don't know ([docs/phase-3-design.md](docs/phase-3-design.md),
-  section 8).
+  people you don't know. [Web of trust](docs/web-of-trust.md) explains
+  how it works.
 - **Where to post.** Talk about Kremvax itself in `nostr.apps.kremvax`:
   groups about Nostr go under `nostr`, and the systems built on it under
   `nostr.apps`. Put test posts in `test.kremvax` or a group under it, so
