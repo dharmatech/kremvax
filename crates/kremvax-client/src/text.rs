@@ -924,7 +924,9 @@ mod tests {
             .unwrap()
             .to_bech32()
             .unwrap();
-        let broken = format!("nostr:{}x", &a[..a.len() - 1]);
+        // One wrong letter, whichever the random key ends in.
+        let wrong = if a.ends_with('x') { 'z' } else { 'x' };
+        let broken = format!("nostr:{}{wrong}", &a[..a.len() - 1]);
         for s in [
             format!("nostr:{note}"),
             format!("xnostr:{a}"),
