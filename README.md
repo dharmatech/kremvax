@@ -58,7 +58,8 @@ posts you write now.
 
 Good to know before you start:
 
-- **Linux and macOS,** built from source (see [Trying it](#trying-it)).
+- **Linux and macOS.** Download it for Linux ([Installing](docs/installing.md)),
+  or build it from source (see [Trying it](#trying-it)).
   The Mac build is new: it passes the tests on GitHub's Mac machines,
   but nobody has tried it on a real Mac yet.
   [docs/macos.md](docs/macos.md) says how to build it and what to check.
@@ -106,7 +107,8 @@ Good to know before you start:
 Please report bugs, rough edges and ideas as
 [GitHub issues](https://github.com/dharmatech/kremvax/issues), or post
 them in `nostr.apps.kremvax`. Say which commit you're running
-(`git describe --tags --always`). Fixes are welcome as pull requests;
+(`git describe --tags --always`), or for a download, what
+`kremvax version` prints. Fixes are welcome as pull requests;
 for anything bigger, open an issue first so we can talk it over.
 
 Features are added one at a time, each tried out for a while before the
@@ -551,6 +553,8 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 - `.github/workflows/ci.yml`: CI on Linux and macOS (Apple Silicon, and
   an Intel build), and screenshots of the graphical client on a Mac,
   taken by `.github/scripts/gui-screenshots.sh`
+- `packaging` and `.github/workflows/release.yml`: the downloads, built
+  when a version tag is pushed, and tried on several distributions
 - `spikes/protocol`: the protocol spike program
 - `docs/spike-gui.md`: results of the Phase 0 GUI framework spike
 - `spikes/sample-thread`, `spikes/gui-egui`, `spikes/gui-gpui`: the GUI

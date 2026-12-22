@@ -43,6 +43,7 @@ The Kremvax graphical client.
                KREMVAX_HOME=DIR does the same.
   --dark       Use the dark theme.
   --light      Use the light theme. Without either, follow the system.
+  --version    Show Kremvax's version.
 ",
         places = Paths::STANDARD_PLACES
     )
@@ -66,6 +67,10 @@ fn parse_args() -> Result<Args, String> {
             "--light" => args.mode = Some(ThemeMode::Light),
             "-h" | "--help" => {
                 print!("{}", usage());
+                std::process::exit(0);
+            }
+            "--version" => {
+                println!("kremvax-gui {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument {other:?}")),
