@@ -13,6 +13,7 @@ pub mod config;
 mod error;
 mod explore;
 pub mod identity;
+mod like;
 mod mention;
 pub mod mute;
 pub mod paths;
@@ -41,6 +42,7 @@ pub use crate::compose::{Draft, DraftError};
 pub use crate::config::Config;
 pub use crate::error::{Error, Result};
 pub use crate::explore::{ScanOptions, ScanReport};
+pub use crate::like::LIKERS_NAMED;
 pub use crate::mention::{Mentionable, typing};
 pub use crate::mute::{Mute, Muted, MutedEntry};
 pub use crate::paths::Paths;
@@ -49,10 +51,11 @@ pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport, lookup_profile};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{
-    Author, BrowseList, GroupSummary, Mention, PostView, Posted, RepliesToYou, ReplyToYou,
+    Author, BrowseList, GroupSummary, Likes, Mention, PostView, Posted, RepliesToYou, ReplyToYou,
     ThreadSummary, ThreadView, Voucher,
 };
 
+use crate::like::Counted;
 use crate::mute::Mutes;
 use crate::reading::Reading;
 use crate::state::State;
@@ -469,13 +472,23 @@ impl Kremvax {
             .filter(|e| !deleted.contains(&e.id))
             .map(|e| (e.id, text::mentions(&e.content)))
             .collect();
-        let mentioned = mentions.values().flatten().map(|(_, pk)| *pk);
-        let names = self
-            .authors_with(&web, events.iter().map(|e| e.pubkey).chain(mentioned))
-            .await?;
         let me = self.public_key();
         let reading = Reading::new(self.reading_mode(), me, &web, &mutes);
         let known = reading.known(&events);
+        let mut likes: HashMap<EventId, Counted> = self
+            .likers(&events)
+            .await?
+            .into_iter()
+            .filter(|(post, _)| !deleted.contains(post))
+            .map(|(post, likers)| {
+                let counted = Counted::new(&likers, &me, &web, &mutes, &reading, &known);
+                (post, counted)
+            })
+            .collect();
+        let mentioned = mentions.values().flatten().map(|(_, pk)| *pk);
+        let likers = likes.values().flat_map(|l| l.named.iter().copied());
+        let people = events.iter().map(|e| e.pubkey).chain(mentioned);
+        let names = self.authors_with(&web, people.chain(likers)).await?;
         let subject = if deleted.contains(&root.id) {
             "(deleted)".to_string()
         } else {
@@ -519,6 +532,10 @@ impl Kremvax {
                             person: names[pk].clone(),
                         })
                         .collect(),
+                    likes: likes
+                        .remove(&event.id)
+                        .map(|counted| counted.named(&names))
+                        .unwrap_or_default(),
                 }
             })
             .collect();

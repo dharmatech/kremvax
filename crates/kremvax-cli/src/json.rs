@@ -21,8 +21,9 @@ use serde::Serialize;
 /// `replies` (the `replies` command, and `sync` names new replies to the
 /// user), and `mentions` (`show` gives each post's mentions, `post` and
 /// `reply` whom they mention, `replies` mentions of the user, and `sync`
-/// new ones).
-pub const FEATURES: &[&str] = &["json", "paths", "replies", "mentions"];
+/// new ones), and `likes` (the `like` and `unlike` commands, and `show`
+/// gives each post's likes).
+pub const FEATURES: &[&str] = &["json", "paths", "replies", "mentions", "likes"];
 
 fn hex(id: &EventId) -> String {
     id.to_hex()
@@ -551,6 +552,35 @@ pub struct Post {
     pub hidden: bool,
     /// The people the body mentions, in order; empty when deleted.
     pub mentions: Vec<Mention>,
+    pub likes: Likes,
+}
+
+/// Who likes a post.
+#[derive(Debug, Serialize)]
+pub struct Likes {
+    /// How many people's likes count.
+    pub count: usize,
+    /// The user's is one of them.
+    pub mine: bool,
+    /// The people to name, in order: the user, then those they trust, then
+    /// the rest. When many like it, only the first of them.
+    pub people: Vec<Person>,
+    /// Likes that don't count, from people the reading mode hides.
+    pub hidden: usize,
+    /// Likes that don't count, from people the user muted.
+    pub muted: usize,
+}
+
+impl From<&kremvax_client::Likes> for Likes {
+    fn from(l: &kremvax_client::Likes) -> Self {
+        Self {
+            count: l.count,
+            mine: l.mine,
+            people: l.people.iter().map(Person::from).collect(),
+            hidden: l.unknown,
+            muted: l.muted,
+        }
+    }
 }
 
 /// A mention in a post's body: where its `nostr:` link is, counted in
@@ -612,6 +642,7 @@ impl From<&ThreadView> for Show {
                         .as_deref()
                         .map(|b| p.mentions.iter().map(|m| Mention::new(b, m)).collect())
                         .unwrap_or_default(),
+                    likes: Likes::from(&p.likes),
                 })
                 .collect(),
             lines: v
@@ -708,6 +739,26 @@ impl Deleted {
         Self {
             id: hex(id),
             request: hex(&request.id),
+        }
+    }
+}
+
+/// A post the user likes now, or no longer.
+#[derive(Debug, Serialize)]
+pub struct LikeChange {
+    pub id: String,
+    pub changed: bool,
+    /// The post's likes after the change.
+    pub likes: Likes,
+}
+
+impl LikeChange {
+    pub fn new(id: &EventId, changed: bool, thread: &ThreadView) -> Self {
+        let likes = thread.posts.iter().find(|p| p.id == *id).map(|p| &p.likes);
+        Self {
+            id: hex(id),
+            changed,
+            likes: Likes::from(likes.unwrap_or(&kremvax_client::Likes::default())),
         }
     }
 }
@@ -1098,6 +1149,13 @@ mod tests {
             muted: false,
             hidden,
             mentions: Vec::new(),
+            likes: kremvax_client::Likes {
+                count: usize::from(n),
+                mine: n == 2,
+                people: vec![person("alice")],
+                unknown: 7,
+                muted: 1,
+            },
         };
         let mut view = ThreadView {
             id: id(1),
@@ -1130,6 +1188,10 @@ mod tests {
         assert_eq!(posts[0]["subject"], Value::Null);
         assert_eq!(posts[4]["body"], Value::Null, "deleted");
         assert!(posts[0].get("prefix").is_none(), "no box drawing");
+        let likes = &posts[1]["likes"];
+        assert_eq!((&likes["count"], &likes["mine"]), (&json!(2), &json!(true)));
+        assert_eq!(likes["people"][0]["name"], "alice");
+        assert_eq!((&likes["hidden"], &likes["muted"]), (&json!(7), &json!(1)));
         assert_eq!(
             v["lines"],
             json!([
@@ -1242,7 +1304,7 @@ mod tests {
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(
             v["features"],
-            json!(["json", "paths", "replies", "mentions"])
+            json!(["json", "paths", "replies", "mentions", "likes"])
         );
     }
 }

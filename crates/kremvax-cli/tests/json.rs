@@ -183,6 +183,34 @@ async fn a_front_end_reads_and_writes_through_json() {
     assert_eq!(ok(&alice, &["show", &thread])["posts"][1]["unread"], false);
     assert_eq!(ok(&alice, &["replies"])["replies"][0]["unread"], false);
 
+    // Alice likes it, once; bob sees who does, and she takes it back.
+    let liked = ok(&alice, &["like", &reply[..8]]);
+    assert_eq!(
+        (&liked["id"], &liked["changed"]),
+        (&json!(reply), &json!(true))
+    );
+    assert_eq!(liked["likes"]["count"], 1);
+    assert_eq!(liked["likes"]["mine"], true);
+    assert_eq!(ok(&alice, &["like", &reply])["changed"], false);
+    assert_eq!(err(&alice, &["like", &thread], 1)["kind"], "error");
+    ok(&alice, &["sync"]);
+    ok(&bob, &["sync"]);
+    let likes = ok(&bob, &["show", &thread])["posts"][1]["likes"].clone();
+    assert_eq!(
+        (&likes["count"], &likes["mine"]),
+        (&json!(1), &json!(false))
+    );
+    assert_eq!(likes["people"][0]["name"], "alice");
+    let unliked = ok(&alice, &["unlike", &reply]);
+    assert_eq!(
+        (&unliked["changed"], &unliked["likes"]["count"]),
+        (&json!(true), &json!(0))
+    );
+    ok(&alice, &["sync"]);
+    ok(&bob, &["sync"]);
+    let shown = ok(&bob, &["show", &thread]);
+    assert_eq!(shown["posts"][1]["likes"]["count"], 0);
+
     // Trust bob by his post, and change settings.
     let trusted = ok(&alice, &["trust", &reply]);
     assert_eq!(trusted["changed"], true);

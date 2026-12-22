@@ -208,6 +208,8 @@ pub fn describe_event(event: &Event) -> String {
             _ => format!("reply: \"{}\"", one_line(&event.content, 60)),
         },
         Kind::Metadata => "profile".to_string(),
+        Kind::Reaction if kremvax_core::liked(event).is_some() => "like".to_string(),
+        Kind::EventDeletion if deletes_a_reaction(event) => "taking back a like".to_string(),
         Kind::EventDeletion => "deletion request".to_string(),
         Kind::FollowSet if crate::trust::is_trust_list(event) => {
             match crate::trust::trusted_in(event).len() {
@@ -217,6 +219,16 @@ pub fn describe_event(event: &Event) -> String {
         }
         other => format!("kind {}", other.as_u16()),
     }
+}
+
+/// Whether a deletion request says (`k`) that it is for a reaction. The
+/// only reactions Kremvax makes, and so deletes, are likes.
+fn deletes_a_reaction(request: &Event) -> bool {
+    let reaction = Kind::Reaction.as_u16().to_string();
+    request
+        .tags
+        .iter()
+        .any(|t| t.kind() == "k" && t.content() == Some(reaction.as_str()))
 }
 
 /// Collapse whitespace and cut to `max` characters.
@@ -447,6 +459,69 @@ pub struct PostView {
     /// The people the body mentions (spec 4.4), in order. Empty when the
     /// post is deleted.
     pub mentions: Vec<Mention>,
+    /// Who likes it. Nobody, when the post is deleted.
+    pub likes: Likes,
+}
+
+/// Who likes a post. A like counts if the thread shows the user posts by
+/// that person: not if the user muted them, nor if the reading mode hides
+/// them there. A person counts once, and a post's own author never.
+#[derive(Debug, Clone, Default)]
+pub struct Likes {
+    /// How many people's likes count.
+    pub count: usize,
+    /// The user's is one of them.
+    pub mine: bool,
+    /// The people whose likes count, to be named: the user, then the
+    /// people they trust, the nearest first, then the rest, the earliest
+    /// like first. At most [`LIKERS_NAMED`](crate::LIKERS_NAMED) of them.
+    pub people: Vec<Author>,
+    /// Likes left out of `count`: those of people the user doesn't know,
+    /// whom the reading mode hides.
+    pub unknown: usize,
+    /// Likes left out of `count`: those of people the user muted.
+    pub muted: usize,
+}
+
+impl Likes {
+    /// The people to name when there is room for `most`, and how many
+    /// others there are. Someone without a stored profile is one of the
+    /// others, unless it is the user: a key says nothing to a reader, and
+    /// in a flood there are only keys.
+    pub fn named(&self, most: usize) -> (Vec<&Author>, usize) {
+        let named: Vec<&Author> = self
+            .people
+            .iter()
+            .enumerate()
+            .filter(|(i, a)| a.is_named() || (self.mine && *i == 0))
+            .map(|(_, a)| a)
+            .take(most)
+            .collect();
+        let others = self.count.saturating_sub(named.len());
+        (named, others)
+    }
+
+    /// The likes left out of `count`, in words, if there are any: `3 from
+    /// people you don't know and 1 from someone you muted`.
+    pub fn left_out(&self) -> Option<String> {
+        let part = |n: usize, one: &str, more: &str| match n {
+            0 => None,
+            1 => Some(format!("1 from {one}")),
+            n => Some(format!("{n} from {more}")),
+        };
+        let parts: Vec<String> = [
+            part(
+                self.unknown,
+                "someone you don't know",
+                "people you don't know",
+            ),
+            part(self.muted, "someone you muted", "people you muted"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(" and "))
+    }
 }
 
 /// A post the user just wrote, and what became of the people it names.

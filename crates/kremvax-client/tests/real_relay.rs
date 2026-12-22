@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use common::*;
 use futures::FutureExt;
-use kremvax_client::kremvax_core::{reply, thread};
-use kremvax_client::{GroupName, Kremvax, Paths, identity};
+use kremvax_client::kremvax_core::{like, reply, thread};
+use kremvax_client::{GroupName, Kremvax, Paths, SyncOptions, identity};
 use nostr_sdk::prelude::*;
 use tempfile::TempDir;
 
@@ -286,6 +286,66 @@ async fn discussion_body(url: &RelayUrl, dir: &TempDir) {
         seen == without_deleted || seen == with_placeholder,
         "{seen:?}"
     );
+}
+
+/// Likes (`docs/likes.md`): one that arrives, is taken back and made
+/// again, and one from a trusted person that later likes would crowd out.
+#[tokio::test]
+async fn real_relay_carries_likes() {
+    let url = relay_or_skip!();
+    let dir = tempfile::tempdir().unwrap();
+    let crowd = [Keys::generate(), Keys::generate(), Keys::generate()];
+    with_cleanup(&url, &dir, &crowd, likes_body(&url, &dir, &crowd)).await;
+}
+
+async fn likes_body(url: &RelayUrl, dir: &TempDir, crowd: &[Keys]) {
+    let group = fresh_group();
+    let alice = person_in(dir, "alice", std::slice::from_ref(url), &group).await;
+    let bob = person_in(dir, "bob", std::slice::from_ref(url), &group).await;
+    let t = alice
+        .post_thread(&group, "Likes", "Like me.")
+        .await
+        .unwrap();
+    sync(&alice).await;
+    sync(&bob).await;
+    let likers = async |k: &Kremvax| {
+        let likes = k.thread(&t.id).await.unwrap().posts.remove(0).likes;
+        let names: Vec<String> = likes.people.into_iter().map(|a| a.name).collect();
+        names
+    };
+
+    assert!(bob.like(&t.id).await.unwrap());
+    assert_eq!(sync(&bob).await.sent.len(), 1);
+    sync(&alice).await;
+    assert_eq!(likers(&alice).await, ["bob"]);
+
+    assert!(bob.unlike(&t.id).await.unwrap());
+    assert_eq!(sync(&bob).await.sent.len(), 1);
+    sync(&alice).await;
+    assert!(likers(&alice).await.is_empty());
+
+    assert!(bob.like(&t.id).await.unwrap());
+    let report = sync(&bob).await;
+    assert!(report.unsent.is_empty(), "{:?}", report.unsent);
+    sync(&alice).await;
+    assert_eq!(likers(&alice).await, ["bob"]);
+
+    // Three newer likes, and a reader who takes two, but trusts bob.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let later: Vec<Event> = crowd
+        .iter()
+        .map(|k| like(&t, None).finalize(k).unwrap())
+        .collect();
+    publish(url, &later).await;
+    let carol = person_in(dir, "carol", std::slice::from_ref(url), &group).await;
+    carol.trust(bob.public_key()).await.unwrap();
+    let few = SyncOptions {
+        max_reactions: 2,
+        ..opts()
+    };
+    carol.sync_with(&few).await.unwrap();
+    let seen = likers(&carol).await;
+    assert_eq!((seen.len(), seen[0].as_str()), (3, "bob"), "{seen:?}");
 }
 
 #[tokio::test]

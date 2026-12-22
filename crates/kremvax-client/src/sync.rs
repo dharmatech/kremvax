@@ -5,8 +5,14 @@
 //! 1. new threads: `{"kinds":[1111], "#I":["#group"], "since": T}`;
 //! 2. replies to every known thread in the group:
 //!    `{"kinds":[1111], "#E":[...], "since": T}`, 200 ids per filter;
-//! 3. deletion requests for the group's posts:
-//!    `{"kinds":[5], "#e":[...], "since": T}`, 200 ids per filter.
+//! 3. reactions to the group's posts, likes among them:
+//!    `{"kinds":[7], "#e":[...], "since": T}`, 200 ids per filter, and at
+//!    most [`MAX_REACTIONS`] for each: anyone can like a post with a
+//!    thousand keys. When there are more, the newest are kept, and sync
+//!    asks again for those of the people the user trusts
+//!    (`"authors":[...]`), so a flood can't crowd them out;
+//! 4. deletion requests for the group's posts, and for the reactions to
+//!    them: `{"kinds":[5], "#e":[...], "since": T}`, 200 ids per filter.
 //!
 //! Then, whatever the user subscribes to, it asks each relay for replies
 //! to them: Kremvax replies tag the author of the post they answer (`p`)
@@ -49,12 +55,13 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use kremvax_core::{GroupName, Post, classify};
+use kremvax_core::{GroupName, Post, classify, liked, reaction_target};
 use nostr_sdk::prelude::*;
 
 use crate::error::{Error, Result};
 use crate::store::{
-    CHUNK, deletions_filter, group_filter, profiles_filter, replies_filter, tagged_filter,
+    CHUNK, deletions_filter, group_filter, profiles_filter, reactions_filter, replies_filter,
+    tagged_filter,
 };
 use crate::trust;
 use crate::{Kremvax, text};
@@ -72,6 +79,9 @@ pub const PAGE_LIMIT: usize = 500;
 /// relays use in practice; large enough that an ordinary sync, which gets
 /// a few new events per filter, needs no extra request.
 pub const PAGE_CHECK: usize = 20;
+/// [`SyncOptions::max_reactions`], unless set: more than people make
+/// between syncs, and little enough to fetch when it is a flood.
+pub const MAX_REACTIONS: usize = 2_000;
 /// Most pages fetched for one filter in one sync.
 const MAX_PAGES: usize = 200;
 
@@ -83,6 +93,9 @@ pub struct SyncOptions {
     pub timeout: Duration,
     /// How far back the first sync of a group looks.
     pub first_window: Duration,
+    /// The most reactions to take from one relay for up to 200 posts, not
+    /// counting those of the user and the people they trust.
+    pub max_reactions: usize,
 }
 
 impl Default for SyncOptions {
@@ -90,6 +103,7 @@ impl Default for SyncOptions {
         Self {
             timeout: Duration::from_secs(10),
             first_window: Duration::from_secs(30 * 24 * 60 * 60),
+            max_reactions: MAX_REACTIONS,
         }
     }
 }
@@ -593,8 +607,8 @@ impl RelayPass<'_> {
         }
         self.fetch_missing(new_events).await?;
 
-        // 3. Deletion requests for the group's posts. The replies are
-        // picked out of every stored comment in one pass, as
+        // The group's posts, for what follows. The replies are picked out
+        // of every stored comment in one pass, as
         // `Kremvax::load_groups` does: asking the store for the replies to
         // a list of threads goes through every comment's tags once for each
         // thread, which made a sync of a group flooded with 700 threads
@@ -611,25 +625,106 @@ impl RelayPass<'_> {
                 .into_iter()
                 .filter(|e| matches!(classify(e), Some(Post::LooseReply { .. }))),
         );
+        // Ask about posts in threads this relay was asked about before from
+        // the position on, and about the rest from when they were written.
+        let since_position = |position: Option<Timestamp>| {
+            posts.iter().map(move |p| {
+                let thread = match classify(p) {
+                    Some(Post::Thread { .. }) => Some(p.id),
+                    Some(Post::Reply { thread, .. }) => Some(thread),
+                    _ => None,
+                };
+                let since = match (position, thread) {
+                    (Some(newest), Some(t)) if asked.contains(&t) => back(newest, DRIFT_SECS),
+                    _ => back(p.created_at, DRIFT_SECS),
+                };
+                (p.id, since)
+            })
+        };
+
+        // 3. Reactions to the group's posts.
+        let key = format!("reactions {id}");
+        let items = since_position(state.position(self.url, &key)?);
+        let (complete, newest) = self.fetch_reactions(group, items).await?;
+        if let (true, Some(newest)) = (complete, newest) {
+            state.advance_position(self.url, &key, newest)?;
+        }
+
+        // 4. Deletion requests for the group's posts, and for reactions to
+        // them, which is how a like is taken back. A relay may have had the
+        // request long before Kremvax saw the reaction, so those are always
+        // asked about from when they were made.
         let key = format!("deletions {id}");
-        let position = state.position(self.url, &key)?;
-        let items = posts.iter().map(|p| {
-            let thread = match classify(p) {
-                Some(Post::Thread { .. }) => Some(p.id),
-                Some(Post::Reply { thread, .. }) => Some(thread),
-                _ => None,
-            };
-            let since = match (position, thread) {
-                (Some(newest), Some(t)) if asked.contains(&t) => back(newest, DRIFT_SECS),
-                _ => back(p.created_at, DRIFT_SECS),
-            };
-            (p.id, since)
-        });
+        let wanted: HashSet<EventId> = posts.iter().map(|p| p.id).collect();
+        let mut reactions = self
+            .kremvax
+            .standing_reactions(|post| wanted.contains(post))
+            .await?;
+        reactions.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        let reactions = reactions
+            .iter()
+            .take(self.opts.max_reactions)
+            .map(|r| (r.id, back(r.created_at, DRIFT_SECS)));
+        let items = since_position(state.position(self.url, &key)?).chain(reactions);
         let (complete, newest, _) = self.fetch_chunks(items, deletions_filter).await?;
         if let (true, Some(newest)) = (complete, newest) {
             state.advance_position(self.url, &key, newest)?;
         }
         Ok(())
+    }
+
+    /// Fetch the reactions to some of `group`'s posts, each from the time
+    /// given with it, and at most [`SyncOptions::max_reactions`] for each
+    /// request, but for those of the user and the people they trust.
+    /// Returns whether the relay answered in full, up to that limit, and
+    /// the position for the next sync: the newest `created_at` seen, or
+    /// now, when there were more than the limit.
+    async fn fetch_reactions(
+        &mut self,
+        group: &GroupName,
+        items: impl IntoIterator<Item = (EventId, Timestamp)>,
+    ) -> Result<(bool, Option<Timestamp>)> {
+        let mut complete = true;
+        let mut newest: Option<Timestamp> = None;
+        let mut cut_short: Vec<Filter> = Vec::new();
+        let most = self.opts.max_reactions;
+        for (ids, since) in plan_chunks(items, CHUNK) {
+            let filter = reactions_filter(&ids).since(since);
+            let (events, done, capped) = self.fetch_up_to(filter.clone(), most).await;
+            if capped {
+                cut_short.push(filter);
+            }
+            complete &= done;
+            let got = self.accept(events).await?;
+            newest = newest.max(got.newest);
+            // Profiles, so that people can be named: enough for any thread
+            // that isn't flooded. The people trusted have theirs fetched
+            // anyway.
+            let likers = got.new_events.iter().filter(|e| liked(e).is_some());
+            self.found
+                .people
+                .extend(likers.map(|e| e.pubkey).take(CHUNK));
+        }
+        if !cut_short.is_empty() {
+            let mut people = self.kremvax.trust_web().await?.people().to_vec();
+            people.push(self.kremvax.public_key());
+            for filter in cut_short {
+                for people in people.chunks(CHUNK) {
+                    let theirs = filter.clone().authors(people.iter().copied());
+                    let (events, done) = self.fetch(theirs).await;
+                    complete &= done;
+                    self.accept(events).await?;
+                }
+            }
+            // Done with the flood: from its newest like, less the margin for
+            // clocks, all of a quick one would be asked for at every sync.
+            newest = Some(Timestamp::now());
+            self.report.problems.push(format!(
+                "more than {most} likes and other reactions in {group} at once: took \
+                 the newest, and those of the people you trust"
+            ));
+        }
+        Ok((complete, newest))
     }
 
     /// Replies to the user in any group: posts that tag them as the author
@@ -835,6 +930,7 @@ impl RelayPass<'_> {
             got.newest = got.newest.max(Some(event.created_at.min(now)));
             let useful = match event.kind {
                 Kind::Comment => classify(&event).is_some(),
+                Kind::Reaction => reaction_target(&event).is_some(),
                 Kind::EventDeletion | Kind::Metadata => true,
                 _ if trust::is_trust_list(&event) => true,
                 _ => false,

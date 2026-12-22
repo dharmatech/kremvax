@@ -47,6 +47,10 @@ pub enum Error {
     ThreadMissing(String),
     /// Only the author of a post can delete it.
     NotYourPost,
+    /// The user tried to like their own post.
+    LikeOwnPost,
+    /// The user tried to like a post its author deleted.
+    LikeDeleted(String),
     /// Neither a key, a post whose author could be named, nor a name in
     /// a stored profile.
     NotAPerson(String),
@@ -131,6 +135,8 @@ impl fmt::Display for Error {
                 "the thread that {id} belongs to is not in the local store yet; try `kremvax sync`"
             ),
             Self::NotYourPost => write!(f, "you can only delete your own posts"),
+            Self::LikeOwnPost => write!(f, "you can't like your own post"),
+            Self::LikeDeleted(id) => write!(f, "the author of {id} deleted it"),
             Self::NotAPerson(input) => write!(
                 f,
                 "{input} is not a public key (npub1...), a post in the local store, or the \
