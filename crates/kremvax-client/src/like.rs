@@ -31,12 +31,12 @@ pub const LIKERS_NAMED: usize = 10;
 /// [`Likes`], before the people in it are named.
 #[derive(Debug, Default)]
 pub(crate) struct Counted {
-    count: usize,
+    pub(crate) count: usize,
     mine: bool,
     /// The people to name, in order.
     pub(crate) named: Vec<PublicKey>,
-    unknown: usize,
-    muted: usize,
+    pub(crate) unknown: usize,
+    pub(crate) muted: usize,
 }
 
 impl Counted {

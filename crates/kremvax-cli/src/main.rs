@@ -14,9 +14,9 @@ use std::process::{Command, ExitCode};
 use kremvax_client::nostr_sdk::prelude::{PublicKey, ToBech32};
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
-    Activity, Author, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Likes, Mute, Muted,
-    MutedEntry, Paths, ProfileUpdate, ReadingMode, RelayReport, ScanReport, Shown, ThreadView,
-    compose, config, trust,
+    Activity, Author, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Likes, LikesOfYou,
+    Mute, Muted, MutedEntry, Paths, ProfileUpdate, ReadingMode, RelayReport, ScanReport, Shown,
+    ThreadView, compose, config, trust,
 };
 use serde::Serialize;
 
@@ -57,12 +57,16 @@ Groups:
 
 Reading (works offline):
   sync                        Send your queued posts, then fetch new ones
-                              in your groups, and replies to you in any
-                              group, subscribed or not
+                              in your groups, and replies to you and likes
+                              of your posts in any group, subscribed or not
   replies                     List the replies to you: posts that answer
                               yours, are in threads you started, or mention
                               you, in any group. Your reading mode and
                               mutes apply
+  likes [--peek]              List your posts that people like, in any
+                              group, the latest like first. That makes them
+                              old news; with --peek they stay new. Likes
+                              count as in `show`
   threads GROUP [--all]       List the threads in a group. --all also lists
                               the threads you muted. ✓ marks people you
                               trust, and ✓ via bob people you trust
@@ -446,6 +450,11 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         "replies" => {
             positional(args, [])?;
             replies_to_you(&k, json).await?;
+        }
+        "likes" => {
+            let peek = take_flag(&mut args, "--peek");
+            positional(args, [])?;
+            likes_of_you(&k, peek, json).await?;
         }
         "threads" => {
             let all = take_flag(&mut args, "--all");
@@ -836,8 +845,19 @@ async fn sync(k: &Kremvax, json: bool) -> Res {
             ])
         ),
     }
+    if let Some(news) = report.news_of_likes() {
+        let it = if report.likes.len() == 1 {
+            "it"
+        } else {
+            "them"
+        };
+        println!("{} See {it} with `kremvax likes`.", clean(&news));
+    }
     if report.groups.is_empty() {
-        println!("You are not subscribed to any groups, so only replies to you were fetched.");
+        println!(
+            "You are not subscribed to any groups, so only replies to you and likes of your \
+             posts were fetched."
+        );
     }
     if report.relays.iter().all(|r| !r.connected) {
         return fail("no relay could be reached");
@@ -922,6 +942,101 @@ async fn replies_to_you(k: &Kremvax, json: bool) -> Res {
         println!("Not listed: {}.", left_out.join(", and "));
     }
     Ok(())
+}
+
+/// The user's posts that people like, the latest like first, with what was
+/// left out. Unless they only `peek`, the likes are old news afterwards.
+async fn likes_of_you(k: &Kremvax, peek: bool, json: bool) -> Res {
+    let found = k.likes_of_you().await?;
+    if json {
+        print_json(&json::LikesOfYou::from(&found))?;
+    } else {
+        print!("{}", render_likes_of_you(&found));
+    }
+    if !peek {
+        k.mark_likes_seen(&found)?;
+    }
+    Ok(())
+}
+
+/// The longest title of a post in the list of likes.
+const TITLE: usize = 60;
+
+fn render_likes_of_you(found: &LikesOfYou) -> String {
+    let mut out = String::new();
+    let list = &found.posts;
+    if list.is_empty() {
+        out.push_str(
+            "No likes of your posts yet. They arrive at each sync, in any group, subscribed \
+             or not.\n",
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "People like {} of yours, {} with new likes.\n",
+            plural(list.len(), "post"),
+            found.new_posts()
+        );
+        let groups = list
+            .iter()
+            .map(|p| p.group.as_str().len())
+            .max()
+            .unwrap_or(0)
+            .max(5);
+        let _ = writeln!(
+            out,
+            "  {:8}  {:10}  {:groups$}  POST",
+            "ID", "LATEST", "GROUP"
+        );
+        for p in list {
+            let title = clean(p.title());
+            let mut short: String = title.chars().take(TITLE).collect();
+            if title.chars().count() > TITLE {
+                short.push('…');
+            }
+            let _ = writeln!(
+                out,
+                "{} {}  {}  {:groups$}  {short}",
+                if p.new > 0 { '*' } else { ' ' },
+                short_id(&p.id),
+                utc_date(p.liked_at),
+                p.group.as_str(),
+            );
+            if let Some(likes) = likes_line(&p.likes) {
+                let _ = writeln!(out, "  {:8}  {likes}", "");
+            }
+            // Say whose likes are new, unless they all are.
+            if p.new > 0 && p.new < p.likes.count {
+                let _ = writeln!(out, "  {:8}  New: {}", "", clean(&p.who_new()));
+            }
+        }
+        out.push('\n');
+        if found.new_posts() > 0 {
+            out.push_str("* has new likes. ");
+        }
+        out.push_str("Read a post in its thread with `kremvax show ID`.\n");
+        for line in legend(list.iter().flat_map(|p| &p.likes.people)) {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+    let mut left_out = Vec::new();
+    if found.unknown > 0 {
+        left_out.push(format!(
+            "{} from people you don't know, which your reading mode ({}) hides",
+            plural(found.unknown, "like"),
+            found.mode
+        ));
+    }
+    if found.muted > 0 {
+        left_out.push(format!(
+            "{} from people you muted or in threads you muted",
+            plural(found.muted, "like")
+        ));
+    }
+    if !left_out.is_empty() {
+        let _ = writeln!(out, "Not counted: {}.", left_out.join(", and "));
+    }
+    out
 }
 
 /// What each relay did in a sync or a scan.
@@ -2813,6 +2928,54 @@ mod tests {
             ..Likes::default()
         };
         assert_eq!(line(&likes), "♥ 1755");
+    }
+
+    #[tokio::test]
+    async fn likes_of_you_name_the_posts_and_what_isnt_counted() {
+        use kremvax_client::{EventId, LikedPost, Timestamp};
+        // A list of the library's own, to fill in.
+        let dir = tempfile::tempdir().unwrap();
+        let k = Kremvax::init(Paths::in_dir(dir.path()), &[]).await.unwrap();
+        let mut found = k.likes_of_you().await.unwrap();
+        assert!(render_likes_of_you(&found).starts_with("No likes of your posts yet."));
+
+        let id = |n: u8| EventId::from_byte_array([n; 32]);
+        let bob = Author {
+            name: "bob".into(),
+            ..Author::new(k.public_key(), None)
+        };
+        let post = |n: u8, new: usize| LikedPost {
+            id: id(n),
+            thread: id(1),
+            group: GroupName::parse("test.kremvax").unwrap(),
+            subject: "Terminals".into(),
+            excerpt: format!("A VT220,\u{1b}[31m {}", "amber ".repeat(20)),
+            created_at: Timestamp::from(1_766_000_000),
+            liked_at: Timestamp::from(1_766_400_000),
+            new,
+            new_people: vec![],
+            likes: Likes {
+                count: 1,
+                people: vec![bob.clone()],
+                ..Likes::default()
+            },
+        };
+        found.posts = vec![post(2, 1), post(1, 0)];
+        found.unknown = 950;
+        found.muted = 1;
+        let out = render_likes_of_you(&found);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "People like 2 posts of yours, 1 with new likes.");
+        assert_eq!(lines[2], "  ID        LATEST      GROUP         POST");
+        let start = "* 02020202  2025-12-22  test.kremvax  A VT220,[31m amber";
+        assert!(lines[3].starts_with(start), "{out}");
+        assert!(lines[3].ends_with('…'));
+        assert_eq!(lines[4], "            ♥ 1: bob");
+        assert_eq!(lines[5], "  01010101  2025-12-22  test.kremvax  Terminals");
+        assert!(out.ends_with(
+            "Not counted: 950 likes from people you don't know, which your reading mode \
+             (everyone) hides, and 1 like from people you muted or in threads you muted.\n"
+        ));
     }
 
     #[test]

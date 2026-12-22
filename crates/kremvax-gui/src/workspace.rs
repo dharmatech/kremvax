@@ -17,6 +17,11 @@
 //! few groups the user subscribes to; opening one shows its thread as a
 //! peek does.
 //!
+//! Below it, **Likes** lists the user's posts that people like, the latest
+//! like first, with who and how many. It is quieter than replies: a small
+//! grey count of the posts with new likes, which opening the list clears.
+//! Choosing a post opens its thread there.
+//!
 //! Each post has a heart that likes it, filled while the user does, with
 //! how many people like it, named in a tooltip. Likes count for the people
 //! whose posts the thread would show: not for muted people, nor for people
@@ -61,9 +66,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
-    Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, Mute, Muted, OutboxEntry,
-    PostView, PublicKey, ReadingMode, RepliesToYou, ScanReport, Shown, SyncReport, ThreadSummary,
-    ThreadView, Timestamp, text, view,
+    Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, LikesOfYou, Mute, Muted,
+    OutboxEntry, PostView, PublicKey, ReadingMode, RepliesToYou, ScanReport, Shown, SyncReport,
+    ThreadSummary, ThreadView, Timestamp, text, view,
 };
 
 use crate::backend::Backend;
@@ -82,6 +87,10 @@ const MAX_BODY_WIDTH: f32 = 760.0;
 const NAME_LINE: f32 = 26.0;
 /// Height of a row in the thread list.
 const THREAD_ROW: f32 = 30.0;
+/// Height of a row in the list of the user's posts that people like.
+const LIKED_ROW: f32 = 44.0;
+/// Width of its column of counts: room for a heart and four digits.
+const LIKED_COUNT: f32 = 60.0;
 /// Posts written in this many days count as recent in Browse.
 const RECENT_DAYS: u64 = 30;
 /// Indentation per level of the Browse tree.
@@ -105,9 +114,13 @@ pub struct Workspace {
     groups: Vec<GroupSummary>,
     /// `None` until first read from the store.
     replies: Option<RepliesToYou>,
-    /// The thread list shows the threads holding replies to the user, and
-    /// `group` is `None`.
-    showing_replies: bool,
+    /// The user's posts that people like; `None` until first read.
+    likes: Option<LikesOfYou>,
+    /// The posts that had new likes since Likes was last selected. They
+    /// stay marked in the list, though seeing it made the likes old news.
+    fresh_likes: HashSet<EventId>,
+    likes_scroll: UniformListScrollHandle,
+    showing: Showing,
     sidebar: Sidebar,
     browse: BrowseState,
     group: Option<GroupName>,
@@ -124,12 +137,25 @@ pub struct Workspace {
     unknown_column: bool,
     thread_scroll: UniformListScrollHandle,
     open: Option<OpenThread>,
+    /// The post to scroll to in the thread being opened.
+    go_to: Option<EventId>,
     pane: Pane,
     subscribe: Entity<InputState>,
     sync: SyncState,
     notice: Option<Notice>,
     _subscriptions: Vec<Subscription>,
     tasks: Tasks,
+}
+
+/// What the middle column lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Showing {
+    /// The threads of `group`, if one is selected.
+    Group,
+    /// The threads holding replies to the user; `group` is `None`.
+    Replies,
+    /// The user's posts that people like; `group` is `None`.
+    Likes,
 }
 
 /// A message under the top bar.
@@ -266,6 +292,8 @@ struct OpenThread {
     opened: HashSet<EventId>,
     /// Every post the reading mode hides is shown, as in Show everyone.
     show_hidden: bool,
+    /// The post the thread was opened at, which is marked.
+    focus: Option<EventId>,
 }
 
 /// A line of the open thread.
@@ -341,7 +369,10 @@ impl Workspace {
             me: None,
             groups: Vec::new(),
             replies: None,
-            showing_replies: false,
+            likes: None,
+            fresh_likes: HashSet::new(),
+            likes_scroll: UniformListScrollHandle::new(),
+            showing: Showing::Group,
             sidebar: Sidebar::Subscribed,
             browse: BrowseState::default(),
             group: None,
@@ -352,6 +383,7 @@ impl Workspace {
             unknown_column: false,
             thread_scroll: UniformListScrollHandle::new(),
             open: None,
+            go_to: None,
             pane: Pane::Thread,
             subscribe,
             sync: SyncState::default(),
@@ -407,20 +439,22 @@ impl Workspace {
         task.detach();
     }
 
-    /// Read the subscribed groups and the replies to the user, with their
-    /// counts.
+    /// Read the subscribed groups, the replies to the user and the likes of
+    /// their posts, with their counts.
     fn refresh_groups(&mut self, cx: &mut Context<Self>) {
         self.tasks.groups = Some(self.backend.run(
             cx,
             |k| async move {
                 let groups = k.groups().await?;
-                Ok::<_, kremvax_client::Error>((groups, k.replies_to_you().await?))
+                let replies = k.replies_to_you().await?;
+                Ok::<_, kremvax_client::Error>((groups, replies, k.likes_of_you().await?))
             },
             |this, result, cx| match result {
-                Ok((groups, replies)) => {
+                Ok((groups, replies, likes)) => {
                     this.groups = groups;
                     this.replies = Some(replies);
-                    let selected = this.showing_replies
+                    this.set_likes(likes, cx);
+                    let selected = this.showing != Showing::Group
                         || this
                             .group
                             .as_ref()
@@ -447,7 +481,9 @@ impl Workspace {
 
     fn show_subscribed(&mut self, cx: &mut Context<Self>) {
         self.sidebar = Sidebar::Subscribed;
-        if !self.showing_replies && !self.group.as_ref().is_some_and(|g| self.is_subscribed(g)) {
+        if self.showing == Showing::Group
+            && !self.group.as_ref().is_some_and(|g| self.is_subscribed(g))
+        {
             self.group = None;
             self.set_threads(Vec::new());
             if let Some(first) = self.groups.first().map(|g| g.group.clone()) {
@@ -590,8 +626,8 @@ impl Workspace {
     }
 
     fn select_group(&mut self, group: GroupName, cx: &mut Context<Self>) {
-        if self.showing_replies || self.group.as_ref() != Some(&group) {
-            self.showing_replies = false;
+        if self.showing != Showing::Group || self.group.as_ref() != Some(&group) {
+            self.showing = Showing::Group;
             self.group = Some(group);
             self.show_muted = false;
             self.show_unknown = false;
@@ -604,8 +640,8 @@ impl Workspace {
 
     /// Show the threads holding replies to the user in the thread list.
     fn show_replies(&mut self, cx: &mut Context<Self>) {
-        if !self.showing_replies {
-            self.showing_replies = true;
+        if self.showing != Showing::Replies {
+            self.showing = Showing::Replies;
             self.group = None;
             self.show_muted = false;
             self.show_unknown = false;
@@ -621,13 +657,66 @@ impl Workspace {
         cx.notify();
     }
 
+    /// List the user's posts that people like. Seeing the list makes the
+    /// likes old news.
+    fn show_likes(&mut self, cx: &mut Context<Self>) {
+        if self.showing != Showing::Likes {
+            self.showing = Showing::Likes;
+            self.group = None;
+            self.show_muted = false;
+            self.show_unknown = false;
+            self.set_threads(Vec::new());
+            self.fresh_likes.clear();
+            self.likes_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            if let Some(likes) = self.likes.take() {
+                self.set_likes(likes, cx);
+            }
+        }
+        self.refresh_threads(cx);
+        cx.notify();
+    }
+
+    /// Take on the likes just read. While they are listed, they are seen.
+    fn set_likes(&mut self, likes: LikesOfYou, cx: &mut Context<Self>) {
+        if self.showing == Showing::Likes {
+            let new = likes.posts.iter().filter(|p| p.new > 0).map(|p| p.id);
+            self.fresh_likes.extend(new);
+            let seen = likes.clone();
+            let task = self.backend.run(
+                cx,
+                move |k| async move { k.mark_likes_seen(&seen) },
+                |this, result, cx| {
+                    if let Err(e) = result {
+                        this.report(e, cx);
+                    }
+                },
+            );
+            task.detach();
+        }
+        self.likes = Some(likes);
+    }
+
     fn refresh_threads(&mut self, cx: &mut Context<Self>) {
-        if self.showing_replies {
+        if self.showing == Showing::Likes {
+            self.tasks.threads = Some(self.backend.run(
+                cx,
+                |k| async move { k.likes_of_you().await },
+                |this, result, cx| match result {
+                    Ok(likes) => {
+                        this.set_likes(likes, cx);
+                        cx.notify();
+                    }
+                    Err(e) => this.report(e, cx),
+                },
+            ));
+            return;
+        }
+        if self.showing == Showing::Replies {
             self.tasks.threads = Some(self.backend.run(
                 cx,
                 |k| async move { k.replies_to_you().await },
                 |this, result, cx| {
-                    if !this.showing_replies {
+                    if this.showing != Showing::Replies {
                         return;
                     }
                     match result {
@@ -1082,6 +1171,14 @@ impl Workspace {
 
     /// Show the thread `id` belongs to. When it is the thread already
     /// open, keep the reading position.
+    /// Open the thread that `post` is in, scrolled to it and with it
+    /// marked.
+    fn open_at(&mut self, post: EventId, cx: &mut Context<Self>) {
+        self.pane = Pane::Thread;
+        self.go_to = Some(post);
+        self.open_thread(post, cx);
+    }
+
     fn open_thread(&mut self, id: EventId, cx: &mut Context<Self>) {
         self.tasks.thread = Some(self.backend.run(
             cx,
@@ -1125,17 +1222,38 @@ impl Workspace {
                 post,
             })
             .collect();
-        let (seen, revealed, opened, show_hidden, top) = match &self.open {
+        let (seen, revealed, opened, show_hidden, focus, mut top) = match &self.open {
             Some(old) if old.view.id == view.id => (
                 old.seen.clone(),
                 old.revealed.clone(),
                 old.opened.clone(),
                 old.show_hidden,
+                old.focus,
                 Some(old.list.logical_scroll_top()),
             ),
-            _ => (Rc::default(), Rc::default(), HashSet::new(), false, None),
+            _ => (
+                Rc::default(),
+                Rc::default(),
+                HashSet::new(),
+                false,
+                None,
+                None,
+            ),
         };
         let items = thread_items(&view, &opened, show_hidden);
+        let go_to = self
+            .go_to
+            .take()
+            .filter(|id| view.posts.iter().any(|p| p.id == *id));
+        if let Some(post) = go_to {
+            let place = items
+                .iter()
+                .position(|item| matches!(item, Item::Post(i) if view.posts[*i].id == post));
+            top = place.map(|item_ix| ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
         let list = ListState::new(items.len(), ListAlignment::Top, px(100.));
         // Rows not yet laid out would count as zero height without this.
         list.reset_with_uniform_height(items.len(), px(110.));
@@ -1151,6 +1269,7 @@ impl Workspace {
             revealed,
             opened,
             show_hidden,
+            focus: go_to.or(focus),
         });
         cx.notify();
     }
@@ -1495,6 +1614,7 @@ impl Workspace {
             .child(Tab::new().flex_1().label("Subscribed"))
             .child(Tab::new().flex_1().label("Browse"));
         let replies = self.render_replies_entry(cx);
+        let likes = self.render_likes_entry(cx);
         let body = match self.sidebar {
             Sidebar::Subscribed => self.render_subscribed(cx),
             Sidebar::Browse => self.render_browse(cx),
@@ -1503,6 +1623,7 @@ impl Workspace {
             .size_full()
             .bg(cx.theme().sidebar)
             .child(replies)
+            .child(likes)
             .child(div().p_2().child(tabs))
             .child(body)
             .into_any_element()
@@ -1511,10 +1632,78 @@ impl Workspace {
     /// The line that shows the replies to the user, whichever list is
     /// below it, with how many are unread.
     fn render_replies_entry(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
         let unread = self.replies.as_ref().map_or(0, |r| r.unread());
+        self.render_entry(
+            "replies-to-you",
+            IconName::Inbox,
+            "Replies to you",
+            Showing::Replies,
+            unread > 0,
+            cx,
+        )
+        .when(unread > 0, |row| row.child(unread_badge(unread, cx)))
+        .tooltip(|window, cx| {
+            Tooltip::new(
+                "Replies to your posts, posts in threads you started, and posts that \
+                 mention you, in any group",
+            )
+            .build(window, cx)
+        })
+        .on_click(cx.listener(|this, _, _, cx| this.show_replies(cx)))
+        .into_any_element()
+    }
+
+    /// The line that shows the likes of the user's posts, with how many
+    /// posts have new ones: a small grey number, quieter than replies.
+    fn render_likes_entry(&self, cx: &mut Context<Self>) -> AnyElement {
+        let new = match self.showing {
+            Showing::Likes => 0,
+            _ => self.likes.as_ref().map_or(0, |l| l.new_posts()),
+        };
+        self.render_entry(
+            "likes-of-you",
+            IconName::Heart,
+            "Likes",
+            Showing::Likes,
+            false,
+            cx,
+        )
+        .when(new > 0, |row| {
+            row.child(
+                div()
+                    .text_xs()
+                    .px_1p5()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(new.to_string()),
+            )
+        })
+        .tooltip(move |window, cx| {
+            Tooltip::new(match new {
+                0 => "Your posts that people like, in any group".to_string(),
+                1 => "1 of your posts has new likes".to_string(),
+                n => format!("{n} of your posts have new likes"),
+            })
+            .build(window, cx)
+        })
+        .on_click(cx.listener(|this, _, _, cx| this.show_likes(cx)))
+        .into_any_element()
+    }
+
+    /// A line above the Subscribed/Browse switch that shows `what` in the
+    /// middle column, with its label in `bold` or not.
+    fn render_entry(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        what: Showing,
+        bold: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        let selected = self.showing == what;
         h_flex()
-            .id("replies-to-you")
+            .id(id)
             .px_3()
             .py_1p5()
             .gap_2()
@@ -1522,33 +1711,17 @@ impl Workspace {
             .cursor_pointer()
             .border_b_1()
             .border_color(theme.border)
-            .when(self.showing_replies, |row| row.bg(theme.list_active))
-            .when(!self.showing_replies, |row| {
-                row.hover(|row| row.bg(theme.list_hover))
-            })
-            .child(
-                Icon::new(IconName::Inbox)
-                    .small()
-                    .text_color(theme.muted_foreground),
-            )
+            .when(selected, |row| row.bg(theme.list_active))
+            .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
+            .child(Icon::new(icon).small().text_color(theme.muted_foreground))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .when(unread > 0, |d| d.font_weight(FontWeight::BOLD))
-                    .child("Replies to you"),
+                    .when(bold, |d| d.font_weight(FontWeight::BOLD))
+                    .child(label),
             )
-            .when(unread > 0, |row| row.child(unread_badge(unread, cx)))
-            .tooltip(|window, cx| {
-                Tooltip::new(
-                    "Replies to your posts, posts in threads you started, and posts that \
-                     mention you, in any group",
-                )
-                .build(window, cx)
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.show_replies(cx)))
-            .into_any_element()
     }
 
     fn render_subscribed(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1870,8 +2043,10 @@ impl Workspace {
     /// The middle column: a header for the selected group or the replies
     /// to the user, the reading mode switch, and the thread list.
     fn render_threads(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (header, empty) = if self.showing_replies {
+        let (header, empty) = if self.showing == Showing::Replies {
             self.render_replies_header(cx)
+        } else if self.showing == Showing::Likes {
+            self.render_likes_header(cx)
         } else if let Some(group) = self.group.clone() {
             self.render_group_header(group, cx)
         } else {
@@ -1923,6 +2098,14 @@ impl Workspace {
                     .child(Tab::new().label("Collapse"))
                     .child(Tab::new().label("Hide")),
             );
+        if self.showing == Showing::Likes {
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(switch)
+                .child(self.render_liked_posts(empty, cx))
+                .into_any_element();
+        }
         let replies_width = if self.unknown_column { 72. } else { 44. };
         let columns = h_flex()
             .px_3()
@@ -2146,6 +2329,194 @@ impl Workspace {
         (header.into_any_element(), empty)
     }
 
+    /// The header above the user's posts that people like: how many, and
+    /// what isn't counted. Also what the list says when empty.
+    fn render_likes_header(&self, cx: &mut Context<Self>) -> (AnyElement, &'static str) {
+        let theme = cx.theme();
+        let mut about = String::new();
+        if let Some(l) = &self.likes {
+            if !l.posts.is_empty() {
+                let new = l
+                    .posts
+                    .iter()
+                    .filter(|p| p.new > 0 || self.fresh_likes.contains(&p.id))
+                    .count();
+                about = format!(
+                    "{}, {new} with new likes.",
+                    ui::plural(l.posts.len(), "post")
+                );
+            }
+            if l.unknown > 0 {
+                ui::add_sentence(
+                    &mut about,
+                    &format!(
+                        "{} from people you don't know not counted.",
+                        ui::plural(l.unknown, "like")
+                    ),
+                );
+            }
+            if l.muted > 0 {
+                ui::add_sentence(
+                    &mut about,
+                    &format!(
+                        "{} from people or in threads you muted not counted.",
+                        ui::plural(l.muted, "like")
+                    ),
+                );
+            }
+        }
+        ui::add_sentence(
+            &mut about,
+            "Your posts that people like, in any group, subscribed or not.",
+        );
+        let header = h_flex()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
+                            .child("Likes"),
+                    )
+                    .child(ui::hint(about, cx)),
+            );
+        let empty = "No likes yet. When someone likes one of your posts, it shows here, \
+                     whatever groups you subscribe to.";
+        (header.into_any_element(), empty)
+    }
+
+    /// The user's posts that people like, under their column titles.
+    fn render_liked_posts(&self, empty: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let posts = self.likes.as_ref().map_or(0, |l| l.posts.len());
+        if posts == 0 {
+            return div().p_3().child(ui::hint(empty, cx)).into_any_element();
+        }
+        let theme = cx.theme();
+        let columns = h_flex()
+            .px_3()
+            .h(px(24.))
+            .gap_2()
+            .items_center()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().w(px(10.)))
+            .child(div().flex_1().child("Who, and which post"))
+            .child(div().w(px(LIKED_COUNT)).text_right().child("Likes"))
+            .child(div().w(px(80.)).text_right().child("Latest"));
+        let rows = uniform_list(
+            "liked-posts",
+            posts,
+            cx.processor(|this, range: Range<usize>, _window, cx| {
+                range
+                    .map(|ix| this.render_liked_post(ix, cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.likes_scroll)
+        .flex_1();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(columns)
+            .child(rows)
+            .into_any_element()
+    }
+
+    /// One of the user's posts that people like: who, and under it which
+    /// post and its group.
+    fn render_liked_post(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(p) = self.likes.as_ref().and_then(|l| l.posts.get(ix)) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let new = p.new > 0 || self.fresh_likes.contains(&p.id);
+        let selected = self.open.as_ref().is_some_and(|o| o.focus == Some(p.id));
+        let mut who = p.who();
+        if who == "someone" {
+            who = "Someone".to_string();
+        }
+        let tip = ui::likes_tip(&p.likes);
+        let id = p.id;
+        h_flex()
+            .id(("liked-post", ix))
+            .w_full()
+            .h(px(LIKED_ROW))
+            .px_3()
+            .gap_2()
+            .items_center()
+            .text_sm()
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme.list_active))
+            .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
+            .child(
+                div()
+                    .w(px(10.))
+                    .text_color(theme.primary)
+                    .child(if new { "●" } else { "" }),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .when(new, |d| d.font_weight(FontWeight::BOLD))
+                            .child(who),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(p.title().to_string()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(140.))
+                                    .truncate()
+                                    .child(p.group.to_string()),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w(px(LIKED_COUNT))
+                    .gap_1()
+                    .justify_end()
+                    .items_center()
+                    .text_color(theme.muted_foreground)
+                    .child(ui::heart(false).xsmall())
+                    .child(p.likes.count.to_string()),
+            )
+            .child(
+                div()
+                    .w(px(80.))
+                    .text_right()
+                    .text_color(theme.muted_foreground)
+                    .child(view::list_time(p.liked_at, Timestamp::now())),
+            )
+            .when_some(tip, |row, tip| {
+                row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.open_at(id, cx)))
+            .into_any_element()
+    }
+
     fn render_thread_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let t = match self.thread_rows[ix] {
@@ -2270,7 +2641,7 @@ impl Workspace {
                 row.child(ui::tag("muted", theme.muted_foreground))
             })
             // Replies to the user come from any group: say which.
-            .when(self.showing_replies, |row| {
+            .when(self.showing == Showing::Replies, |row| {
                 row.child(
                     div()
                         .flex_none()
@@ -2323,6 +2694,10 @@ impl Workspace {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.pane = Pane::Thread;
+                this.go_to = None;
+                if let Some(open) = &mut this.open {
+                    open.focus = None;
+                }
                 this.open_thread(id, cx);
             }))
             .into_any_element()
@@ -2385,6 +2760,7 @@ impl Workspace {
         let items = open.items.clone();
         let seen = open.seen.clone();
         let revealed = open.revealed.clone();
+        let focus = open.focus;
         let thread = ThreadContext {
             id: open.view.id,
             subject: open.view.subject.clone(),
@@ -2415,7 +2791,14 @@ impl Workspace {
                 }
             }
             let shown = revealed.borrow().contains(&row.post.id);
-            render_post(row, &thread, shown, &workspace, cx)
+            render_post(
+                row,
+                &thread,
+                shown,
+                focus == Some(row.post.id),
+                &workspace,
+                cx,
+            )
         });
 
         v_flex()
@@ -2521,31 +2904,7 @@ impl Workspace {
             }
             (Some(LastSync::Done { at, report }), false) => {
                 let at = view::utc_datetime(*at);
-                // Say what the sync covered, so that "nothing new" isn't
-                // read as "nothing to fetch".
-                let for_you = ui::new_for_you(report.replies.len(), report.mentions.len());
-                let mut text = match (
-                    report.groups.is_empty(),
-                    report.new_events(),
-                    report.replies.len() + report.mentions.len(),
-                ) {
-                    (true, _, 0) => format!(
-                        "Synced at {at}: no new replies to you. You aren't subscribed to any \
-                         groups, so no other posts were fetched."
-                    ),
-                    (true, _, _) => format!(
-                        "Synced at {at}: {for_you}. You aren't subscribed to any groups, so \
-                         no other posts were fetched."
-                    ),
-                    (false, 0, _) => {
-                        format!("Synced at {at}: nothing new in your groups or replies to you.")
-                    }
-                    (false, 1, 0) => format!("Synced at {at}: 1 new post or update."),
-                    (false, n, 0) => format!("Synced at {at}: {n} new posts or updates."),
-                    (false, n, _) => {
-                        format!("Synced at {at}: {n} new posts or updates, including {for_you}.")
-                    }
-                };
+                let mut text = format!("Synced at {at}: {}", ui::sync_news(report));
                 let unreached: Vec<String> = report
                     .relays
                     .iter()
@@ -2736,11 +3095,12 @@ struct ThreadContext {
 
 /// One post in the thread: guide lines for its depth, then who wrote it
 /// and when, then its text. A muted person's post is a one-line stub
-/// unless `shown`.
+/// unless `shown`. The post the thread was opened at is `marked`.
 fn render_post(
     row: &PostRow,
     thread: &ThreadContext,
     shown: bool,
+    marked: bool,
     workspace: &WeakEntity<Workspace>,
     cx: &mut App,
 ) -> AnyElement {
@@ -2889,6 +3249,9 @@ fn render_post(
         .gap_1()
         .pt_2()
         .pb_3()
+        .when(marked, |post| {
+            post.px_2().rounded(theme.radius).bg(theme.list_active)
+        })
         .child(h_flex().gap_2().items_start().child(meta).child(buttons))
         .child(body);
 

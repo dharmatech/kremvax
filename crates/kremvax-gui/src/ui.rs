@@ -3,7 +3,7 @@
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
 use gpui_kit::*;
-use kremvax_client::{Activity, Author, Likes, Posted, PublicKey, text, view};
+use kremvax_client::{Activity, Author, Likes, Posted, PublicKey, SyncReport, text, view};
 
 /// A color for a person, the same every time.
 pub fn person_color(pubkey: &PublicKey) -> Hsla {
@@ -234,6 +234,36 @@ pub fn new_for_you(replies: usize, mentions: usize) -> String {
         .join(" and ")
 }
 
+/// What a sync brought, for the status line. It says what the sync
+/// covered, so that "nothing new" isn't read as "nothing to fetch". Likes
+/// of the user's posts come last: they are the least urgent.
+pub fn sync_news(report: &SyncReport) -> String {
+    let for_you = match report.replies.len() + report.mentions.len() {
+        0 => None,
+        _ => Some(new_for_you(report.replies.len(), report.mentions.len())),
+    };
+    let likes = report.news_of_likes();
+    let mut text = match (report.groups.is_empty(), report.new_events(), for_you) {
+        (true, _, Some(for_you)) => format!("{for_you}."),
+        (true, _, None) if likes.is_some() => String::new(),
+        (true, _, None) => "no new replies to you or likes of your posts.".to_string(),
+        (false, 0, _) => "nothing new in your groups, replies to you or likes.".to_string(),
+        (false, 1, None) => "1 new post or update.".to_string(),
+        (false, n, None) => format!("{n} new posts or updates."),
+        (false, n, Some(for_you)) => format!("{n} new posts or updates, including {for_you}."),
+    };
+    if let Some(likes) = likes {
+        add_sentence(&mut text, &likes);
+    }
+    if report.groups.is_empty() {
+        add_sentence(
+            &mut text,
+            "You aren't subscribed to any groups, so no other posts were fetched.",
+        );
+    }
+    text
+}
+
 /// A heart: an outline, or filled for a post the user likes.
 pub fn heart(filled: bool) -> Icon {
     // Lucide's heart, whose set has no filled one.
@@ -421,9 +451,12 @@ pub fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's prelude has a `test` macro of its own.
-    use super::{likes_tip, new_for_you, posted_notice, replies_and_mentions};
+    use super::{likes_tip, new_for_you, posted_notice, replies_and_mentions, sync_news};
     use kremvax_client::nostr_sdk::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
-    use kremvax_client::{Author, Likes, Posted};
+    use kremvax_client::{
+        Author, EventId, GroupName, LikedPost, Likes, Posted, RelayReport, RelayUrl, SyncReport,
+        Timestamp,
+    };
 
     #[test]
     fn counts_say_replies_and_mentions() {
@@ -468,6 +501,81 @@ mod tests {
             posted_notice(&posted(vec![], &["foo"])).unwrap(),
             "@foo isn't anyone you trust, so it stays as text. To mention someone you don't \
              trust, paste their npub."
+        );
+    }
+
+    #[test]
+    fn the_status_line_says_what_a_sync_brought() {
+        let group = GroupName::parse("test.kremvax").unwrap();
+        let id = |n: u8| EventId::from_byte_array([n; 32]);
+        let liked = |n: u8| LikedPost {
+            id: id(n),
+            thread: id(1),
+            group: group.clone(),
+            subject: "Terminals".into(),
+            excerpt: "A VT220.".into(),
+            created_at: Timestamp::from(0),
+            liked_at: Timestamp::from(0),
+            new: 3,
+            new_people: vec![Author {
+                name: "nooga".into(),
+                ..Author::new(Keys::generate().public_key(), None)
+            }],
+            likes: Likes {
+                count: 3,
+                people: vec![Author {
+                    name: "nooga".into(),
+                    ..Author::new(Keys::generate().public_key(), None)
+                }],
+                ..Likes::default()
+            },
+        };
+        let report = |new: usize, groups: &[&GroupName], replies: &[u8], likes: &[u8]| {
+            let relay = RelayReport {
+                url: RelayUrl::parse("wss://relay.example").unwrap(),
+                connected: true,
+                accepted: 0,
+                received: new,
+                new,
+                duplicates: 0,
+                invalid: 0,
+                problems: vec![],
+                capped: false,
+            };
+            sync_news(&SyncReport {
+                groups: groups.iter().map(|g| (*g).clone()).collect(),
+                replies: replies.iter().map(|n| id(*n)).collect(),
+                likes: likes.iter().map(|n| liked(*n)).collect(),
+                relays: vec![relay],
+                ..SyncReport::default()
+            })
+        };
+        assert_eq!(
+            report(0, &[&group], &[], &[]),
+            "nothing new in your groups, replies to you or likes."
+        );
+        assert_eq!(report(1, &[&group], &[], &[]), "1 new post or update.");
+        assert_eq!(
+            report(3, &[&group], &[], &[1]),
+            "3 new posts or updates. nooga and 2 others liked your post."
+        );
+        assert_eq!(
+            report(9, &[&group], &[5], &[1, 2]),
+            "9 new posts or updates, including 1 new reply to you. 2 of your posts have \
+             new likes."
+        );
+        let rest = "You aren't subscribed to any groups, so no other posts were fetched.";
+        assert_eq!(
+            report(0, &[], &[], &[]),
+            format!("no new replies to you or likes of your posts. {rest}")
+        );
+        assert_eq!(
+            report(3, &[], &[], &[1]),
+            format!("nooga and 2 others liked your post. {rest}")
+        );
+        assert_eq!(
+            report(4, &[], &[5], &[1]),
+            format!("1 new reply to you. nooga and 2 others liked your post. {rest}")
         );
     }
 

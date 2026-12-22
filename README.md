@@ -178,6 +178,10 @@ Then:
   haven't read.
   Opening one shows the whole thread. Your reading mode and mutes apply
   to them, since anyone can tag you.
+- **Likes** (under it) lists your posts that people like, in any group,
+  with who likes them. The small number is how many of your posts have
+  new likes; opening the list clears it, and choosing a post opens its
+  thread there.
 - **Groups** (left): **Subscribed** lists your groups; subscribe by
   typing a name such as `comp.lang.lisp`. The count is how many posts
   you haven't read. **Browse** shows every group seen on your relays as
@@ -325,6 +329,7 @@ kremvax post comp.lang.lisp                # opens your editor
 kremvax sync                               # sends your post, fetches new ones
 kremvax threads comp.lang.lisp
 kremvax replies                            # replies to you and mentions, in any group
+kremvax likes                              # your posts that people like, in any group
 kremvax show 3fa9c1d2                      # an id from the list
 kremvax reply 3fa9c1d2
 kremvax like 3fa9c1d2                      # unlike takes it back
@@ -359,9 +364,11 @@ before you subscribe. Scanning only reads; it never sends your outbox.
 You don't need to subscribe to a group to hear back from it. Whatever
 you subscribe to, `sync` also fetches the replies to your posts, the
 new posts in threads you started, and posts that mention you, in any
-group, and says how many are new. `kremvax replies` lists them, newest first, with `*` on the ones
-you haven't read; `kremvax show ID` shows one in its thread. A group
-you only looked into isn't otherwise kept up to date: `browse GROUP
+group, and says how many are new. `kremvax replies` lists them, newest
+first, with `*` on the ones you haven't read; `kremvax show ID` shows one
+in its thread. It fetches the likes of your posts too: `kremvax likes`
+lists the posts and who likes them, with `*` on those with new likes. A
+group you only looked into isn't otherwise kept up to date: `browse GROUP
 --scan` looks again.
 
 To mute someone, name them by their `npub` or by any of their posts;

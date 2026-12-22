@@ -13,7 +13,12 @@
 //!   Private: never published.
 //! - `meta`: single values, by name (schema version 5). `own_events` is
 //!   `unfetched` from when a key is imported until a sync has fetched the
-//!   user's profile and trust list from their relays.
+//!   user's profile and trust list from their relays. `likes_since` is when
+//!   this home was first opened by a Kremvax that tells the user about
+//!   likes of their posts: older ones aren't news.
+//!
+//! Read marks are also kept for likes of the user's posts, once the user
+//! has been told of them.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -93,6 +98,16 @@ CREATE TABLE meta (
 /// still to be fetched.
 const OWN_EVENTS: &str = "own_events";
 
+/// The `meta` entry saying since when likes of the user's posts are news.
+/// It is added when missing, without a new schema version, so an older
+/// Kremvax can still open the database.
+const LIKES_SINCE: &str = "likes_since";
+
+/// Remembers a sync position, unless a newer one is stored.
+const ADVANCE: &str = "
+INSERT INTO sync_positions (relay, filter, newest) VALUES (?1, ?2, ?3)
+ON CONFLICT (relay, filter) DO UPDATE SET newest = max(newest, excluded.newest)";
+
 /// A signed post waiting to be accepted by a relay.
 #[derive(Debug, Clone)]
 pub struct OutboxEntry {
@@ -148,9 +163,16 @@ impl State {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
-        Ok(Self {
+        let state = Self {
             conn: Mutex::new(conn),
-        })
+        };
+        if state.meta(LIKES_SINCE)?.is_none() {
+            state.conn().execute(
+                "INSERT OR IGNORE INTO meta (name, value) VALUES (?1, ?2)",
+                params![LIKES_SINCE, now().to_string()],
+            )?;
+        }
+        Ok(state)
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -319,10 +341,28 @@ impl State {
         newest: Timestamp,
     ) -> Result<()> {
         self.conn().execute(
-            "INSERT INTO sync_positions (relay, filter, newest) VALUES (?1, ?2, ?3)
-             ON CONFLICT (relay, filter) DO UPDATE SET newest = max(newest, excluded.newest)",
+            ADVANCE,
             params![relay.as_str(), filter, newest.as_secs() as i64],
         )?;
+        Ok(())
+    }
+
+    /// [`State::advance_position`] for several filters at once.
+    pub fn advance_positions(
+        &self,
+        relay: &RelayUrl,
+        filters: &[String],
+        newest: Timestamp,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(ADVANCE)?;
+            for filter in filters {
+                stmt.execute(params![relay.as_str(), filter, newest.as_secs() as i64])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -487,15 +527,26 @@ impl State {
     /// Whether the user's own profile and trust list are still to be
     /// fetched from relays.
     pub fn own_events_unfetched(&self) -> Result<bool> {
-        let value: Option<String> = self
+        Ok(self.meta(OWN_EVENTS)?.as_deref() == Some("unfetched"))
+    }
+
+    /// Since when likes of the user's posts are news: when this home was
+    /// first opened by a Kremvax that tells of them.
+    pub fn likes_since(&self) -> Result<Timestamp> {
+        let since = self.meta(LIKES_SINCE)?.and_then(|v| v.parse().ok());
+        Ok(since.map_or_else(Timestamp::now, |secs: u64| Timestamp::from(secs)))
+    }
+
+    /// The value of a `meta` entry, if it is set.
+    fn meta(&self, name: &str) -> Result<Option<String>> {
+        Ok(self
             .conn()
             .query_row(
                 "SELECT value FROM meta WHERE name = ?1",
-                params![OWN_EVENTS],
+                params![name],
                 |r| r.get(0),
             )
-            .optional()?;
-        Ok(value.as_deref() == Some("unfetched"))
+            .optional()?)
     }
 
     /// Rows of a hex key and a time, as people and timestamps. Keys that
@@ -671,6 +722,44 @@ mod tests {
         assert!(s.own_events_unfetched().unwrap());
         s.set_own_events_unfetched(false).unwrap();
         assert!(!s.own_events_unfetched().unwrap());
+    }
+
+    #[test]
+    fn likes_are_news_from_the_first_time_a_home_is_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let before = Timestamp::now();
+        let since = State::open(&path).unwrap().likes_since().unwrap();
+        assert!(since >= before && since <= Timestamp::now());
+
+        // It stays what it was.
+        let set = |value: &str| {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("UPDATE meta SET value = ?1", params![value])
+                .unwrap();
+        };
+        set("1000");
+        let s = State::open(&path).unwrap();
+        assert_eq!(s.likes_since().unwrap(), Timestamp::from(1_000));
+        drop(s);
+
+        // A home from before this has no such entry, and the same schema.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute("DELETE FROM meta", []).unwrap();
+        drop(conn);
+        assert!(State::open(&path).unwrap().likes_since().unwrap() >= before);
+    }
+
+    #[test]
+    fn positions_can_move_together() {
+        let s = State::open_in_memory().unwrap();
+        let r = RelayUrl::parse("wss://relay.example").unwrap();
+        s.advance_position(&r, "b", Timestamp::from(200)).unwrap();
+        let filters = ["a".to_string(), "b".to_string()];
+        s.advance_positions(&r, &filters, Timestamp::from(100))
+            .unwrap();
+        assert_eq!(s.position(&r, "a").unwrap(), Some(Timestamp::from(100)));
+        assert_eq!(s.position(&r, "b").unwrap(), Some(Timestamp::from(200)));
     }
 
     #[test]

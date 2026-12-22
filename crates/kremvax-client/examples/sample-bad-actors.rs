@@ -29,7 +29,9 @@
 //!   test.kremvax and another under Nova's question, and 2,500 new keys
 //!   like them. Frankie likes Nova's question. A reading mode that hides
 //!   people you don't know doesn't count the new keys' likes, and Frankie's
-//!   counts though the flood came after it (docs/likes.md).
+//!   counts though the flood came after it (docs/likes.md). With `--post
+//!   ID`, the new keys like that post instead, one of yours for example,
+//!   all within the last half minute, and nobody posts anything.
 //!
 //! The named people in `chain`, `bad-vouch`, `flood` and `like-flood` have the same keys
 //! every time (made from their names), so one scenario can answer as
@@ -37,7 +39,7 @@
 //! `bad-vouch`. Anyone who reads this file can sign as them, which is fine
 //! on a relay on your own machine and nowhere else.
 //!
-//! Usage: cargo run -p kremvax-client --example sample-bad-actors -- SCENARIO [RELAY] [--copy PERSON]
+//! Usage: cargo run -p kremvax-client --example sample-bad-actors -- SCENARIO [RELAY] [--copy PERSON] [--post ID]
 //! (default ws://127.0.0.1:7777, as started by the local-relay example).
 //! For `spammer` and `impersonator`, run the sample-groups example first,
 //! so there are threads to spam and people to copy; `chain` and
@@ -55,7 +57,7 @@ use nostr_sdk::prelude::*;
 const MINUTE: u64 = 60;
 
 const USAGE: &str = "\
-usage: sample-bad-actors SCENARIO [RELAY] [--copy PERSON]
+usage: sample-bad-actors SCENARIO [RELAY] [--copy PERSON] [--post ID]
 
 Scenarios:
   spammer        One person starts threads in several groups and replies
@@ -75,7 +77,8 @@ Scenarios:
                  reading mode.
   like-flood     2,500 new keys like the ads that Rex posts in
                  test.kremvax, and Frankie likes Nova's question: trust
-                 Frankie and change the reading mode.
+                 Frankie and change the reading mode. With --post, they
+                 like the post with that id (in full) instead.
 
 RELAY defaults to ws://127.0.0.1:7777 and must be on this machine.";
 
@@ -91,21 +94,23 @@ fn group(name: &str) -> GroupName {
     GroupName::parse(name).expect("sample names are valid")
 }
 
+/// Take `name` and its value out of `args`, if it is there.
+fn option(args: &mut Vec<String>, name: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == name)?;
+    if i + 1 == args.len() {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    }
+    let value = args.remove(i + 1);
+    args.remove(i);
+    Some(value)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let copy = match args.iter().position(|a| a == "--copy") {
-        Some(i) if i + 1 < args.len() => {
-            let person = args.remove(i + 1);
-            args.remove(i);
-            Some(person)
-        }
-        Some(_) => {
-            eprintln!("{USAGE}");
-            std::process::exit(2);
-        }
-        None => None,
-    };
+    let copy = option(&mut args, "--copy");
+    let post = option(&mut args, "--post");
     let (scenario, relay) = match args.as_slice() {
         [s] => (s.as_str(), "ws://127.0.0.1:7777"),
         [s, r] => (s.as_str(), r.as_str()),
@@ -116,6 +121,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     if copy.is_some() && scenario != "impersonator" {
         eprintln!("sample-bad-actors: --copy is for the impersonator\n\n{USAGE}");
+        std::process::exit(2);
+    }
+    if post.is_some() && scenario != "like-flood" {
+        eprintln!("sample-bad-actors: --post is for the like-flood\n\n{USAGE}");
         std::process::exit(2);
     }
     let url = RelayUrl::parse(relay)?;
@@ -139,7 +148,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "chain" => chain(&client, &url).await?,
         "bad-vouch" => bad_vouch(&client, &url).await?,
         "flood" => flood(&client, &url).await?,
-        "like-flood" => like_flood(&client, &url).await?,
+        "like-flood" => match post {
+            Some(id) => flood_post(&client, &url, &id).await?,
+            None => like_flood(&client, &url).await?,
+        },
         other => {
             eprintln!("sample-bad-actors: no scenario {other:?}\n\n{USAGE}");
             std::process::exit(2);
@@ -943,9 +955,44 @@ fn parent_age(event: &Event) -> u64 {
 const LIKES_ON_THREAD: usize = 2_200;
 const LIKES_ON_REPLY: usize = 300;
 
-async fn like_flood(client: &Client, url: &RelayUrl) -> Result<(), Box<dyn std::error::Error>> {
+/// [`send_all`], several at a time: one by one, waiting for each answer
+/// takes long.
+async fn send_all_at_once(client: &Client, url: &RelayUrl, events: &[Event]) -> usize {
     use futures::StreamExt;
 
+    let parts: Vec<&[Event]> = events.chunks(events.len().div_ceil(16)).collect();
+    futures::stream::iter(parts)
+        .map(|part| send_all(client, url, part))
+        .buffer_unordered(16)
+        .collect::<Vec<usize>>()
+        .await
+        .into_iter()
+        .sum()
+}
+
+/// As many new keys as in [`like_flood`] like the post with the id `id`.
+async fn flood_post(
+    client: &Client,
+    url: &RelayUrl,
+    id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let id = EventId::from_hex(id)?;
+    let Some(post) = fetch(client, url, Filter::new().id(id)).await?.pop() else {
+        return Err(format!("{url} has no post {}", id.to_hex()).into());
+    };
+    let mut dice = Dice(0x6b72_656d_6c69_6b65);
+    let events: Vec<Event> = (0..LIKES_ON_THREAD + LIKES_ON_REPLY)
+        .map(|_| {
+            let ago = dice.below(30) as u64;
+            aged(like(&post, None), &Keys::generate(), ago)
+        })
+        .collect();
+    let sent = send_all_at_once(client, url, &events).await;
+    println!("Sent {sent} likes of {} by new keys to {url}.", id.to_hex());
+    Ok(())
+}
+
+async fn like_flood(client: &Client, url: &RelayUrl) -> Result<(), Box<dyn std::error::Error>> {
     let group = group("test.kremvax");
     let frankie = Person::new("Frankie", "Friendly, and quick to vouch.");
     let nova = Person::new("Nova", "New to Emacs, and to Kremvax.");
@@ -997,15 +1044,7 @@ async fn like_flood(client: &Client, url: &RelayUrl) -> Result<(), Box<dyn std::
         let ago = MINUTE + dice.below(80 * 60) as u64;
         events.push(aged(like(post, None), &Keys::generate(), ago));
     }
-    // Several at a time: one by one, waiting for each answer takes long.
-    let parts: Vec<&[Event]> = events.chunks(events.len().div_ceil(16)).collect();
-    let sent: usize = futures::stream::iter(parts)
-        .map(|part| send_all(client, url, part))
-        .buffer_unordered(16)
-        .collect::<Vec<usize>>()
-        .await
-        .into_iter()
-        .sum();
+    let sent = send_all_at_once(client, url, &events).await;
 
     println!(
         "Sent {sent} of {} events to {url}: Rex's ad in {group}, which {LIKES_ON_THREAD} new \

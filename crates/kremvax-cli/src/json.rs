@@ -19,11 +19,19 @@ use serde::Serialize;
 /// Features a front end may check for in `kremvax version`: `json`,
 /// `paths` (`whoami` and `init` say where the secret key and config are),
 /// `replies` (the `replies` command, and `sync` names new replies to the
-/// user), and `mentions` (`show` gives each post's mentions, `post` and
+/// user), `mentions` (`show` gives each post's mentions, `post` and
 /// `reply` whom they mention, `replies` mentions of the user, and `sync`
-/// new ones), and `likes` (the `like` and `unlike` commands, and `show`
-/// gives each post's likes).
-pub const FEATURES: &[&str] = &["json", "paths", "replies", "mentions", "likes"];
+/// new ones), `likes` (the `like` and `unlike` commands, and `show`
+/// gives each post's likes), and `likes_of_you` (the `likes` command, and
+/// `sync` names the user's posts with new likes).
+pub const FEATURES: &[&str] = &[
+    "json",
+    "paths",
+    "replies",
+    "mentions",
+    "likes",
+    "likes_of_you",
+];
 
 fn hex(id: &EventId) -> String {
     id.to_hex()
@@ -332,6 +340,8 @@ pub struct Sync {
     pub replies: Vec<String>,
     /// New posts that only mention the user, in any group, newest first.
     pub mentions: Vec<String>,
+    /// The user's posts with new likes, in any group.
+    pub likes: Vec<String>,
     pub relays: Vec<Relay>,
 }
 
@@ -386,6 +396,7 @@ impl From<&SyncReport> for Sync {
             groups: r.groups.iter().map(|g| g.to_string()).collect(),
             replies: r.replies.iter().map(hex).collect(),
             mentions: r.mentions.iter().map(hex).collect(),
+            likes: r.likes.iter().map(|p| hex(&p.id)).collect(),
             relays: r.relays.iter().map(Relay::from).collect(),
         }
     }
@@ -515,6 +526,65 @@ impl From<&ReplyToYou> for Reply {
             in_your_thread: r.in_your_thread,
             mentions_you: r.mentions_you,
             unread: r.unread,
+        }
+    }
+}
+
+/// The user's posts that people like.
+#[derive(Debug, Serialize)]
+pub struct LikesOfYou {
+    pub mode: &'static str,
+    /// The one with the latest like first.
+    pub posts: Vec<LikedPost>,
+    /// Likes left out: from people the user muted, or in threads they
+    /// muted.
+    pub muted_likes: usize,
+    /// Likes left out: from people the reading mode hides.
+    pub hidden_likes: usize,
+}
+
+/// One of the user's posts, and who likes it.
+#[derive(Debug, Serialize)]
+pub struct LikedPost {
+    pub id: String,
+    pub thread: String,
+    pub group: String,
+    pub subject: String,
+    /// The first words of its body, quotes left out.
+    pub excerpt: String,
+    pub created_at: u64,
+    pub liked_at: u64,
+    /// How many people's likes are new.
+    pub new: usize,
+    /// The first of those people, ordered as in `likes`.
+    pub new_people: Vec<Person>,
+    pub likes: Likes,
+}
+
+impl From<&kremvax_client::LikesOfYou> for LikesOfYou {
+    fn from(l: &kremvax_client::LikesOfYou) -> Self {
+        Self {
+            mode: l.mode.as_str(),
+            posts: l.posts.iter().map(LikedPost::from).collect(),
+            muted_likes: l.muted,
+            hidden_likes: l.unknown,
+        }
+    }
+}
+
+impl From<&kremvax_client::LikedPost> for LikedPost {
+    fn from(p: &kremvax_client::LikedPost) -> Self {
+        Self {
+            id: hex(&p.id),
+            thread: hex(&p.thread),
+            group: p.group.to_string(),
+            subject: p.subject.clone(),
+            excerpt: p.excerpt.clone(),
+            created_at: secs(p.created_at),
+            liked_at: secs(p.liked_at),
+            new: p.new,
+            new_people: p.new_people.iter().map(Person::from).collect(),
+            likes: Likes::from(&p.likes),
         }
     }
 }
@@ -1304,7 +1374,14 @@ mod tests {
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(
             v["features"],
-            json!(["json", "paths", "replies", "mentions", "likes"])
+            json!([
+                "json",
+                "paths",
+                "replies",
+                "mentions",
+                "likes",
+                "likes_of_you"
+            ])
         );
     }
 }
