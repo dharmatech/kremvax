@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
     Author, DistrustedEntry, Mute, MutedEntry, ProfileUpdate, PublicKey, ReadingMode, RelayUrl,
-    TrustedEntry, config, default_relays, view,
+    TrustedEntry, config, is_known_public, view,
 };
 
 use crate::backend::Backend;
@@ -387,7 +387,6 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = self.backend.kremvax().clone();
-        let defaults = default_relays();
         let relays = k.relays();
         let relay_rows = relays.iter().enumerate().map(|(i, url)| {
             let remove = url.clone();
@@ -395,7 +394,7 @@ impl Render for Settings {
                 .gap_2()
                 .items_center()
                 .child(div().flex_1().child(url.to_string()))
-                .when(defaults.contains(url), |row| {
+                .when(is_known_public(url), |row| {
                     row.child(ui::tag("public", cx.theme().warning))
                 })
                 .child(

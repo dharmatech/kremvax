@@ -84,7 +84,51 @@ Findings:
 
 Decision: `nos.lol` and `relay.primal.net` became the relays `kremvax
 init` starts with when no relays are given (`DEFAULT_RELAYS` in
-`kremvax-client`).
+`kremvax-client`). The next section changes that.
+
+## New default relays (2026-12-22)
+
+`nos.lol` stopped answering one home network while it stayed up for
+others, most likely because of an automatic ban of its address
+([issue #9](https://github.com/dharmatech/kremvax/issues/9)). Someone
+whose address is banned would meet an error at their first sync, so other
+relays were tried in its place.
+
+Read first, without posting. Each relay was connected to six times, then
+asked for posts like Kremvax's (kind 1111, `K` is `#`, under `comp`,
+`nostr` or `test`) from the last 90 days:
+
+| Relay | Software | Connected | Posts |
+|---|---|---|---|
+| `relay.primal.net` | strfry 1.1.3 | 6 of 6 | 19 |
+| `relay.ditto.pub` | ditto-relay 2.5.2 | 6 of 6 | 21 |
+| `offchain.pub` | strfry 1.1.3 | 6 of 6 | 1 |
+| `nostr.bitcoiner.social` | strfry 1.1.3 | 6 of 6 | 4 |
+| `relay.nostr.net` | strfry 1.1.2 | 6 of 6 | 5 |
+| `nostr.oxtr.dev` | strfry 1.0.4 | 6 of 6 | 1 |
+| `relay.damus.io` | strfry 1.1.0 | 3 of 6 | 5 |
+
+Then, with the user's OK, the small tests ran on two of them: tests 1, 2
+and 4 above, and the one for likes, added since. That is ten posts for
+each relay, with the profiles, likes, trust list and deletion requests
+that go with them.
+
+| Relay | Result | After deletion requests |
+|---|---|---|
+| `relay.ditto.pub` | all four tests pass | 0 test events served |
+| `offchain.pub` | all four tests pass | 0 test events served |
+
+Decision: `kremvax init` starts with `relay.primal.net`,
+`relay.ditto.pub` and `offchain.pub`.
+
+- **Three, so that losing one leaves two.** They have three operators.
+  The first two are both behind Cloudflare, and `offchain.pub` is not.
+- **Not `nostr.bitcoiner.social`:** it has the operator key of
+  `offchain.pub`, on the same network. **Not `nostr.mom`:** it is on the
+  same server as `nos.lol`, and stopped answering with it.
+- **Identities made before this keep their relays.** They share
+  `relay.primal.net` with new ones. `kremvax relay add` adds the others.
+- **`nos.lol` can come back** once issue #9 is settled.
 
 ## Reproducing
 
@@ -100,7 +144,7 @@ cap. Building needs Go 1.24 or newer and a C compiler (for LMDB).
 To run against a public relay (this publishes test posts there):
 
 ```sh
-KREMVAX_TEST_RELAY=wss://nos.lol KREMVAX_TEST_TIMEOUT=10 \
+KREMVAX_TEST_RELAY=wss://offchain.pub KREMVAX_TEST_TIMEOUT=10 \
   cargo test -p kremvax-client --test real_relay -- --nocapture --test-threads=1 --skip history
 ```
 
@@ -108,3 +152,4 @@ KREMVAX_TEST_RELAY=wss://nos.lol KREMVAX_TEST_TIMEOUT=10 \
 
 - **nostr-rs-relay**, which needs `protoc` to build.
 - **Paging on a public relay.** The 300-reply test ran only locally.
+- **Likes on `relay.primal.net`.** It was tested before they were added.
