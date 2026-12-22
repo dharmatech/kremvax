@@ -41,6 +41,7 @@ pub use crate::compose::{Draft, DraftError};
 pub use crate::config::Config;
 pub use crate::error::{Error, Result};
 pub use crate::explore::{ScanOptions, ScanReport};
+pub use crate::mention::{Mentionable, typing};
 pub use crate::mute::{Mute, Muted, MutedEntry};
 pub use crate::paths::Paths;
 pub use crate::reading::{ReadingMode, Shown, ThreadLine};

@@ -10,11 +10,13 @@
 //! - [`workspace`]: groups, threads and the open thread, side by side, with
 //!   the sync status underneath.
 //! - [`compose`]: writes a new thread or a reply.
+//! - `completion`: whom to list while an `@name` is typed in it.
 //! - [`settings`]: name, relays and background sync.
 //! - `desktop`: quitting, and the menu bar on macOS.
 
 pub mod app;
 pub mod backend;
+mod completion;
 pub mod compose;
 mod desktop;
 mod fonts;

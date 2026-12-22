@@ -104,6 +104,32 @@ message under the form, naming both keys. After posting, a notice says
 whom the post mentioned, and, as a warning, which `@words` named nobody
 you trust and stayed text.
 
+Typing `@` and a letter lists the people you trust whose names match,
+nearest first (issue #8; [mention-completion.md](mention-completion.md)
+says how it was decided). The library says who can be mentioned
+(`Kremvax::mentionable`), whom the letters match (`Mentionable::matches`:
+the start of a name, or of a word in it) and which `@word` the caret is
+in (`typing`, which finds none in code, quotes and email addresses).
+`completion.rs` decides when the list is there, without drawing
+anything, and `compose.rs` draws it:
+
+- Only typing opens the list. Moving the caret into an `@word` doesn't,
+  so that the arrow keys still move through the text.
+- Up and Down choose, Enter and Tab pick, and Escape closes the list
+  until the caret leaves the word. Ctrl+Enter posts and picks nobody.
+- Six people show at once, and the rest scroll. The list goes above the
+  line when there is no room under it.
+- The people are read when the form opens, so someone whose profile
+  arrives in a sync after that is listed in the next form.
+
+Picking someone inserts their `nostr:npub1…` link, drawn as a chip that
+reads `@name ✓`, with the tooltip a mention in a post has. So two people
+with one name can both be mentioned, and so can someone whose name has a
+space. Posting needs nothing new for it. Every `nostr:` mention in the
+body is a chip, also one pasted or in the quote of a reply: after each
+change, `draw_chips` finds the links in the text again and looks up
+whoever is new. A link broken by a letter typed against it is text again.
+
 ## Runtime bridge
 
 nostr-sdk needs tokio; GPUI has its own executor on the main thread.
@@ -267,7 +293,24 @@ identities: a reply from the compose form naming two trusted people and
 one nobody trusts (the amber notice, the links in the posted reply), the
 mention arriving in a window subscribed to nothing (status line, count,
 "1 mention in 1 thread"), and `@nooga` once two trusted people go by
-nooga (the red message under the form, nothing posted).
+nooga (the red message under the form, nothing posted). Completing names
+(issue #8) was checked with eleven trusted people, two of them called
+nooga, and two more trusted through one of them: the list scrolled by
+key and by wheel, picks by Enter, Tab and mouse, undo, Escape, the chips
+and their tooltips in a quote and in new text, an `@word` that wraps to
+the next line while it is listed, a window too short for the list to go
+under the line, Ctrl+Enter with the list open, and both themes.
+
+## Tests of the form
+
+The tests in `compose.rs` drive the real form in a window that is never
+shown, with GPUI Kit's `test-support` feature (a dev-dependency only):
+they press keys and read the text and its chips. They can't see how it
+looks, but they tell whether an update of GPUI Kit breaks the keys, the
+chips or undo. Commands run on tokio's threads, which GPUI's test clock
+doesn't wait for, so the tests draw frames until the result is there
+(`Form::wait_until`). Press `secondary-…` for Ctrl, which is Cmd on a
+Mac.
 
 ## GPUI Kit notes from Phase 2
 
@@ -297,6 +340,17 @@ nooga (the red message under the form, nothing posted).
   `set_selected_range(end..end)` moves it after a quote.
 - The list's quirks from Phase 0 still apply; the thread view uses
   `reset_with_uniform_height`.
+- The rows of a `uniform_list` don't take text styles from the elements
+  around it: set `text_sm()` and the like on the row.
+- The completion menu (`CompletionProvider`) works only in the code
+  editor (`EditorState`), which refuses chips (inline tokens), so the
+  list of names is Kremvax's own. `range_to_bounds` says where to put it,
+  as of the last frame drawn: after an edit it takes one more frame.
+- `capture_action` on a parent sees Up, Down, Enter, Tab
+  (`IndentInline`) and Escape before the text area does.
+- `set_tokens` replaces the chips without a step in the undo history,
+  and refuses while an input method is composing or when a chip would
+  surround the caret. `begin_undo_group` makes several edits one step.
 
 ## Not done yet
 
