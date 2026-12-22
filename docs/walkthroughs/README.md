@@ -37,3 +37,4 @@ were written.
 | 2026-12-19 | [Where your secret key is](2026-12-19-key-location.md): `whoami` and the JSON of `whoami` and `init` | `f81f5a4`, branch `key-location`, after v0.1.0-alpha.8 |
 | 2026-12-21 | [Replies to you](2026-12-21-replies-to-you.md): issue #1 in two windows, one subscribed to nothing | `f533141`, branch `replies-to-you`, after v0.1.0-alpha.9 |
 | 2026-12-21 | [Reading mentions](2026-12-21-reading-mentions.md): `nostr:npub1…` links shown as @name, marked as authors are (issue #7) | `2cc95d7`, branch `mentions-reading`, after v0.1.0-alpha.10 |
+| 2026-12-21 | [Writing mentions](2026-12-21-writing-mentions.md): `@name` becomes a mention when you post, and the person hears about it in Replies to you (issue #7) | `41dd440`, branch `mentions-writing`, after the reading-mentions merge |
