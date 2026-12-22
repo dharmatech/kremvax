@@ -13,6 +13,6 @@ name = "kremvax-gui"
 path = "src/main.rs"
 
 [dependencies]
-gpui-kit = "0.13"
+gpui-kit = "1.1"
 kremvax-client = { path = "../kremvax-client" }
 tokio = { workspace = true }

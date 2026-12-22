@@ -7,7 +7,6 @@ members = [
     "crates/kremvax-gui",
     "spikes/protocol",
     "spikes/sample-thread",
-    "spikes/gui-egui",
     "spikes/gui-gpui",
 ]
 # kremvax-gui and gui-gpui need libxkbcommon-x11-dev to link, so plain
@@ -19,7 +18,6 @@ default-members = [
     "crates/kremvax-cli",
     "spikes/protocol",
     "spikes/sample-thread",
-    "spikes/gui-egui",
 ]
 
 [workspace.package]
@@ -31,6 +29,11 @@ publish = false
 
 [workspace.dependencies]
 dirs = "6"
+# Keep faster-hex, which nostr decodes hex with, at 0.10 in Cargo.lock:
+# with 1.0 and later, nostr 0.45.11 takes a short hex id or key for a whole
+# one, padded with zeros (nostrdevkit/nostr#1545). After `cargo update`, run
+# `cargo update -p faster-hex@2.1.0 --precise 0.10.1`, naming the version it
+# chose. Tests that look posts up by a short id fail otherwise.
 nostr = { version = "0.45", features = ["os-rng"] }
 nostr-database = "0.45"
 nostr-sdk = "0.45"

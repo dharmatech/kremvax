@@ -10,4 +10,4 @@ publish.workspace = true
 
 [dependencies]
 sample-thread = { path = "../sample-thread" }
-gpui-kit = "0.13"
+gpui-kit = "1.1"

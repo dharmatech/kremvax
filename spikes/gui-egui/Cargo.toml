@@ -1,11 +1,15 @@
 [package]
 name = "gui-egui"
 description = "GUI spike: the sample thread rendered with egui"
-edition.workspace = true
-version.workspace = true
-license.workspace = true
-repository.workspace = true
-publish.workspace = true
+edition = "2024"
+version = "0.1.0"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# Its own workspace: egui and GPUI need different versions of
+# unicode-properties, so they can't share a lock file. Build it from this
+# directory: `cargo run --release -- ...`.
+[workspace]
 
 [dependencies]
 sample-thread = { path = "../sample-thread" }
