@@ -6,8 +6,10 @@ tree of groups. On 2026-12-15, step 3b was replaced by the trust
 roadmap in section 8, which also changes decision 4; its step 1,
 muting, was built and tried on 2026-12-15, step 2, trust, was
 built on 2026-12-15 and tried on 2026-12-16, and step 3, trust that
-spreads, was built and tried on 2026-12-16. Step 4, reading modes, is
-next. 3c and 3d wait. The survey program is in
+spreads, was built and tried on 2026-12-16. Step 4, reading modes, was
+built and tried the same day, and all four are in 0.1.0-alpha.5. Step 5
+waits for real spam; 3c and 3d wait too. How trust works now is in
+[web-of-trust.md](web-of-trust.md). The survey program is in
 `spikes/discovery`; its full output is summarized in section 1 and the
 appendix.
 
