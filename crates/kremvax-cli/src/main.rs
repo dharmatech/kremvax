@@ -303,7 +303,7 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         let text = format!(
             "{USAGE}\nFiles live in {}.\n\
              With --home DIR or KREMVAX_HOME=DIR, everything is kept under DIR instead.\n",
-            Paths::STANDARD_PLACES
+            Paths::standard_places()
         );
         if json {
             return print_json(&json::Usage { usage: text });

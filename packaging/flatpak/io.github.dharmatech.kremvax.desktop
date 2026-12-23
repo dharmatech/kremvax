@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kremvax
+GenericName=Discussion Groups
+Comment=Threaded discussion in groups, like Usenet, on Nostr
+Exec=kremvax-gui
+Icon=io.github.dharmatech.kremvax
+Categories=Network;News;
+Keywords=usenet;nostr;newsgroups;forum;threads;discussion;
+StartupWMClass=io.github.dharmatech.kremvax

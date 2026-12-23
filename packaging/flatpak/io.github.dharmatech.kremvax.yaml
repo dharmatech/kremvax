@@ -1,0 +1,39 @@
+# The Flatpak of kremvax-gui. It holds the same program as the Linux
+# archive. build.sh unpacks the archive into kremvax/ beside a copy of this
+# file, and then runs flatpak-builder on it.
+
+id: io.github.dharmatech.kremvax
+default-branch: stable
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: kremvax-gui
+
+# All that the sandbox lets in. No files: the desktop's own file chooser
+# hands over the one file the user picks. Links are opened by the desktop.
+finish-args:
+  - --share=network
+  - --socket=wayland
+  # X11, only on desktops without Wayland. It needs shared memory (ipc).
+  - --socket=fallback-x11
+  - --share=ipc
+  # The graphics card.
+  - --device=dri
+
+build-options:
+  # Leave the program as it is in the archive, byte for byte.
+  strip: false
+  no-debuginfo: true
+
+modules:
+  - name: kremvax
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 -t /app/bin kremvax-gui
+      - install -Dm644 -t /app/share/licenses/$FLATPAK_ID LICENSE-MIT LICENSE-APACHE OFL.txt THIRD-PARTY-LICENSES.txt
+      - install -Dm644 -t /app/share/applications $FLATPAK_ID.desktop
+      - install -Dm644 -t /app/share/metainfo $FLATPAK_ID.metainfo.xml
+      - install -Dm644 -t /app/share/icons/hicolor/scalable/apps $FLATPAK_ID.svg
+    sources:
+      - type: dir
+        path: kremvax

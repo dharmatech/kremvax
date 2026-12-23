@@ -12,16 +12,6 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Where [`Paths::standard`] keeps the files, written for help text.
-    #[cfg(target_os = "macos")]
-    pub const STANDARD_PLACES: &str = "~/Library/Application Support/kremvax";
-    /// Where [`Paths::standard`] keeps the files, written for help text.
-    #[cfg(windows)]
-    pub const STANDARD_PLACES: &str = r"%APPDATA%\kremvax";
-    /// Where [`Paths::standard`] keeps the files, written for help text.
-    #[cfg(not(any(target_os = "macos", windows)))]
-    pub const STANDARD_PLACES: &str = "~/.config/kremvax and ~/.local/share/kremvax";
-
     /// The usual per-user places. On Linux these are
     /// `~/.config/kremvax/config.toml` and `~/.local/share/kremvax/`,
     /// following `XDG_CONFIG_HOME` and `XDG_DATA_HOME` when set. On macOS
@@ -32,6 +22,29 @@ impl Paths {
             config_file: dirs::config_dir()?.join("kremvax").join("config.toml"),
             data_dir: dirs::data_dir()?.join("kremvax"),
         })
+    }
+
+    /// Where [`Paths::standard`] keeps the files, written for help text. It
+    /// follows `XDG_CONFIG_HOME` and `XDG_DATA_HOME` too, which a Flatpak
+    /// sets to folders of its own.
+    pub fn standard_places() -> String {
+        match Self::standard() {
+            Some(paths) => paths.places(dirs::home_dir().as_deref()),
+            None => "your home directory".into(),
+        }
+    }
+
+    /// The folders of the config file and the data, `home` written as `~`.
+    fn places(&self, home: Option<&Path>) -> String {
+        let show = |dir: &Path| match home.and_then(|h| dir.strip_prefix(h).ok()) {
+            Some(rest) => Path::new("~").join(rest).display().to_string(),
+            None => dir.display().to_string(),
+        };
+        let data = show(&self.data_dir);
+        match self.config_file.parent().map(show) {
+            Some(config) if config != data => format!("{config} and {data}"),
+            _ => data,
+        }
     }
 
     /// The paths a program should use: everything under `home` if given,
@@ -80,5 +93,40 @@ impl Paths {
     /// Drafts being written in an editor.
     pub fn drafts_dir(&self) -> PathBuf {
         self.data_dir.join("drafts")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn places(config_dir: &str, data_dir: &str) -> String {
+        Paths {
+            config_file: Path::new(config_dir).join("config.toml"),
+            data_dir: data_dir.into(),
+        }
+        .places(Some(Path::new("/home/ken")))
+    }
+
+    #[test]
+    fn places_are_named_from_the_home_directory() {
+        assert_eq!(
+            places(
+                "/home/ken/.config/kremvax",
+                "/home/ken/.local/share/kremvax"
+            ),
+            "~/.config/kremvax and ~/.local/share/kremvax"
+        );
+        // In a Flatpak.
+        assert_eq!(
+            places(
+                "/home/ken/.var/app/org.example/config/kremvax",
+                "/home/ken/.var/app/org.example/data/kremvax"
+            ),
+            "~/.var/app/org.example/config/kremvax and ~/.var/app/org.example/data/kremvax"
+        );
+        // One folder for both, as on a Mac, and one outside the home.
+        assert_eq!(places("/home/ken/k", "/home/ken/k"), "~/k");
+        assert_eq!(places("/srv/k", "/srv/k"), "/srv/k");
     }
 }
