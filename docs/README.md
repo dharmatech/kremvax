@@ -4,8 +4,9 @@ Short pages that link to each other. Start with whatever interests you.
 
 ## Using Kremvax
 
-- [Getting started](../README.md#trying-it): build it, make an identity,
-  and find your way around
+- [Installing](installing.md): download it for Linux, or build it
+- [Getting started](../README.md#trying-it): make an identity, and find
+  your way around
 - [Web of trust](web-of-trust.md): whose posts you see, with no
   moderators
 - [Kremvax on a Mac](macos.md)
