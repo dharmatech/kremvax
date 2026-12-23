@@ -3,7 +3,8 @@
 Date: 2026-12-17. Status: a survey and a proposal. Nothing here is
 decided beyond what 0.1.0-alpha.6 shipped: the key is a file readable
 only by its owner, made by Kremvax or imported from another client
-(spec section 8).
+(spec section 8). NIP-5F, a signer on the same computer, was added on
+2026-12-23 (section 6.1, and where other sections point to it).
 
 This note answers three questions:
 
@@ -33,6 +34,9 @@ This note answers three questions:
 - So a key file won't look ridiculous to most experienced users. What
   they are likely to look for is a way to log in with a `bunker://`
   address, and a way to bring an ncryptsec.
+- A new draft, NIP-5F, lets programs use a signer app on the same
+  computer with no relays in between. It suits Kremvax well, but isn't
+  an accepted standard yet (section 6.1).
 
 The proposal (section 9): keep the file as the default; accept an
 ncryptsec when importing; then add logging in with a remote signer;
@@ -220,6 +224,58 @@ NIP-49 (ncryptsec) is supported by Amethyst, Gossip, nak, algia,
 Jumble, noStrudel, Flotilla and libraries such as rust-nostr, and not by
 Primal or Damus.
 
+### 6.1 NIP-5F: a signer on the same computer
+
+Added 2026-12-23, from reading code and docs; not tried by hand.
+
+With NIP-5F, a program asks a signer app on the same computer to sign,
+through a Unix socket at `~/.local/share/nostr/signer.sock` (or
+`$NOSTR_SIGNER_SOCKET`). The first time, the signer asks the user which
+account to use; after that, the program names the account in each
+request. Messages are single lines of JSON.
+https://github.com/nostr-protocol/nips/pull/2565
+
+Why it suits Kremvax:
+
+- **No relays.** NIP-46 stops working when its relays do; this doesn't
+  use any. Signing works offline while the signer is running and
+  unlocked.
+- **It was designed for command-line tools** as well as desktop apps, so
+  the CLI, and the Emacs client that runs it, could use it too.
+- **It is small.** The whole draft is 121 lines.
+
+Who has it (a blank means none was seen):
+
+| App | As the signer | Logs in through one |
+|---|---|---|
+| Amber Desktop, since 7.0.0 (2026-12-14) | Yes, always on | |
+| Amethyst Desktop, since 1.22.0 (2026-12-07) | Yes, off by default | Yes; the button shows only while a signer is running |
+| Amethyst's `amy` CLI | Yes, `amy signer` | |
+| ngit, since 3.2.0 (2026-11-19) | | Yes, `ngit account login --socket` |
+| White Noise for Linux, since 2026.12.21 | | Yes |
+
+Drawbacks:
+
+- **It is a draft.** The proposal has been open since 2026-12-03, and an
+  earlier one was closed. ngit has already had to follow one change to
+  how logging in works.
+- **The signer must be on the same computer.** A signer on a phone still
+  needs NIP-46.
+- **No Rust library was found.** ngit's client is Rust under the MIT
+  license, and could serve as a guide. It leaves out Windows.
+  https://github.com/DanConwayDev/ngit-cli/blob/main/src/lib/signer_socket.rs
+- **A Flatpak can't reach the socket** unless it is given permission.
+  White Noise tells its users to add it themselves.
+- **Programs running as the same user can read each other's files**,
+  including the secret that tells the signer which program is asking.
+
+Sources:
+https://github.com/greenart7c3/Amber/blob/master/desktop/LOCAL_SIGNER.md,
+https://github.com/vitorpamplona/amethyst/pull/4983,
+https://github.com/vitorpamplona/amethyst/blob/main/cli/README.md,
+https://github.com/DanConwayDev/ngit-cli/blob/main/CHANGELOG.md,
+https://github.com/marmot-protocol/whitenoise-linux/blob/develop/release-notes/2026.12.21.md
+
 ## 7. What rust-nostr 0.45 offers
 
 - **NIP-49**: `nostr::nips::nip49::EncryptedSecretKey`, with `new` and
@@ -240,6 +296,8 @@ Primal or Damus.
   docs warn the API will change; the `keyring` crate it wraps is the
   stable choice. https://docs.rs/nostr-keyring/0.45.0-alpha.8/nostr_keyring/
 - **NIP-55** (`nostr-android-signer`) stops at 0.44 and is Android only.
+- **NIP-5F**: nothing found. A client of our own would implement the
+  same async signing traits.
 
 In Kremvax, `Kremvax` holds `keys: Keys` and signs in five places, all
 already async: `post_thread`, `post_reply`, `delete`, `set_profile`
@@ -253,6 +311,7 @@ already async: `post_thread`, `post_reply`, `delete`, `set_profile`
 | File encrypted under a passphrase (NIP-49) | Copies of the file | Programs running as the user while Kremvax has the key | A prompt at every start; the CLI would ask on every command, or read an environment variable |
 | OS keyring (Secret Service on Linux) | A lost disk while logged out | Programs running as the user: the keyring unlocks at login | Missing on some systems; silent failures and prompts (section 2) |
 | Remote signer (NIP-46) | Kremvax ever having the key; the signer can ask before each signature | A compromised signer | The signer and its relays must answer before anything is signed; latency; approvals that time out |
+| Signer on the same computer (NIP-5F) | Kremvax ever having the key; the signer can ask before each signature | A compromised signer; programs running as the user, which can read the secret Kremvax was given | A signer app must be running and unlocked before anything is signed |
 
 ## 9. Proposal
 
@@ -316,6 +375,11 @@ The answer for people who won't paste their key into a new client.
 - **Tests.** `nostr-connect` can run a signer in the test, beside
   rust-nostr's in-process relay: log in, post, sync, and a signer that
   doesn't answer.
+- **NIP-5F** (added 2026-12-23). It needs the same change to the library:
+  a signer in place of `keys: Keys`. Once that is in, NIP-5F could come
+  beside NIP-46 or before it, depending on what people ask for and
+  whether the draft settles. Signing when the post is written would then
+  work offline too.
 
 ### 9.4 Not now
 
