@@ -41,3 +41,4 @@ were written.
 | 2026-12-22 | [Completing names](2026-12-22-mention-completion.md): typing `@` and a letter lists the people you trust, and picking one puts a chip in the text (issue #8) | `20ec625`, after the update to GPUI Kit 1.1 |
 | 2026-12-22 | [Likes](2026-12-22-likes.md): a heart on each post, whose likes count, and a flood of them | `b80d8a1`, branch `likes`, after v0.1.0-alpha.12 |
 | 2026-12-22 | [Likes of your posts](2026-12-22-likes-of-your-posts.md): hearing when somebody likes one, in any group, and what isn't news | `66bfc2d`, branch `likes-of-you`, after v0.1.0-alpha.13 |
+| 2026-12-23 | [The Flatpak](2026-12-23-flatpak.md): install it, choose a key file and open a link from inside the sandbox | `2453d10`, the first Flatpak, after v0.1.0-alpha.17 |
