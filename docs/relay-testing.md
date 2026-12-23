@@ -148,8 +148,8 @@ relays too, but Kremvax doesn't say that one relay refused it.
 Decision: `kremvax init` starts with `relay.primal.net` and
 `relay.ditto.pub`. A search found no reports of `relay.ditto.pub`
 refusing new keys. Both are behind Cloudflare, so a third relay
-somewhere else would still help. Before a relay becomes a default, look
-for how others found it treats new keys, as well as testing it.
+somewhere else would still help. [Default relays](default-relays.md) has
+how we choose them since.
 
 ## Reproducing
 
@@ -162,7 +162,9 @@ KREMVAX_TEST_RELAY=ws://127.0.0.1:7778 cargo test -p kremvax-client --test real_
 `-store badger` selects the Badger backend, and `-max-limit N` sets the
 cap. Building needs Go 1.24 or newer and a C compiler (for LMDB).
 
-To run against a public relay (this publishes test posts there):
+To run against a public relay (this publishes test posts there, so ask
+its operator first; [Default relays](default-relays.md) has a gentler
+test):
 
 ```sh
 KREMVAX_TEST_RELAY=wss://relay.example KREMVAX_TEST_TIMEOUT=10 \
