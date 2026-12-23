@@ -58,7 +58,7 @@ posts you write now.
 
 Good to know before you start:
 
-- **Linux and macOS.** Download it for Linux ([Installing](docs/installing.md)),
+- **Linux and macOS.** Download it for Linux ([Installing](docs/installing/README.md)),
   or build it from source (see [Trying it](#trying-it)).
   The Mac build is new: it passes the tests on GitHub's Mac machines,
   but nobody has tried it on a real Mac yet.
