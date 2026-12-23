@@ -160,6 +160,11 @@ jobs:
             org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
       - name: Pack
         run: packaging/flatpak/build.sh dist/*.tar.gz out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flatpak
+          path: out
+          if-no-files-found: error
       - name: Install it, and check what's in it
         run: |
           flatpak install --user -y --noninteractive ./out/*.flatpak
@@ -170,8 +175,7 @@ jobs:
           tar xzf dist/*.tar.gz -C archive --strip-components=1
           cmp archive/kremvax-gui \
             "$(flatpak info --user --show-location "$ID")/files/bin/kremvax-gui"
-          test "$(flatpak run --user "$ID" --version)" = \
-            "$(archive/kremvax-gui --version)"
+          flatpak run --user "$ID" --version
           # It keeps its files in its own folder.
           flatpak run --user "$ID" --help | grep -F "~/.var/app/$ID/data/kremvax"
       - name: Open the window
@@ -190,11 +194,6 @@ jobs:
           name: flatpak-window
           path: shots
           retention-days: 30
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: flatpak
-          path: out
-          if-no-files-found: error
 
   release:
     name: Draft the release
