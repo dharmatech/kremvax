@@ -25,6 +25,9 @@ The download also has `kremvax`, the command-line tool. The
 [Emacs client](https://github.com/dharmatech/kremvax.el) needs only that
 one.
 
+If you use Flatpak, there's [one of those](#as-a-flatpak) too, with only
+the graphical client.
+
 ## What it runs on
 
 64-bit Intel and AMD computers, with Ubuntu 22.04, Debian 12, Fedora 36
@@ -38,6 +41,45 @@ sudo apt install libxkbcommon-x11-0     # Ubuntu, Debian
 sudo dnf install libxkbcommon-x11       # Fedora
 ```
 
+## As a Flatpak
+
+Get `kremvax-VERSION-linux-x86_64.flatpak` from the
+[releases page](https://github.com/dharmatech/kremvax/releases), then:
+
+```sh
+flatpak install --user ./kremvax-*-linux-x86_64.flatpak
+flatpak run io.github.dharmatech.kremvax
+```
+
+Kremvax is also in your applications menu, perhaps only after you log in
+again. The first time, Flatpak may offer to add Flathub and download a
+runtime from there, a few hundred megabytes that other Flatpaks share.
+
+It runs in a sandbox: it can use the network, but it can't see your
+files. It keeps its own key, settings and posts in
+`~/.var/app/io.github.dharmatech.kremvax/`, apart from any other Kremvax
+on your computer.
+
+**To use a key you have**, choose **Use a key I already have** on the
+first screen, then paste it or choose the file that holds it. Kremvax
+gets to see only the file you choose.
+
+**To bring everything over** from a Kremvax you already use on this
+computer, copy its files before you start the Flatpak for the first time:
+
+```sh
+app=~/.var/app/io.github.dharmatech.kremvax
+mkdir -p $app/config $app/data
+cp -r ~/.config/kremvax $app/config/
+cp -r ~/.local/share/kremvax $app/data/
+```
+
+After that the two go their own ways.
+
+**To remove it**, run `flatpak uninstall --user
+io.github.dharmatech.kremvax`. That leaves the key and the rest in place;
+adding `--delete-data` deletes them too.
+
 ## Check that it's genuine
 
 Kremvax holds your secret key, so it's worth a moment. Download
@@ -49,16 +91,21 @@ sha256sum --check --ignore-missing SHA256SUMS
 ```
 
 GitHub also signs a statement of which commit each download was built
-from. With the [GitHub CLI](https://cli.github.com):
+from. With the [GitHub CLI](https://cli.github.com), version 2.49 or
+later (Ubuntu 26.04 comes with 2.46, which is too old):
 
 ```sh
 gh attestation verify kremvax-*-linux-x86_64.tar.gz --repo dharmatech/kremvax
 ```
 
+For the Flatpak, name the `.flatpak` file instead.
+
 ## Updating
 
-Kremvax doesn't update itself. Download the new version and replace the
-programs. Your key, settings and posts are kept elsewhere, so they stay.
+Kremvax doesn't update itself, and `flatpak update` doesn't update it
+either. Download the new version, then replace the programs, or install
+the new `.flatpak` over the old one with the same command as before. Your
+key, settings and posts are kept elsewhere, so they stay.
 
 ## Read more
 

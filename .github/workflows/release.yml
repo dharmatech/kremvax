@@ -1,7 +1,8 @@
 # Build the downloads for a release: pushing a tag such as
 # v0.1.0-alpha.17 builds kremvax and kremvax-gui for Linux, tries them on
-# several distributions, and makes a draft release with the files. Nobody
-# sees a draft until it is published by hand on GitHub.
+# several distributions, packs kremvax-gui as a Flatpak too, and makes a
+# draft release with the files. Nobody sees a draft until it is published
+# by hand on GitHub.
 #
 # A push that changes the packaging builds and tries everything too, but
 # makes no release.
@@ -130,10 +131,74 @@ jobs:
           path: shots
           retention-days: 30
 
+  # The same kremvax-gui as a Flatpak. It is installed and opened here, and
+  # the first screen is saved with the run as "flatpak-window".
+  flatpak:
+    name: Pack and try the Flatpak
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ID: io.github.dharmatech.kremvax
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: dist
+      - name: Install flatpak-builder and a virtual screen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder appstream appstream-compose \
+            desktop-file-utils xvfb imagemagick
+      - name: Install the runtime
+        run: |
+          flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+      - name: Pack
+        run: packaging/flatpak/build.sh dist/*.tar.gz out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flatpak
+          path: out
+          if-no-files-found: error
+      - name: Install it, and check what's in it
+        run: |
+          flatpak install --user -y --noninteractive ./out/*.flatpak
+          flatpak info --user "$ID"
+          flatpak info --user --show-permissions "$ID"
+          # The program is the one in the archive.
+          mkdir archive
+          tar xzf dist/*.tar.gz -C archive --strip-components=1
+          cmp archive/kremvax-gui \
+            "$(flatpak info --user --show-location "$ID")/files/bin/kremvax-gui"
+          flatpak run --user "$ID" --version
+          # It keeps its files in its own folder.
+          flatpak run --user "$ID" --help | grep -F "~/.var/app/$ID/data/kremvax"
+      - name: Open the window
+        run: |
+          mkdir shots
+          xvfb-run -s "-screen 0 1440x940x24" dbus-run-session -- bash -euc '
+            flatpak run --user "$ID" >shots/gui.log 2>&1 &
+            sleep 15
+            import -window root shots/first-screen.png
+            kill -0 $!
+            flatpak kill "$ID"'
+      - name: Save the screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flatpak-window
+          path: shots
+          retention-days: 30
+
   release:
     name: Draft the release
     if: github.ref_type == 'tag'
-    needs: [linux, try]
+    needs: [linux, try, flatpak]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -149,11 +214,17 @@ jobs:
         with:
           name: linux
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flatpak
+          path: dist
       - name: List the checksums
         run: cd dist && sha256sum -- * | tee /tmp/SHA256SUMS && mv /tmp/SHA256SUMS .
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.flatpak
       - name: Make a draft release
         env:
           GH_TOKEN: ${{ github.token }}

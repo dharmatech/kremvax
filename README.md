@@ -76,11 +76,12 @@ Good to know before you start:
   What you post in Kremvax is public under that key. Either way the key
   is a plain file readable only by you,
   `~/.local/share/kremvax/secret.key` (on a Mac, in
-  `~/Library/Application Support/kremvax/`), and it isn't encrypted: while
-  Kremvax is in alpha, a new identity keeps any bug here away from a key
-  that matters to you. Back the file up if you want to keep a new
-  identity. A proposal for encrypted keys and remote signers (NIP-46)
-  is in [docs/key-handling.md](docs/key-handling.md).
+  `~/Library/Application Support/kremvax/`; in the Flatpak, in
+  `~/.var/app/io.github.dharmatech.kremvax/data/kremvax/`), and it isn't
+  encrypted: while Kremvax is in alpha, a new identity keeps any bug
+  here away from a key that matters to you. Back the file up if you want
+  to keep a new identity. A proposal for encrypted keys and remote
+  signers (NIP-46) is in [docs/key-handling.md](docs/key-handling.md).
 - **Posts are public.** On the default relays, relay.primal.net and
   relay.ditto.pub, anyone can read what you post. `kremvax delete` asks
   relays to drop a post, but copies may survive.

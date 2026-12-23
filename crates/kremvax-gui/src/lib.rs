@@ -31,6 +31,12 @@ use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::*;
 use kremvax_client::Paths;
 
+/// What desktops know the client by. They find its name and icon in the
+/// desktop file of this name, which the Flatpak in `packaging/flatpak`
+/// installs. The Flatpak also keeps the identity in a folder of this name,
+/// so it must not change.
+pub const APP_ID: &str = "io.github.dharmatech.kremvax";
+
 fn usage() -> String {
     format!(
         "\
@@ -45,7 +51,7 @@ The Kremvax graphical client.
   --light      Use the light theme. Without either, follow the system.
   --version    Show Kremvax's version.
 ",
-        places = Paths::STANDARD_PLACES
+        places = Paths::standard_places()
     )
 }
 
@@ -116,7 +122,7 @@ pub fn main() {
                     ..TitleBar::title_bar_options()
                 }),
                 window_decorations: Some(WindowDecorations::Server),
-                app_id: Some("kremvax".into()),
+                app_id: Some(APP_ID.into()),
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
