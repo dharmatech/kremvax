@@ -343,10 +343,9 @@ kremvax like 3fa9c1d2                      # unlike takes it back
 
 Without `--relay`, `kremvax init` starts you on two public relays,
 `wss://relay.primal.net` and `wss://relay.ditto.pub`.
-[docs/relay-testing.md](docs/relay-testing.md) has how they were tested,
-and why these. Anything you post there
-can be read by anyone. Change the list with `kremvax relay add` and
-`kremvax relay remove`.
+[docs/default-relays.md](docs/default-relays.md) has how we choose them.
+Anything you post there can be read by anyone. Change the list with
+`kremvax relay add` and `kremvax relay remove`.
 
 To use a key you already have instead of a new one, give its secret
 key (`nsec1...` or hex) on standard input. It is never an argument,
@@ -516,6 +515,7 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 - `docs/spike-protocol.md`: results of the Phase 0 protocol spike
 - `docs/relay-testing.md`: what testing against khatru and public relays
   found
+- `docs/default-relays.md`: how the default relays are chosen
 - `docs/phase-3-design.md`: the Phase 3 design (exploring the
   hierarchy, curated directories, subscriptions across devices, spam
   defense), the survey of public relays behind it, and the decisions

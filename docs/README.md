@@ -10,6 +10,8 @@ Short pages that link to each other. Start with whatever interests you.
   your way around
 - [Web of trust](web-of-trust.md): whose posts you see, with no
   moderators
+- [Default relays](default-relays.md): where a new identity's posts go,
+  and how we choose
 - [Kremvax on a Mac](macos.md)
 - [Walkthroughs](walkthroughs/README.md): step-by-step sessions, each
   written for the version of its day
