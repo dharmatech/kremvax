@@ -1,8 +1,8 @@
 # Seeing a thread as a tree
 
-Date: 2026-12-23. Status: layout B is built, on the branch
-`proto/thread-tree`. dharmatech tried it by hand the same day ("I like
-it"). How it works now is in [gui.md](gui.md), under "The tree".
+Date: 2026-12-23. Status: layout B is built. dharmatech tried it by hand
+the same day ("I like it"). How it works now is in [gui.md](gui.md),
+under "The tree".
 
 ## Summary
 
