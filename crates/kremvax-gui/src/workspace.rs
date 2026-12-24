@@ -73,7 +73,7 @@ use gpui_kit::*;
 use kremvax_client::{
     Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, Kremvax, LikesOfYou, Missed,
     Mute, Muted, OutboxEntry, PostView, PublicKey, ReadingMode, RepliesToYou, Result, ScanReport,
-    Shown, SyncReport, ThreadSummary, ThreadView, Timestamp, text, view,
+    Shown, SyncReport, ThreadLayout, ThreadSummary, ThreadView, Timestamp, text, view,
 };
 
 use crate::backend::Backend;
@@ -151,7 +151,8 @@ pub struct Workspace {
     open: Option<OpenThread>,
     /// The post to scroll to in the thread being opened.
     go_to: Option<EventId>,
-    layout: Layout,
+    /// How the open thread is shown.
+    layout: ThreadLayout,
     tree_scroll: UniformListScrollHandle,
     /// Has the keyboard while the reader moves through the tree.
     tree_focus: FocusHandle,
@@ -163,15 +164,6 @@ pub struct Workspace {
     notice: Option<Notice>,
     _subscriptions: Vec<Subscription>,
     tasks: Tasks,
-}
-
-/// How the open thread is shown.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Layout {
-    /// Every post in full, one after another.
-    AllPosts,
-    /// A line for each post, and the chosen one under them.
-    Tree,
 }
 
 /// What the middle column lists.
@@ -453,6 +445,7 @@ impl Workspace {
                     }
                 }),
             ];
+        let layout = backend.kremvax().thread_layout();
         let mut this = Self {
             backend,
             me: None,
@@ -473,7 +466,7 @@ impl Workspace {
             thread_scroll: UniformListScrollHandle::new(),
             open: None,
             go_to: None,
-            layout: Layout::AllPosts,
+            layout,
             tree_scroll: UniformListScrollHandle::new(),
             tree_focus: cx.focus_handle(),
             tree_height: px(TREE_HEIGHT),
@@ -1262,16 +1255,17 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Show the open thread another way, at the same post.
-    fn set_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show threads another way, from now on, with the open one at the
+    /// same post.
+    fn set_layout(&mut self, layout: ThreadLayout, window: &mut Window, cx: &mut Context<Self>) {
         if self.layout == layout {
             return;
         }
         self.layout = layout;
         if let Some(open) = &mut self.open {
             match layout {
-                Layout::Tree => open.chosen = open.post_in_view(),
-                Layout::AllPosts => {
+                ThreadLayout::Tree => open.chosen = open.post_in_view(),
+                ThreadLayout::All => {
                     // Marked, to be found where the list can't put it at
                     // the top.
                     open.focus = Some(open.chosen);
@@ -1286,8 +1280,11 @@ impl Workspace {
         }
         self.focus_tree(window, cx);
         self.chosen_changed(cx);
+        if let Err(e) = self.backend.kremvax().set_thread_layout(layout) {
+            self.report(e, cx);
+        }
         // What was read in the tree is no longer new among all the posts.
-        if let (Layout::AllPosts, Some(open)) = (layout, &self.open) {
+        if let (ThreadLayout::All, Some(open)) = (layout, &self.open) {
             let id = open.view.id;
             self.open_thread(id, cx);
         }
@@ -1295,7 +1292,7 @@ impl Workspace {
 
     /// Give the tree the keyboard, if it is shown.
     fn focus_tree(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout == Layout::Tree {
+        if self.layout == ThreadLayout::Tree {
             self.tree_focus.focus(window, cx);
         }
     }
@@ -1342,7 +1339,7 @@ impl Workspace {
         let Some(open) = &self.open else {
             return;
         };
-        if self.layout != Layout::Tree || !matches!(self.pane, Pane::Thread) {
+        if self.layout != ThreadLayout::Tree || !matches!(self.pane, Pane::Thread) {
             return;
         }
         if let Some(line) = open.line_of(open.chosen) {
@@ -2933,9 +2930,9 @@ impl Workspace {
                 .into_any_element();
         };
         let unread = match self.layout {
-            Layout::AllPosts => open.view.unread(),
+            ThreadLayout::All => open.view.unread(),
             // It counts down as the reader gets to each.
-            Layout::Tree => open.rows.iter().filter(|r| open.is_new(&r.post)).count(),
+            ThreadLayout::Tree => open.rows.iter().filter(|r| open.is_new(&r.post)).count(),
         };
         let posts = ui::plural(open.view.posts.len(), "post");
         let mut counts = match unread {
@@ -2954,11 +2951,11 @@ impl Workspace {
             .segmented()
             .xsmall()
             .selected_index(match self.layout {
-                Layout::AllPosts => 0,
-                Layout::Tree => 1,
+                ThreadLayout::All => 0,
+                ThreadLayout::Tree => 1,
             })
             .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                let layout = [Layout::AllPosts, Layout::Tree][*ix];
+                let layout = [ThreadLayout::All, ThreadLayout::Tree][*ix];
                 this.set_layout(layout, window, cx)
             }))
             .child(Tab::new().label("All posts"))
@@ -2986,8 +2983,8 @@ impl Workspace {
             .children(self.render_thread_muted(&open.view, cx))
             .children(self.render_thread_hidden(open, cx));
         let posts = match self.layout {
-            Layout::AllPosts => self.render_all_posts(open, cx),
-            Layout::Tree => self.render_tree(open, cx),
+            ThreadLayout::All => self.render_all_posts(open, cx),
+            ThreadLayout::Tree => self.render_tree(open, cx),
         };
 
         v_flex()
@@ -4005,4 +4002,190 @@ fn post_menu(
                 });
             }))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window};
+    use kremvax_client::nostr_sdk::prelude::MockRelay;
+    use kremvax_client::{EventId, GroupName, Kremvax, Paths, ThreadLayout};
+    use tempfile::TempDir;
+
+    use super::{OpenThread, Workspace};
+    use crate::backend::{Backend, runtime};
+
+    /// The main screen of someone who hasn't read a thread by another:
+    /// a post, a reply to it, a reply to that, and another to the first.
+    struct Screen<'a> {
+        cx: &'a mut TestAppContext,
+        window: AnyWindowHandle,
+        workspace: Entity<Workspace>,
+        backend: Backend,
+        posts: [EventId; 4],
+        _dir: TempDir,
+    }
+
+    impl<'a> Screen<'a> {
+        fn open(cx: &'a mut TestAppContext) -> Self {
+            // Commands run on tokio's threads, which GPUI's test clock
+            // doesn't know of.
+            cx.executor().allow_parking();
+            let dir = tempfile::tempdir().unwrap();
+            let (you, posts) = runtime().block_on(async {
+                let relay = MockRelay::run().await.unwrap();
+                let relays = [relay.url().await];
+                let home = |name: &str| Paths::in_dir(dir.path().join(name));
+                let group = GroupName::parse("comp.lang.lisp").unwrap();
+                let kay = Kremvax::init(home("kay"), &relays).await.unwrap();
+                let first = kay.post_thread(&group, "Macros", "One").await.unwrap().id;
+                let reply = async |to: EventId, body: &str| {
+                    kay.post_reply(&to, None, body).await.unwrap().id
+                };
+                let second = reply(first, "Two").await;
+                let third = reply(second, "Three").await;
+                let fourth = reply(first, "Four").await;
+                kay.sync().await.unwrap();
+                let you = Kremvax::init(home("you"), &relays).await.unwrap();
+                you.set_auto_sync(false).unwrap();
+                you.subscribe(&group).unwrap();
+                you.sync().await.unwrap();
+                // Replies written within a second have no order of their
+                // own, so take the thread's.
+                let view = you.thread(&first).await.unwrap();
+                let posts: Vec<EventId> = view.posts.iter().map(|p| p.id).collect();
+                for id in [first, second, third, fourth] {
+                    assert!(posts.contains(&id));
+                }
+                (you, posts.try_into().unwrap())
+            });
+            let backend = Backend::from(you);
+            cx.update(gpui_kit::init);
+            let mut workspace = None;
+            let window = cx.add_window(|window, cx| {
+                let view = cx.new(|cx| Workspace::new(backend.clone(), window, cx));
+                workspace = Some(view.clone());
+                Root::new(view, window, cx)
+            });
+            Self {
+                cx,
+                window: window.into(),
+                workspace: workspace.unwrap(),
+                backend,
+                posts,
+                _dir: dir,
+            }
+        }
+
+        fn update(
+            &mut self,
+            change: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+        ) {
+            let workspace = self.workspace.clone();
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    workspace.update(cx, |this, cx| change(this, window, cx));
+                    window.render_frame(cx);
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+        }
+
+        fn press(&mut self, key: &str) {
+            self.cx
+                .update_window(self.window, |_, window, cx| window.press(key, cx))
+                .unwrap();
+            self.cx.run_until_parked();
+        }
+
+        /// Draw frames until `done`, while commands finish.
+        fn wait_until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
+            let start = Instant::now();
+            while !done(self) {
+                assert!(start.elapsed() < Duration::from_secs(20), "timed out");
+                std::thread::sleep(Duration::from_millis(5));
+                self.update(|_, _, _| {});
+            }
+        }
+
+        fn thread<R>(&mut self, read: impl FnOnce(&OpenThread) -> R) -> Option<R> {
+            self.workspace
+                .read_with(self.cx, |this, _| this.open.as_ref().map(read))
+        }
+
+        fn chosen(&mut self) -> Option<EventId> {
+            self.thread(|open| open.chosen)
+        }
+
+        /// The posts the store has as unread, by their places.
+        fn unread(&self) -> Vec<usize> {
+            let view = runtime()
+                .block_on(self.backend.kremvax().thread(&self.posts[0]))
+                .unwrap();
+            let unread = view.posts.iter().enumerate().filter(|(_, p)| p.unread);
+            unread.map(|(i, _)| i).collect()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_tree_marks_read_only_the_posts_it_shows(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        screen.update(|this, window, cx| {
+            this.set_layout(ThreadLayout::Tree, window, cx);
+            this.open_thread(posts[0], cx);
+        });
+        screen.wait_until(|s| s.chosen() == Some(posts[0]));
+        screen.wait_until(|s| s.unread() == [1, 2, 3]);
+
+        screen.press("down");
+        screen.press("down");
+        assert_eq!(screen.chosen(), Some(posts[2]));
+        screen.press("up");
+        assert_eq!(screen.chosen(), Some(posts[1]));
+        screen.wait_until(|s| s.unread() == [3]);
+
+        // Neither end wraps round.
+        screen.press("up");
+        screen.press("up");
+        assert_eq!(screen.chosen(), Some(posts[0]));
+        assert_eq!(screen.unread(), [3]);
+
+        // Opened anew, it starts at what is new.
+        screen.update(|this, _, cx| {
+            this.open = None;
+            this.open_thread(posts[0], cx);
+        });
+        screen.wait_until(|s| s.chosen() == Some(posts[3]));
+        screen.press("down");
+        assert_eq!(screen.chosen(), Some(posts[3]));
+        screen.wait_until(|s| s.unread().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn switching_keeps_the_post_and_is_remembered(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        screen.update(|this, window, cx| {
+            this.set_layout(ThreadLayout::Tree, window, cx);
+            this.open_thread(posts[0], cx);
+        });
+        screen.wait_until(|s| s.chosen() == Some(posts[0]));
+        assert_eq!(screen.backend.kremvax().thread_layout(), ThreadLayout::Tree);
+        screen.press("down");
+        screen.press("down");
+        screen.update(|this, window, cx| this.set_layout(ThreadLayout::All, window, cx));
+        assert_eq!(screen.thread(|open| open.focus), Some(Some(posts[2])));
+        assert_eq!(screen.backend.kremvax().thread_layout(), ThreadLayout::All);
+        // The keys are the tree's only.
+        screen.press("up");
+        assert_eq!(screen.chosen(), Some(posts[2]));
+
+        // Everything fits, so the post is still in view.
+        screen.update(|this, window, cx| this.set_layout(ThreadLayout::Tree, window, cx));
+        assert_eq!(screen.chosen(), Some(posts[2]));
+    }
 }

@@ -40,7 +40,7 @@ pub use nostr_sdk;
 pub use nostr_sdk::prelude::{Event, EventId, Metadata, PublicKey, RelayUrl, Timestamp};
 
 pub use crate::compose::{Draft, DraftError};
-pub use crate::config::Config;
+pub use crate::config::{Config, ThreadLayout};
 pub use crate::error::{Error, Result};
 pub use crate::explore::{ScanOptions, ScanReport};
 pub use crate::like::LIKERS_NAMED;
@@ -292,6 +292,15 @@ impl Kremvax {
 
     pub fn set_auto_sync(&self, on: bool) -> Result<()> {
         self.update_config(|config| config.auto_sync = Some(on))
+    }
+
+    /// How a graphical client should show threads: the way last chosen.
+    pub fn thread_layout(&self) -> ThreadLayout {
+        self.settings().config.thread_layout.unwrap_or_default()
+    }
+
+    pub fn set_thread_layout(&self, layout: ThreadLayout) -> Result<()> {
+        self.update_config(|config| config.thread_layout = Some(layout))
     }
 
     /// Change the config, save it, and use it from now on. Nothing changes
@@ -1067,6 +1076,8 @@ mod tests {
         assert!(paths.has_identity());
         assert!(k.auto_sync());
         k.set_auto_sync(false).unwrap();
+        assert_eq!(k.thread_layout(), ThreadLayout::All);
+        k.set_thread_layout(ThreadLayout::Tree).unwrap();
         let other = RelayUrl::parse("ws://127.0.0.1:7778").unwrap();
         assert!(k.add_relay(&other).unwrap());
         assert!(!k.add_relay(&other).unwrap());
@@ -1075,6 +1086,7 @@ mod tests {
 
         let reopened = Kremvax::open(paths).await.unwrap();
         assert!(!reopened.auto_sync());
+        assert_eq!(reopened.thread_layout(), ThreadLayout::Tree);
         assert_eq!(reopened.relays(), vec![other]);
     }
 

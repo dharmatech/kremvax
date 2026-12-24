@@ -237,6 +237,11 @@ Then:
   someone gave you; how far trust spreads (1, 2 or 3 hops); the reading
   mode; everyone you trust through others, each with **Don't trust**;
   the people you don't trust; and everything you muted.
+- **All posts** and **Tree** (top right of the thread) are two ways to
+  read it. The tree has one line for each post, showing who answers whom
+  and how the post starts, over the one you are reading. Click a line, or
+  press the up and down keys. There, a post is marked read when you get
+  to it. Kremvax remembers which you used last.
 - **New thread** and **Reply** open a form in the right-hand column. A
   reply starts with the post it answers quoted.
 - **Sync** sends what you wrote and fetches new posts. The client also

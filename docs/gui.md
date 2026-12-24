@@ -141,6 +141,35 @@ counted: 950 from people you don't know.`
 A post's buttons are a block that never wraps, at the top right. The
 name, date and tags wrap beside it.
 
+### The tree
+
+A switch in the thread's header chooses between **All posts** and
+**Tree** ([thread-tree.md](thread-tree.md) says how it was decided). The
+choice holds for every thread and is kept in `config.toml`
+(`thread_layout`, `Kremvax::set_thread_layout`).
+
+The tree draws the same lines as the list of all the posts
+(`OpenThread::items`), so the reading mode and mutes apply in the same
+way, and a run of hidden posts is one line with **Show**. `tree.rs` works
+out what a line needs without drawing the thread: the guides that join it
+to the post it answers (`guides`, from the depths of the lines shown), and
+the start of its author's own words (`snippet`, which skips quotes and the
+`NAME wrote:` above them). Snippets are made with the bodies, off the main
+thread.
+
+- **The post under the tree** is `OpenThread::chosen`. A thread opens at
+  its first new post, or at its first post when nothing is new.
+- **Only that post is marked read** (`Workspace::chosen_changed`), so the
+  dots and the count of new posts go down as the reader gets to each.
+- **Up and Down move between posts** while the tree or the post has the
+  keyboard. Choosing a thread, a line or the switch gives it to them, and
+  so does leaving the compose form.
+- **Switching keeps the place.** The list scrolls to the chosen post and
+  shades it. The tree starts at that post while it is in view, and
+  otherwise at the one at the top.
+- **The tree is as high as its lines need,** up to 300 pixels or where the
+  divider was last dragged. The height isn't kept between runs.
+
 ### Writing mentions
 
 The compose form's hint says that `@name` mentions someone you trust and
@@ -363,15 +392,15 @@ under **Not on every relay yet** in Details, the refusal's reason, the
 line gone once the relay that was down is back and has the posts, and
 gone for the other when it is removed in Settings.
 
-## Tests of the form
+## Tests of the screens
 
-The tests in `compose.rs` drive the real form in a window that is never
-shown, with GPUI Kit's `test-support` feature (a dev-dependency only):
-they press keys and read the text and its chips. They can't see how it
-looks, but they tell whether an update of GPUI Kit breaks the keys, the
-chips or undo. Commands run on tokio's threads, which GPUI's test clock
-doesn't wait for, so the tests draw frames until the result is there
-(`Form::wait_until`). Press `secondary-…` for Ctrl, which is Cmd on a
+The tests in `compose.rs` and `workspace.rs` drive the real form and the
+main screen in a window that is never shown, with GPUI Kit's `test-support` feature (a dev-dependency only):
+they press keys and read the text and its chips, or which post is chosen
+in the tree and which are read. They can't see how it looks, but they tell
+whether an update of GPUI Kit breaks the keys, the chips or undo. Commands
+run on tokio's threads, which GPUI's test clock doesn't wait for, so the
+tests draw frames until the result is there (`wait_until`). Press `secondary-…` for Ctrl, which is Cmd on a
 Mac.
 
 ## GPUI Kit notes from Phase 2
@@ -418,8 +447,8 @@ Mac.
 
 - Collapsing branches of a thread (the spike had it; it needs each
   post's number of descendants from the library).
-- Keyboard navigation (next unread, page down) and a scrollbar on the
-  thread.
+- Keyboard navigation beyond the tree's Up and Down (next unread, page
+  down) and a scrollbar on the thread.
 - Times are in UTC, as in the command-line tool.
 - Background sync every five minutes was not watched running; the timer
   code is small, and syncs at startup and after posting were seen.
