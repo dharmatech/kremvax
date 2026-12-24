@@ -137,7 +137,7 @@ fn own_words(blocks: &[Block], mention: &impl Fn(&PublicKey) -> String, out: &mu
                             Span::Mention(pubkey) => mention(pubkey),
                         })
                         .collect();
-                    if quotes_next && n + 1 == lines.len() && is_attribution(&line) {
+                    if quotes_next && n + 1 == lines.len() && text::is_attribution(&line) {
                         continue;
                     }
                     add_words(out, &line);
@@ -151,12 +151,6 @@ fn own_words(blocks: &[Block], mention: &impl Fn(&PublicKey) -> String, out: &mu
             return;
         }
     }
-}
-
-/// The line above a quote that says whose words it holds.
-fn is_attribution(line: &str) -> bool {
-    let line = line.trim_end();
-    line.ends_with("wrote:") || line.ends_with("writes:")
 }
 
 fn add_words(out: &mut String, text: &str) {

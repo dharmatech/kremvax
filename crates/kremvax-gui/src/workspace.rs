@@ -316,6 +316,9 @@ struct OpenThread {
     revealed: Rc<RefCell<HashSet<EventId>>>,
     /// Lines of hidden posts that the reader opened, by their first post.
     opened: HashSet<EventId>,
+    /// Older quotes that the reader opened: each one's post, and its number
+    /// in it.
+    quotes: HashSet<(EventId, usize)>,
     /// Every post the reading mode hides is shown, as in Show everyone.
     show_hidden: bool,
     /// The post the thread was opened at, which is marked.
@@ -358,6 +361,23 @@ impl OpenThread {
                 Item::Hidden { .. } => None,
             })
             .unwrap_or(self.chosen)
+    }
+
+    /// Draw a post's body again, with the older quotes that are open.
+    fn redraw_body(&self, id: EventId) {
+        if let Some(row) = self.row(id)
+            && let Some(body) = &row.post.body
+        {
+            let open = |n| self.quotes.contains(&(id, n));
+            *row.markdown.borrow_mut() = Some(body_markdown(&row.post, body, open).into());
+        }
+    }
+
+    /// Measure a post again among all the posts, as its height changed.
+    fn remeasure(&self, id: EventId) {
+        if let Some(ix) = self.line_of(id) {
+            self.list.remeasure_items(ix..ix + 1);
+        }
     }
 
     /// Whether a post is still new to the reader. The thread isn't read
@@ -410,8 +430,9 @@ fn thread_items(view: &ThreadView, opened: &HashSet<EventId>, show_hidden: bool)
 /// A post with what drawing it needs, worked out once.
 struct PostRow {
     post: PostView,
-    /// The body as Markdown for the text view, or `None` if deleted.
-    markdown: Option<SharedString>,
+    /// The body as Markdown for the text view, or `None` if deleted. It
+    /// changes when an older quote in it is opened or folded.
+    markdown: RefCell<Option<SharedString>>,
     /// The start of what its author wrote, for its line in the tree.
     snippet: SharedString,
     /// The subject, where it is not that of the post it answers.
@@ -1195,19 +1216,20 @@ impl Workspace {
                 revealed.insert(id);
             }
         }
-        let at = open
-            .rows
-            .iter()
-            .position(|r| r.post.id == id)
-            .and_then(|row| {
-                open.items
-                    .borrow()
-                    .iter()
-                    .position(|item| matches!(item, Item::Post(i) if *i == row))
-            });
-        if let Some(ix) = at {
-            open.list.remeasure_items(ix..ix + 1);
+        open.remeasure(id);
+        cx.notify();
+    }
+
+    /// Open or fold an older quote in a post.
+    fn toggle_quote(&mut self, id: EventId, quote: usize, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if !open.quotes.remove(&(id, quote)) {
+            open.quotes.insert((id, quote));
         }
+        open.redraw_body(id);
+        open.remeasure(id);
         cx.notify();
     }
 
@@ -1378,7 +1400,7 @@ impl Workspace {
                     .iter()
                     .map(|p| {
                         p.body.as_deref().map(|b| Body {
-                            markdown: text::markdown(b, |pk| mention(p, pk)),
+                            markdown: body_markdown(p, b, |_| false),
                             snippet: tree::snippet(b, |pk| mention(p, pk)),
                         })
                     })
@@ -1404,18 +1426,20 @@ impl Workspace {
                 PostRow {
                     color: ui::person_color(&post.author.pubkey),
                     date: view::list_time(post.created_at, now).into(),
-                    markdown: markdown.map(SharedString::from),
+                    markdown: RefCell::new(markdown.map(SharedString::from)),
                     snippet: snippet.unwrap_or_default().into(),
                     new_subject: new_subject(&view, &post),
                     post,
                 }
             })
             .collect();
-        let (seen, revealed, opened, show_hidden, focus, chosen, mut top) = match &self.open {
+        let (seen, revealed, opened, quotes, show_hidden, focus, chosen, mut top) = match &self.open
+        {
             Some(old) if old.view.id == view.id => (
                 old.seen.clone(),
                 old.revealed.clone(),
                 old.opened.clone(),
+                old.quotes.clone(),
                 old.show_hidden,
                 old.focus,
                 Some(old.chosen).filter(|id| view.posts.iter().any(|p| p.id == *id)),
@@ -1424,6 +1448,7 @@ impl Workspace {
             _ => (
                 Rc::default(),
                 Rc::default(),
+                HashSet::new(),
                 HashSet::new(),
                 false,
                 None,
@@ -1464,10 +1489,16 @@ impl Workspace {
             seen,
             revealed,
             opened,
+            quotes,
             show_hidden,
             focus: go_to.or(focus),
             chosen,
         });
+        if let Some(open) = &self.open {
+            for (id, _) in &open.quotes {
+                open.redraw_body(*id);
+            }
+        }
         self.chosen_changed(cx);
     }
 
@@ -3702,7 +3733,7 @@ fn render_post(
     }
     buttons = buttons.child(post_menu(post, thread, workspace));
 
-    let body = match &row.markdown {
+    let body = match &*row.markdown.borrow() {
         _ if stub => div()
             .italic()
             .text_sm()
@@ -3718,22 +3749,29 @@ fn render_post(
                 .iter()
                 .map(|m| (m.person.pubkey, ui::mention_tip(&m.person).into()))
                 .collect();
+            let (workspace, id) = (workspace.clone(), post.id);
             TextView::markdown(
                 SharedString::from(format!("body-{}", post.id.to_hex())),
                 md.clone(),
             )
             .markdown_extensions(MarkdownExtensions::default().raw_html(false))
             .selectable(true)
-            // A mention says over it whom it names; a URL, where it goes.
+            // A mention says over it whom it names; a URL, where it goes. An
+            // older quote's link says it all itself.
             .link_tooltip(move |url, window, cx| {
+                if text::folded(url).is_some() {
+                    return cx.new(|_| EmptyView).into();
+                }
                 let tip = text::mentioned(url)
                     .and_then(|pk| tips.iter().find(|(k, _)| *k == pk))
                     .map_or_else(|| url.clone(), |(_, tip)| tip.clone());
                 Tooltip::new(tip).build(window, cx)
             })
             // A mention is not for another program to open.
-            .on_link_click(|url, _, _, cx| {
-                if text::mentioned(url).is_none() {
+            .on_link_click(move |url, _, _, cx| {
+                if let Some(quote) = text::folded(url) {
+                    let _ = workspace.update(cx, |this, cx| this.toggle_quote(id, quote, cx));
+                } else if text::mentioned(url).is_none() {
                     cx.open_url(url);
                 }
             })
@@ -3806,6 +3844,12 @@ fn likes(post: &PostView, workspace: &WeakEntity<Workspace>, cx: &App) -> Option
             })
             .into_any_element(),
     )
+}
+
+/// A post's body as Markdown, with its older quotes folded but for those
+/// that are `open`.
+fn body_markdown(post: &PostView, body: &str, open: impl Fn(usize) -> bool) -> String {
+    text::markdown_folded(body, |pubkey| mention(post, pubkey), open)
 }
 
 /// How `post`'s text shows a mention of `pubkey`.
