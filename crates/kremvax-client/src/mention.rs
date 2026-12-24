@@ -24,6 +24,7 @@ use crate::Kremvax;
 use crate::compose::DraftError;
 use crate::error::Result;
 use crate::text::{self, Named};
+use crate::trust::TrustWeb;
 use crate::view::{self, Author};
 
 /// A body with its mentions written.
@@ -110,25 +111,10 @@ impl Kremvax {
         words: &HashSet<String>,
     ) -> Result<HashMap<String, Vec<PublicKey>>> {
         let web = self.trust_web().await?;
-        let people = web.people();
-        let profiles = self.store.profiles(people).await?;
-        let mut found: HashMap<String, (usize, Vec<PublicKey>)> = HashMap::new();
-        // Nearest first, so the first match of a word sets its distance.
-        for pk in people {
-            let (Some(profile), Some(hops)) = (profiles.get(pk), web.hops(pk)) else {
-                continue;
-            };
-            for name in view::folded_names(profile) {
-                if !words.contains(&name) {
-                    continue;
-                }
-                let (nearest, who) = found.entry(name).or_insert((hops, Vec::new()));
-                if hops == *nearest && !who.contains(pk) {
-                    who.push(*pk);
-                }
-            }
-        }
-        Ok(found.into_iter().map(|(w, (_, who))| (w, who)).collect())
+        let profiles = self.store.profiles(web.people()).await?;
+        let mut found = by_name(&web, &profiles);
+        found.retain(|name, _| words.contains(name));
+        Ok(found)
     }
 
     /// The error for an `@word` that names each of `people`.
@@ -153,29 +139,86 @@ impl Kremvax {
     }
 }
 
+/// For each name (folded) that people the user trusts go by, who they are,
+/// at the nearest distance any of them is: whom `@name` means in a post.
+fn by_name(
+    web: &TrustWeb,
+    profiles: &HashMap<PublicKey, Metadata>,
+) -> HashMap<String, Vec<PublicKey>> {
+    let mut found: HashMap<String, (usize, Vec<PublicKey>)> = HashMap::new();
+    // Nearest first, so the first person with a name sets its distance.
+    for pk in web.people() {
+        let (Some(profile), Some(hops)) = (profiles.get(pk), web.hops(pk)) else {
+            continue;
+        };
+        for name in view::folded_names(profile) {
+            let (nearest, who) = found.entry(name).or_insert((hops, Vec::new()));
+            if hops == *nearest && !who.contains(pk) {
+                who.push(*pk);
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|(name, (_, who))| (name, who))
+        .collect()
+}
+
+/// Whether `@name`, typed in a post, is read as that name and nothing
+/// else: one word, that isn't a key.
+fn is_a_word(name: &str) -> bool {
+    let typed = format!("@{name}");
+    matches!(
+        text::names(&typed).as_slice(),
+        [n] if n.range == (0..typed.len()) && matches!(n.what, Named::At(_))
+    )
+}
+
 /// Someone the user can mention by name: a person they trust, directly or
 /// through others, whose profile gives a name.
 #[derive(Debug, Clone)]
 pub struct Mentionable {
     pub author: Author,
-    /// Their display name and name, folded.
+    /// What to write in a post to mention them: `@name`, if that means
+    /// them and nobody else, or else their `nostr:npub1…` link.
+    pub write: String,
+    /// Their display name and name, as shown.
     names: Vec<String>,
+    /// The same, folded.
+    folded: Vec<String>,
 }
 
 impl Mentionable {
-    /// `author`, who goes by `names`.
+    /// `author`, who goes by `names`, the one to show first, and is
+    /// mentioned by their link.
     pub fn new<'a>(author: Author, names: impl IntoIterator<Item = &'a str>) -> Self {
-        Self {
+        let mut mentionable = Self {
+            write: text::mention_url(&author.pubkey),
             author,
-            names: names.into_iter().map(view::fold_name).collect(),
+            names: Vec::new(),
+            folded: Vec::new(),
+        };
+        for name in names {
+            let folded = view::fold_name(name);
+            if !folded.is_empty() && !mentionable.folded.contains(&folded) {
+                mentionable.names.push(view::shown_name(name));
+                mentionable.folded.push(folded);
+            }
         }
+        mentionable
+    }
+
+    /// Their display name and name, leaving out one they don't have, and a
+    /// name that differs from the display name only in case.
+    pub fn names(&self) -> &[String] {
+        &self.names
     }
 
     /// Whether `typed`, what the user has typed after an `@`, starts one
     /// of this person's names or a word of one, without regard to case.
     pub fn matches(&self, typed: &str) -> bool {
         let typed = view::fold_name(typed);
-        self.names.iter().any(|name| {
+        self.folded.iter().any(|name| {
             let mut in_word = false;
             name.char_indices().any(|(at, c)| {
                 let starts_word = c.is_alphanumeric() && !in_word;
@@ -195,13 +238,22 @@ impl Kremvax {
         let mut authors = self
             .authors_with(&web, web.people().iter().copied())
             .await?;
+        let found = by_name(&web, &profiles);
         Ok(web
             .people()
             .iter()
             .filter_map(|pk| {
-                let names = view::folded_names(profiles.get(pk)?);
-                let author = authors.remove(pk)?;
-                (!names.is_empty()).then_some(Mentionable { author, names })
+                let profile = profiles.get(pk)?;
+                let names = [&profile.display_name, &profile.name];
+                let names = names.into_iter().flatten().map(String::as_str);
+                let mut person = Mentionable::new(authors.remove(pk)?, names);
+                let means_them = |name: &String| {
+                    is_a_word(name) && found.get(&view::fold_name(name)) == Some(&vec![*pk])
+                };
+                if let Some(name) = person.names.iter().find(|n| means_them(n)) {
+                    person.write = format!("@{name}");
+                }
+                (!person.names.is_empty()).then_some(person)
             })
             .collect())
     }
@@ -234,7 +286,8 @@ pub fn typing(body: &str, caret: usize) -> Option<(Range<usize>, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mentionable, typing};
+    use super::{Mentionable, is_a_word, typing};
+    use crate::text;
     use crate::view::Author;
     use nostr_sdk::prelude::Keys;
 
@@ -247,6 +300,26 @@ mod tests {
         }
         for typed in ["aren", "karens", "sj", "x"] {
             assert!(!person.matches(typed), "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_person_has_each_name_once() {
+        let author = Author::new(Keys::generate().public_key(), None);
+        let link = text::mention_url(&author.pubkey);
+        let person = Mentionable::new(author, ["Alan  Kay", "alan kay", " ", "kay"]);
+        assert_eq!(person.names(), ["Alan Kay", "kay"]);
+        assert_eq!(person.write, link);
+    }
+
+    #[test]
+    fn a_name_is_a_word_if_all_of_it_follows_the_at() {
+        for name in ["nooga", "Spärck-Jones", "j.mccarthy", "x_1"] {
+            assert!(is_a_word(name), "{name}");
+        }
+        let npub = Author::new(Keys::generate().public_key(), None).npub();
+        for name in ["Alan Kay", "J.R.", "@nooga", "nooga!", "`x`", "", &npub] {
+            assert!(!is_a_word(name), "{name}");
         }
     }
 

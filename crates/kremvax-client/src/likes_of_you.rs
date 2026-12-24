@@ -25,7 +25,7 @@ use crate::error::Result;
 use crate::like::Counted;
 use crate::reading::Reading;
 use crate::replies::root_of;
-use crate::view::{LikedPost, LikesOfYou, excerpt, short_npub};
+use crate::view::{LIKED_EXCERPT, LikedPost, LikesOfYou, short_npub};
 use crate::{Kremvax, build_trees, text};
 
 /// One person's likes of one post.
@@ -67,7 +67,8 @@ impl Kremvax {
         if likes.unseen.is_empty() {
             return Ok(());
         }
-        self.state.mark_read(&likes.unseen)
+        self.state.mark_read(&likes.unseen)?;
+        Ok(())
     }
 
     /// The posts with news among `arrived`, likes a sync just stored, as
@@ -218,9 +219,9 @@ impl Kremvax {
                 subject: subject_tag(f.post)
                     .map(str::to_string)
                     .unwrap_or_else(|| display_subject(f.root)),
-                excerpt: excerpt(&f.post.content, |pk| match names.get(pk) {
-                    Some(person) => person.name.clone(),
-                    None => short_npub(pk),
+                excerpt: text::excerpt(&f.post.content, LIKED_EXCERPT, |pk| match names.get(pk) {
+                    Some(person) => format!("@{}", person.name),
+                    None => format!("@{}", short_npub(pk)),
                 }),
                 created_at: f.post.created_at,
                 liked_at: f.latest,

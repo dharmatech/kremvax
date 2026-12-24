@@ -146,6 +146,12 @@ pub struct SyncReport {
     /// newest first. A reply to the user that also mentions them is in
     /// `replies`.
     pub mentions: Vec<EventId>,
+    /// How many posts this sync brought that there are to read: those
+    /// [`Kremvax::groups`] counts as unread, and those in `replies` and
+    /// `mentions`, which may be in other groups. Unlike
+    /// [`SyncReport::new_events`], likes, profiles and deletion requests
+    /// don't count.
+    pub new_posts: usize,
     /// The user's posts that likes this sync stored are news of, the one
     /// with the latest like first, as [`Kremvax::likes_of_you`] lists
     /// them. [`LikedPost::new`] and [`LikedPost::new_people`] go by those
@@ -368,6 +374,12 @@ impl Kremvax {
             .into_iter()
             .filter(|r| found.posts.contains(&r.id))
             .partition(|r| r.only_mentions());
+        if !found.posts.is_empty() {
+            let mut to_read = self.to_read(&found.posts).await?;
+            let to_you = replies.iter().chain(&mentions).filter(|r| r.unread);
+            to_read.extend(to_you.map(|r| r.id));
+            report.new_posts = to_read.len();
+        }
         report.replies = replies.iter().map(|r| r.id).collect();
         report.mentions = mentions.iter().map(|r| r.id).collect();
         report.likes = self.news_of_likes(&found.likes).await?;

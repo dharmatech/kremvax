@@ -295,3 +295,69 @@ async fn the_people_you_trust_can_be_mentioned_by_name_nearest_first() {
     assert_eq!(sussman.author.trust_path().as_deref(), Some("Guy Steele"));
     assert!(sussman.matches("suss") && sussman.matches("GE"));
 }
+
+/// What to write for each of them: `@name` where that means them and
+/// nobody else, and otherwise their link. Writing it mentions them.
+#[tokio::test]
+async fn what_to_write_mentions_the_person_it_is_for() {
+    let relay = MockRelay::run().await.unwrap();
+    let url = relay.url().await;
+    let dir = tempfile::tempdir().unwrap();
+    let urls = std::slice::from_ref(&url);
+    let you = person(&dir, "you", urls).await;
+    let kay = Kremvax::init(Paths::in_dir(dir.path().join("kay")), urls)
+        .await
+        .unwrap();
+    kay.set_profile(&ProfileUpdate {
+        name: Some("alankay".into()),
+        display_name: Some("Alan Kay".into()),
+        ..ProfileUpdate::default()
+    })
+    .await
+    .unwrap();
+    let knuth = named(&dir, "knuth", "Don Knuth", urls).await;
+    let nooga = named(&dir, "nooga", "nooga", urls).await;
+    // Another nooga, trusted through Kay, and two people called joy, both
+    // trusted directly.
+    let farther = named(&dir, "farther", "Nooga", urls).await;
+    let joy = named(&dir, "joy", "joy", urls).await;
+    let joy2 = named(&dir, "joy2", "JOY", urls).await;
+    kay.trust(farther.public_key()).await.unwrap();
+    sync(&kay).await;
+    for k in [&kay, &knuth, &nooga, &joy, &joy2] {
+        you.trust(k.public_key()).await.unwrap();
+    }
+    sync(&you).await;
+
+    let people = you.mentionable().await.unwrap();
+    assert_eq!(people.len(), 6);
+    let write = |k: &Kremvax| {
+        let person = people.iter().find(|p| p.author.pubkey == k.public_key());
+        person.unwrap().write.clone()
+    };
+    let link = |k: &Kremvax| format!("nostr:{}", k.npub());
+    assert_eq!(write(&kay), "@alankay", "the name that is one word");
+    assert_eq!(write(&knuth), link(&knuth), "a name with a space");
+    assert_eq!(write(&nooga), "@nooga", "the nearest");
+    assert_eq!(write(&farther), link(&farther));
+    assert_eq!(write(&joy), link(&joy), "two at the same distance");
+    assert_eq!(write(&joy2), link(&joy2));
+    let first = people
+        .iter()
+        .find(|p| p.author.pubkey == kay.public_key())
+        .unwrap();
+    assert_eq!(first.names(), ["Alan Kay", "alankay"]);
+    assert_eq!(
+        people[5].author.pubkey,
+        farther.public_key(),
+        "nearest first"
+    );
+
+    for person in &people {
+        let text = format!("{}, what do you think?", person.write);
+        let posted = you.post_draft(&draft(&text), None).await.unwrap();
+        let told: Vec<PublicKey> = posted.mentioned.iter().map(|a| a.pubkey).collect();
+        assert_eq!(told, [person.author.pubkey], "{text}");
+        assert!(posted.unmatched.is_empty());
+    }
+}

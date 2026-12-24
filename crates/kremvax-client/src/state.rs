@@ -245,19 +245,21 @@ impl State {
 
     // --- Read marks --------------------------------------------------------
 
-    pub fn mark_read(&self, ids: &[EventId]) -> Result<()> {
+    /// Returns how many of `ids` weren't marked before.
+    pub fn mark_read(&self, ids: &[EventId]) -> Result<usize> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let mut marked = 0;
         {
             let mut stmt =
                 tx.prepare("INSERT OR IGNORE INTO read_marks (event_id, read_at) VALUES (?1, ?2)")?;
             let at = now();
             for id in ids {
-                stmt.execute(params![id.to_hex(), at])?;
+                marked += stmt.execute(params![id.to_hex(), at])?;
             }
         }
         tx.commit()?;
-        Ok(())
+        Ok(marked)
     }
 
     /// Which of `ids` have been read.
@@ -726,8 +728,8 @@ mod tests {
         let s = State::open_in_memory().unwrap();
         let k = Keys::generate();
         let (a, b) = (event(&k, "a"), event(&k, "b"));
-        s.mark_read(&[a.id]).unwrap();
-        s.mark_read(&[a.id]).unwrap();
+        assert_eq!(s.mark_read(&[a.id]).unwrap(), 1);
+        assert_eq!(s.mark_read(&[a.id]).unwrap(), 0, "already read");
         let read = s.read_among(&[a.id, b.id]).unwrap();
         assert!(read.contains(&a.id));
         assert!(!read.contains(&b.id));

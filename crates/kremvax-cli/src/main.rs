@@ -14,9 +14,9 @@ use std::process::{Command, ExitCode};
 use kremvax_client::nostr_sdk::prelude::{PublicKey, ToBech32};
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
-    Activity, Author, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Likes, LikesOfYou,
-    Missed, Mute, Muted, MutedEntry, Paths, ProfileUpdate, ReadingMode, RelayReport, ScanReport,
-    Shown, ThreadView, compose, config, trust,
+    Activity, Author, BrowseList, Draft, Event, EventId, GroupName, GroupNode, Kremvax, Likes,
+    LikesOfYou, Mentionable, Missed, Mute, Muted, MutedEntry, Paths, ProfileUpdate, ReadingMode,
+    RelayReport, ScanReport, Shown, ThreadView, compose, config, trust,
 };
 use serde::Serialize;
 
@@ -71,8 +71,10 @@ Reading (works offline):
                               the threads you muted. ✓ marks people you
                               trust, and ✓ via bob people you trust
                               through bob
-  show POST [--all]           Show a thread and mark it read. --all also
-                              shows the posts of people you muted
+  show POST [--all] [--peek]  Show a thread and mark it read. --all also
+                              shows the posts of people you muted. With
+                              --peek, nothing is marked read
+  mark-read POST...           Mark only these posts read
   reading-mode [MODE]         Show or set how posts from people you don't
                               know are shown: everyone (the default),
                               collapse (each run of them is one line, and
@@ -90,6 +92,8 @@ Writing (posts are sent at the next sync):
                               @name mentions someone you trust and a
                               pasted npub anyone: they are tagged, so they
                               can find it
+  mentionable                 List the people you can mention by name, the
+                              nearest first, and what to write for each
   like POST                   Like a post. Likes are public. `show` counts
                               the likes of the people whose posts it would
                               show you: not those you muted, nor people your
@@ -464,6 +468,7 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         }
         "show" => {
             let all = take_flag(&mut args, "--all");
+            let peek = take_flag(&mut args, "--peek");
             let [id] = positional(args, ["post id"])?;
             let id = k.resolve(&id).await?;
             let view = k.thread(&id).await?;
@@ -472,10 +477,13 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
             } else {
                 print!("{}", render_thread(&view, all));
             }
+            if peek {
+                return Ok(());
+            }
             // Posts of muted people are marked read only when shown, and
             // posts the reading mode hides aren't. The JSON gives every post
             // in full, so a front end that shows muted posts marks them
-            // read when it does.
+            // read when it does, with `mark-read`.
             let ids: Vec<_> = view
                 .posts
                 .iter()
@@ -483,6 +491,11 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
                 .map(|p| p.id)
                 .collect();
             k.mark_read(&ids)?;
+        }
+        "mark-read" => mark_read(&k, args, json).await?,
+        "mentionable" => {
+            positional(args, [])?;
+            mentionable(&k, json).await?;
         }
         "mute" | "unmute" => {
             let [what, target] = positional(args, ["author or thread", "who or which post"])?;
@@ -835,6 +848,9 @@ async fn sync(k: &Kremvax, json: bool) -> Res {
     }
     print_relays(&report.relays);
     print_missed(&k.missed()?);
+    if report.new_posts > 0 {
+        println!("{} to read.", plural_new(report.new_posts, "post"));
+    }
     match (report.replies.len(), report.mentions.len()) {
         (0, 0) => {}
         (1, 0) => println!("1 new reply to you. See it with `kremvax replies`."),
@@ -2364,6 +2380,64 @@ async fn delete(k: &Kremvax, id: &str, yes: bool, json: bool) -> Res {
 }
 
 /// Like a post (`on`), or take that back.
+/// `mark-read`: mark the posts named read, and no others. All of them are
+/// found first, so a mistake in one marks none.
+async fn mark_read(k: &Kremvax, args: Vec<String>, json: bool) -> Res {
+    if let Some(option) = args.iter().find(|a| a.starts_with("--")) {
+        return usage(format!("unknown option {option}"));
+    }
+    if args.is_empty() {
+        return usage("missing post id");
+    }
+    let mut ids: Vec<EventId> = Vec::new();
+    for arg in &args {
+        let id = k.resolve_post(arg).await?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let marked = k.mark_read(&ids)?;
+    if json {
+        return print_json(&json::MarkedRead::new(&ids, marked > 0));
+    }
+    match (ids.len(), marked) {
+        (1, 0) => println!("You had already read it."),
+        (_, 0) => println!("You had already read them."),
+        (all, new) if all == new => println!("Marked {} read.", plural(new, "post")),
+        (_, new) => println!(
+            "Marked {} read. You had already read the rest.",
+            plural(new, "post")
+        ),
+    }
+    Ok(())
+}
+
+/// `mentionable`: the people the user can mention by name.
+async fn mentionable(k: &Kremvax, json: bool) -> Res {
+    let people = k.mentionable().await?;
+    if json {
+        return print_json(&json::MentionableList::from(people.as_slice()));
+    }
+    print!("{}", render_mentionable(&people));
+    Ok(())
+}
+
+fn render_mentionable(people: &[Mentionable]) -> String {
+    if people.is_empty() {
+        return "Nobody yet. You can mention the people you trust by name, once a sync has \
+                fetched their profiles.\n"
+            .to_string();
+    }
+    let mut out = String::from("What to write in a post to mention someone you trust:\n\n");
+    let names: Vec<String> = people.iter().map(|p| author_name(&p.author)).collect();
+    let width = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+    for (person, name) in people.iter().zip(&names) {
+        let pad = width - name.chars().count();
+        let _ = writeln!(out, "  {name}{:pad$}  {}", "", clean(&person.write));
+    }
+    out
+}
+
 async fn like(k: &Kremvax, on: bool, id: &str, json: bool) -> Res {
     let id = k.resolve(id).await?;
     let view = k.thread(&id).await?;

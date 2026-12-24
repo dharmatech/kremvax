@@ -151,11 +151,12 @@ choice holds for every thread and is kept in `config.toml`
 The tree draws the same lines as the list of all the posts
 (`OpenThread::items`), so the reading mode and mutes apply in the same
 way, and a run of hidden posts is one line with **Show**. `tree.rs` works
-out what a line needs without drawing the thread: the guides that join it
-to the post it answers (`guides`, from the depths of the lines shown), and
-the start of its author's own words (`snippet`, which skips quotes and the
-`NAME wrote:` above them). Snippets are made with the bodies, off the main
-thread.
+out the guides that join a line to the post it answers (`guides`, from the
+depths of the lines shown). The words on it come from the library: the
+start of what its author wrote (`PostView::excerpt`, which skips quotes and
+the `NAME wrote:` above them), and the subject where it changes
+(`ThreadView::new_subject`). `kremvax show --json` gives the same two.
+Excerpts are made with the bodies, off the main thread.
 
 - **The post under the tree** is `OpenThread::chosen`. A thread opens at
   its first new post, or at its first post when nothing is new.

@@ -6,13 +6,14 @@
 //! new meaning. Two words mean one thing each: *muted* is the user's mutes,
 //! and *hidden* is what the reading mode hides.
 
+use std::ops::Range;
 use std::path::Path;
 
 use kremvax_client::nostr_sdk::prelude::{Metadata, PublicKey, ToBech32};
 use kremvax_client::{
-    Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Muted, MutedEntry,
-    OutboxEntry, ReadingMode, RelayReport, RepliesToYou, ReplyToYou, ScanReport, Shown, SyncReport,
-    ThreadSummary, ThreadView, Timestamp, TrustedEntry, Voucher, view,
+    Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Mentionable, Muted,
+    MutedEntry, OutboxEntry, ReadingMode, RelayReport, RepliesToYou, ReplyToYou, ScanReport, Shown,
+    SyncReport, ThreadSummary, ThreadView, Timestamp, TrustedEntry, Voucher, view,
 };
 use serde::Serialize;
 
@@ -22,8 +23,12 @@ use serde::Serialize;
 /// user), `mentions` (`show` gives each post's mentions, `post` and
 /// `reply` whom they mention, `replies` mentions of the user, and `sync`
 /// new ones), `likes` (the `like` and `unlike` commands, and `show`
-/// gives each post's likes), and `likes_of_you` (the `likes` command, and
-/// `sync` names the user's posts with new likes).
+/// gives each post's likes), `likes_of_you` (the `likes` command, and
+/// `sync` names the user's posts with new likes), `older_quotes` (`show`
+/// says which quotes to fold), `read_marks` (`show --peek`, and
+/// `mark-read`), `excerpts` (`show` gives each post's `excerpt` and
+/// `new_subject`), `mentionable` (the `mentionable` command), and
+/// `new_posts` (`sync` counts the posts to read).
 pub const FEATURES: &[&str] = &[
     "json",
     "paths",
@@ -31,6 +36,11 @@ pub const FEATURES: &[&str] = &[
     "mentions",
     "likes",
     "likes_of_you",
+    "older_quotes",
+    "read_marks",
+    "excerpts",
+    "mentionable",
+    "new_posts",
 ];
 
 fn hex(id: &EventId) -> String {
@@ -340,6 +350,9 @@ pub struct Sync {
     pub replies: Vec<String>,
     /// New posts that only mention the user, in any group, newest first.
     pub mentions: Vec<String>,
+    /// How many new posts there are to read: likes, profiles and deletion
+    /// requests, which `new` counts too, aren't among them.
+    pub new_posts: usize,
     /// The user's posts with new likes, in any group.
     pub likes: Vec<String>,
     pub relays: Vec<Relay>,
@@ -396,6 +409,7 @@ impl From<&SyncReport> for Sync {
             groups: r.groups.iter().map(|g| g.to_string()).collect(),
             replies: r.replies.iter().map(hex).collect(),
             mentions: r.mentions.iter().map(hex).collect(),
+            new_posts: r.new_posts,
             likes: r.likes.iter().map(|p| hex(&p.id)).collect(),
             relays: r.relays.iter().map(Relay::from).collect(),
         }
@@ -611,8 +625,16 @@ pub struct Post {
     pub depth: usize,
     /// Set only where a reply changes the thread's subject.
     pub subject: Option<String>,
+    /// Set only where the subject isn't that of the post it answers,
+    /// without the old one in `(was: …)`: for its line in a tree.
+    pub new_subject: Option<String>,
     /// `None` when its author deleted it.
     pub body: Option<String>,
+    /// The start of what its author wrote, on one line; `None` when
+    /// deleted.
+    pub excerpt: Option<String>,
+    /// The quotes in the body to fold, in order; empty when deleted.
+    pub older_quotes: Vec<OlderQuote>,
     pub missing_parent: bool,
     /// As it was before `show` marked the thread read.
     pub unread: bool,
@@ -653,6 +675,32 @@ impl From<&kremvax_client::Likes> for Likes {
     }
 }
 
+/// A quote inside a quote, long enough to fold: what to replace in the
+/// body with something that stands for it, counted as in [`Mention`].
+#[derive(Debug, Serialize)]
+pub struct OlderQuote {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl OlderQuote {
+    fn all(body: &str) -> Vec<Self> {
+        kremvax_client::text::older_quotes(body)
+            .iter()
+            .map(|range| {
+                let (start, end) = characters(body, range);
+                Self { start, end }
+            })
+            .collect()
+    }
+}
+
+/// A byte range of `body` as the characters it starts and ends at.
+fn characters(body: &str, range: &Range<usize>) -> (usize, usize) {
+    let start = body[..range.start].chars().count();
+    (start, start + body[range.clone()].chars().count())
+}
+
 /// A mention in a post's body: where its `nostr:` link is, counted in
 /// characters (Unicode code points), and whom it names.
 #[derive(Debug, Serialize)]
@@ -664,10 +712,10 @@ pub struct Mention {
 
 impl Mention {
     fn new(body: &str, m: &kremvax_client::Mention) -> Self {
-        let start = body[..m.range.start].chars().count();
+        let (start, end) = characters(body, &m.range);
         Self {
             start,
-            end: start + body[m.range.clone()].chars().count(),
+            end,
             person: Person::from(&m.person),
         }
     }
@@ -700,7 +748,15 @@ impl From<&ThreadView> for Show {
                     created_at: secs(p.created_at),
                     depth: p.depth,
                     subject: p.changed_subject.clone(),
+                    new_subject: v.new_subject(p).map(str::to_string),
                     body: p.body.clone(),
+                    excerpt: p.excerpt(|pk| {
+                        match p.mentions.iter().find(|m| m.person.pubkey == *pk) {
+                            Some(m) => format!("@{}", m.person.name),
+                            None => format!("@{}", view::short_npub(pk)),
+                        }
+                    }),
+                    older_quotes: p.body.as_deref().map(OlderQuote::all).unwrap_or_default(),
                     missing_parent: p.missing_parent,
                     unread: p.unread,
                     mine: p.mine,
@@ -733,6 +789,23 @@ impl From<&ThreadView> for Show {
     }
 }
 
+/// The posts `mark-read` was given.
+#[derive(Debug, Serialize)]
+pub struct MarkedRead {
+    pub posts: Vec<String>,
+    /// Whether any of them wasn't read before.
+    pub changed: bool,
+}
+
+impl MarkedRead {
+    pub fn new(posts: &[EventId], changed: bool) -> Self {
+        Self {
+            posts: posts.iter().map(hex).collect(),
+            changed,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Mode {
     pub mode: &'static str,
@@ -751,6 +824,36 @@ pub struct Depth {
 #[derive(Debug, Serialize)]
 pub struct Draft {
     pub draft: String,
+}
+
+/// The people the user can mention by name, the nearest first.
+#[derive(Debug, Serialize)]
+pub struct MentionableList {
+    pub people: Vec<MentionablePerson>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MentionablePerson {
+    pub person: Person,
+    /// Their display name and name, each once.
+    pub names: Vec<String>,
+    /// What to write in a draft to mention them: `@name`, or their link.
+    pub write: String,
+}
+
+impl From<&[Mentionable]> for MentionableList {
+    fn from(people: &[Mentionable]) -> Self {
+        Self {
+            people: people
+                .iter()
+                .map(|p| MentionablePerson {
+                    person: Person::from(&p.author),
+                    names: p.names().to_vec(),
+                    write: p.write.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// A post just queued.
@@ -1276,6 +1379,11 @@ mod tests {
         assert_eq!(posts[3]["subject"], "Welcome");
         assert_eq!(posts[0]["subject"], Value::Null);
         assert_eq!(posts[4]["body"], Value::Null, "deleted");
+        assert_eq!(posts[4]["excerpt"], Value::Null, "deleted");
+        assert_eq!(posts[4]["older_quotes"], json!([]));
+        assert_eq!(posts[1]["excerpt"], "Post 2.");
+        assert_eq!(posts[3]["new_subject"], "Welcome");
+        assert_eq!(posts[1]["new_subject"], Value::Null);
         assert!(posts[0].get("prefix").is_none(), "no box drawing");
         let likes = &posts[1]["likes"];
         assert_eq!((&likes["count"], &likes["mine"]), (&json!(2), &json!(true)));
@@ -1399,7 +1507,12 @@ mod tests {
                 "replies",
                 "mentions",
                 "likes",
-                "likes_of_you"
+                "likes_of_you",
+                "older_quotes",
+                "read_marks",
+                "excerpts",
+                "mentionable",
+                "new_posts"
             ])
         );
     }

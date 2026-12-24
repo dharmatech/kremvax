@@ -104,8 +104,13 @@ pub fn profile_name(profile: &Metadata) -> Option<String> {
     [&profile.display_name, &profile.name]
         .into_iter()
         .flatten()
-        .map(|n| one_line(n, MAX_NAME_CHARS))
+        .map(|n| shown_name(n))
         .find(|n| !n.is_empty())
+}
+
+/// A name from a profile, cleaned for showing on one line.
+pub(crate) fn shown_name(name: &str) -> String {
+    one_line(name, MAX_NAME_CHARS)
 }
 
 /// A name as it is compared: one line, without regard to case.
@@ -241,30 +246,13 @@ pub(crate) fn one_line(text: &str, max: usize) -> String {
     out
 }
 
-/// The first words of a post's body on one line, to tell it from its
-/// author's other posts: without what it quotes and the lines that
-/// introduce a quote (`alice wrote:`), unless there is nothing else, and
-/// with each mention as `@name`.
-pub(crate) fn excerpt(body: &str, name: impl Fn(&PublicKey) -> String) -> String {
-    let quoted = |line: &str| line.trim_start().starts_with('>');
-    let lines: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).collect();
-    let own: Vec<&str> = lines
-        .iter()
-        .enumerate()
-        .filter(|(i, line)| {
-            let introduces =
-                line.trim_end().ends_with("wrote:") && lines.get(i + 1).is_some_and(|l| quoted(l));
-            !quoted(line) && !introduces
-        })
-        .map(|(_, line)| *line)
-        .collect();
-    let words = if own.is_empty() { &lines } else { &own };
-    let named = crate::text::name_mentions(&words.join("\n"), |pk| format!("@{}", name(pk)));
-    one_line(&named, EXCERPT)
-}
+/// The longest [`LikedPost::excerpt`], in characters: enough to tell a post
+/// from its author's others.
+pub(crate) const LIKED_EXCERPT: usize = 120;
 
-/// The longest [`excerpt`], in characters.
-const EXCERPT: usize = 120;
+/// The longest [`PostView::excerpt`], in characters: more than fits on a
+/// line, which a client cuts off where it ends.
+const EXCERPT: usize = 240;
 
 /// A subscribed group and how much is in it locally, muted threads and
 /// posts, and those the reading mode hides, left out.
@@ -445,6 +433,26 @@ impl ThreadView {
     pub fn unread(&self) -> usize {
         self.posts.iter().filter(|p| p.unread).count()
     }
+
+    /// The subject of `post`, one of this thread's, where it is not that
+    /// of the post it answers: for its line in a tree. The old subject in
+    /// `(was: …)` after it is left out, since the lines above show it.
+    pub fn new_subject<'a>(&'a self, post: &'a PostView) -> Option<&'a str> {
+        let parent = self.posts.iter().find(|p| Some(p.id) == post.parent)?;
+        if post.deleted() || post.changed_subject == parent.changed_subject {
+            return None;
+        }
+        let subject = post.changed_subject.as_deref().unwrap_or(&self.subject);
+        Some(without_old_subject(subject))
+    }
+}
+
+/// `subject` without the old one in `(was: …)` after it.
+fn without_old_subject(subject: &str) -> &str {
+    match subject.find("(was:") {
+        Some(at) if at > 0 && subject.ends_with(')') => subject[..at].trim_end(),
+        _ => subject,
+    }
 }
 
 /// One post in a [`ThreadView`].
@@ -558,7 +566,8 @@ pub struct LikedPost {
     pub group: GroupName,
     /// Its subject: its own, or else the thread's (spec section 5.5).
     pub subject: String,
-    /// The first words of the body on one line, quotes left out.
+    /// The first words of the body on one line, quotes left out
+    /// ([`crate::text::excerpt`]).
     pub excerpt: String,
     pub created_at: Timestamp,
     /// When the latest like that counts was made.
@@ -687,6 +696,14 @@ impl PostView {
     pub fn deleted(&self) -> bool {
         self.body.is_none()
     }
+
+    /// The start of what its author wrote, on one line, for a line in a
+    /// tree ([`crate::text::excerpt`]), with each mention as `mention` of
+    /// the person. `None` when it is deleted.
+    pub fn excerpt(&self, mention: impl Fn(&PublicKey) -> String) -> Option<String> {
+        let body = self.body.as_deref()?;
+        Some(crate::text::excerpt(body, EXCERPT, mention))
+    }
 }
 
 #[cfg(test)]
@@ -797,19 +814,61 @@ mod tests {
     }
 
     #[test]
-    fn excerpts_leave_out_quotes() {
-        let keys = Keys::generate();
-        let npub = keys.public_key().to_bech32().unwrap();
-        let of = |body: &str| excerpt(body, |_| "alice".to_string());
-        assert_eq!(of("First\n\nand second."), "First and second.");
+    fn a_subject_is_new_where_it_is_not_that_of_the_post_above() {
+        let post = |n: u8, parent: Option<u8>, subject: Option<&str>| PostView {
+            id: EventId::from_byte_array([n; 32]),
+            author: Author::new(Keys::generate().public_key(), None),
+            created_at: Timestamp::from(0),
+            parent: parent.map(|p| EventId::from_byte_array([p; 32])),
+            depth: usize::from(parent.is_some()),
+            prefix: String::new(),
+            continuation: String::new(),
+            changed_subject: subject.map(str::to_string),
+            body: Some("Text.".into()),
+            missing_parent: false,
+            unread: false,
+            mine: false,
+            pending: false,
+            muted: false,
+            hidden: false,
+            mentions: Vec::new(),
+            likes: Likes::default(),
+        };
+        let reader = "Reader macros (was: Macros)";
+        let mut view = ThreadView {
+            id: EventId::from_byte_array([1; 32]),
+            group: GroupName::parse("comp.lang.lisp").unwrap(),
+            subject: "Macros".into(),
+            posts: vec![
+                post(1, None, None),
+                post(2, Some(1), None),
+                post(3, Some(1), Some(reader)),
+                post(4, Some(3), Some(reader)),
+                post(5, Some(4), None),
+                post(6, Some(1), Some("(was: Macros)")),
+            ],
+            muted: None,
+            mode: ReadingMode::Everyone,
+        };
+        let new = |view: &ThreadView| -> Vec<Option<String>> {
+            view.posts
+                .iter()
+                .map(|p| view.new_subject(p).map(str::to_string))
+                .collect()
+        };
         assert_eq!(
-            of("bob wrote:\n> Why?\n>\n> > Because.\n\nI wrote:\nsee above."),
-            "I wrote: see above."
+            new(&view),
+            [
+                None,
+                None,
+                Some("Reader macros".into()),
+                None,
+                Some("Macros".into()),
+                Some("(was: Macros)".into()),
+            ]
         );
-        assert_eq!(of("> Only a quote."), "> Only a quote.");
-        assert_eq!(of(&format!("Ask nostr:{npub} first.")), "Ask @alice first.");
-        assert_eq!(of(&"word ".repeat(50)).chars().count(), EXCERPT + 1);
-        assert_eq!(of(""), "");
+        view.posts[2].body = None;
+        assert_eq!(new(&view)[2], None, "deleted");
     }
 
     #[test]

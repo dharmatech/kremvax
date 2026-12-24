@@ -434,7 +434,7 @@ struct PostRow {
     /// changes when an older quote in it is opened or folded.
     markdown: RefCell<Option<SharedString>>,
     /// The start of what its author wrote, for its line in the tree.
-    snippet: SharedString,
+    excerpt: SharedString,
     /// The subject, where it is not that of the post it answers.
     new_subject: Option<SharedString>,
     color: Hsla,
@@ -444,7 +444,7 @@ struct PostRow {
 /// A post's body, made ready to draw.
 struct Body {
     markdown: String,
-    snippet: String,
+    excerpt: String,
 }
 
 /// Unread posts that have been drawn, waiting to be marked read.
@@ -1401,7 +1401,7 @@ impl Workspace {
                     .map(|p| {
                         p.body.as_deref().map(|b| Body {
                             markdown: body_markdown(p, b, |_| false),
-                            snippet: tree::snippet(b, |pk| mention(p, pk)),
+                            excerpt: p.excerpt(|pk| mention(p, pk)).unwrap_or_default(),
                         })
                     })
                     .collect();
@@ -1422,13 +1422,13 @@ impl Workspace {
             .cloned()
             .zip(bodies)
             .map(|(post, body)| {
-                let (markdown, snippet) = body.map(|b| (b.markdown, b.snippet)).unzip();
+                let (markdown, excerpt) = body.map(|b| (b.markdown, b.excerpt)).unzip();
                 PostRow {
                     color: ui::person_color(&post.author.pubkey),
                     date: view::list_time(post.created_at, now).into(),
                     markdown: RefCell::new(markdown.map(SharedString::from)),
-                    snippet: snippet.unwrap_or_default().into(),
-                    new_subject: new_subject(&view, &post),
+                    excerpt: excerpt.unwrap_or_default().into(),
+                    new_subject: view.new_subject(&post).map(|s| s.to_string().into()),
                     post,
                 }
             })
@@ -1516,7 +1516,7 @@ impl Workspace {
             cx,
             move |k| async move { k.mark_read(&ids) },
             |this, result, cx| match result {
-                Ok(()) => {
+                Ok(_) => {
                     this.refresh_groups(cx);
                     this.refresh_threads(cx);
                 }
@@ -3210,10 +3210,10 @@ impl Workspace {
         let chosen = id == open.chosen;
         let new = open.is_new(post);
         let quiet = post.muted || post.hidden;
-        let snippet = match () {
+        let excerpt = match () {
             _ if post.muted => "muted".into(),
             _ if post.deleted() => "deleted by its author".into(),
-            _ => row.snippet.clone(),
+            _ => row.excerpt.clone(),
         };
         Some(
             line.when(chosen, |line| line.bg(theme.list_active))
@@ -3278,7 +3278,7 @@ impl Workspace {
                         .truncate()
                         .text_color(theme.muted_foreground)
                         .when(post.muted || post.deleted(), |text| text.italic())
-                        .child(snippet),
+                        .child(excerpt),
                 )
                 .child(
                     div()
@@ -3614,17 +3614,6 @@ impl ThreadContext {
             muted: view.muted,
         }
     }
-}
-
-/// A post's subject for its line in the tree, where it is not that of the
-/// post it answers.
-fn new_subject(view: &ThreadView, post: &PostView) -> Option<SharedString> {
-    let parent = view.posts.iter().find(|p| Some(p.id) == post.parent)?;
-    if post.deleted() || post.changed_subject == parent.changed_subject {
-        return None;
-    }
-    let subject = post.changed_subject.as_deref().unwrap_or(&view.subject);
-    Some(tree::new_subject(subject).to_string().into())
 }
 
 /// One post in the thread: guide lines for its `depth`, then who wrote it

@@ -144,6 +144,25 @@ pub(crate) struct Judged {
     pub(crate) root_hidden: bool,
 }
 
+impl Judged {
+    /// The posts that count, of the thread's `events`, the first post
+    /// first: all but those of muted people and those the mode hides. The
+    /// first post counts though the mode hides whoever wrote it, since the
+    /// thread is listed for its replies.
+    pub(crate) fn shown<'e>(
+        &'e self,
+        events: &'e [&'e Event],
+        mutes: &'e Mutes,
+    ) -> impl Iterator<Item = &'e Event> {
+        let (root, replies) = events.split_at(events.len().min(1));
+        let root = root.iter().filter(|e| !mutes.author(&e.pubkey));
+        let replies = replies
+            .iter()
+            .filter(|e| !self.muted.contains(&e.id) && !self.hidden.contains(&e.id));
+        root.chain(replies).copied()
+    }
+}
+
 impl<'a> Reading<'a> {
     pub(crate) fn new(
         mode: ReadingMode,
