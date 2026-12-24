@@ -33,6 +33,7 @@ that have since changed.
 - [Keys and signers](key-handling.md)
 - [Likes](likes.md)
 - [Completing @mentions](mention-completion.md)
+- [Seeing a thread as a tree](thread-tree.md)
 - [Testing against real relays](relay-testing.md)
 - Early experiments: [the protocol](spike-protocol.md) and [the GUI
   framework](spike-gui.md)

@@ -23,7 +23,21 @@ const HEADER: &str = "\
 #   everyone (the default) shows them, collapse folds each run of them
 #   into one line, and trusted leaves them out. People you trust, and the
 #   people they reply to, are always shown.
+# thread_layout: how the graphical client shows a thread: all (the
+#   default) shows every post in full, and tree shows one line for each,
+#   over one post to read.
 ";
+
+/// How a graphical client shows a thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThreadLayout {
+    /// Every post in full, one after another.
+    #[default]
+    All,
+    /// A line for each post, over the one being read.
+    Tree,
+}
 
 /// Settings read from `config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +55,9 @@ pub struct Config {
     /// design, section 8, step 4). `None` means show everyone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading_mode: Option<ReadingMode>,
+    /// How a graphical client shows a thread. `None` means all its posts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_layout: Option<ThreadLayout>,
 }
 
 impl Config {
@@ -108,14 +125,21 @@ mod tests {
             auto_sync: None,
             trust_depth: None,
             reading_mode: None,
+            thread_layout: None,
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
         config.auto_sync = Some(false);
         config.trust_depth = Some(3);
         config.reading_mode = Some(ReadingMode::Collapse);
+        config.thread_layout = Some(ThreadLayout::Tree);
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("thread_layout = \"tree\"")
+        );
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
