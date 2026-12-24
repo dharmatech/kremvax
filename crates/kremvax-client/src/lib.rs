@@ -424,15 +424,10 @@ impl Kremvax {
             .iter()
             .map(|tree| {
                 let lines = tree.lines();
-                let root = &lines[0].node.event;
-                let replies: Vec<&Event> = lines[1..].iter().map(|l| &l.node.event).collect();
-                let judged = reading.judge(root, &replies);
-                let shown: Vec<&Event> = std::iter::once(root)
-                    .filter(|e| !mutes.author(&e.pubkey))
-                    .chain(replies.iter().copied().filter(|e| {
-                        !judged.muted.contains(&e.id) && !judged.hidden.contains(&e.id)
-                    }))
-                    .collect();
+                let events: Vec<&Event> = lines.iter().map(|l| &l.node.event).collect();
+                let root = events[0];
+                let judged = reading.judge(root, &events[1..]);
+                let shown: Vec<&Event> = judged.shown(&events, mutes).collect();
                 let muted = mutes.thread(root);
                 ThreadSummary {
                     id: root.id,
@@ -574,8 +569,33 @@ impl Kremvax {
         })
     }
 
-    pub fn mark_read(&self, ids: &[EventId]) -> Result<()> {
+    /// Mark posts read, once the user has been shown them. Returns how many
+    /// weren't marked before.
+    pub fn mark_read(&self, ids: &[EventId]) -> Result<usize> {
         self.state.mark_read(ids)
+    }
+
+    /// Which of `posts` there are to read: those [`Kremvax::groups`] counts
+    /// as unread in the groups the user subscribes to.
+    pub(crate) async fn to_read(&self, posts: &HashSet<EventId>) -> Result<HashSet<EventId>> {
+        let trees = self.load_groups(&self.subscriptions()?).await?;
+        let (web, mutes) = self.standings().await?;
+        let reading = Reading::new(self.reading_mode(), self.public_key(), &web, &mutes);
+        let mut shown: Vec<EventId> = Vec::new();
+        for tree in trees.values().flatten() {
+            let lines = tree.lines();
+            if !lines.iter().any(|l| posts.contains(&l.node.event.id)) {
+                continue;
+            }
+            let events: Vec<&Event> = lines.iter().map(|l| &l.node.event).collect();
+            let judged = reading.judge(events[0], &events[1..]);
+            if mutes.thread(events[0]).is_none() && !judged.starter_hidden {
+                shown.extend(judged.shown(&events, &mutes).map(|e| e.id));
+            }
+        }
+        shown.retain(|id| posts.contains(id));
+        let read = self.state.read_among(&shown)?;
+        Ok(shown.into_iter().filter(|id| !read.contains(id)).collect())
     }
 
     /// Find the first post of the thread that `id` belongs to.
@@ -729,6 +749,17 @@ impl Kremvax {
             [id] => Ok(*id),
             [] => Err(Error::NotFound(input.to_string())),
             many => Err(Error::Ambiguous(input.to_string(), many.len())),
+        }
+    }
+
+    /// As [`Kremvax::resolve`], for a post stored here: fails if the id is
+    /// of something else, or of nothing.
+    pub async fn resolve_post(&self, input: &str) -> Result<EventId> {
+        let id = self.resolve(input).await?;
+        match self.store.event(&id).await? {
+            None => Err(Error::NotFound(view::short_id(&id))),
+            Some(event) if classify(&event).is_none() => Err(Error::NotAPost(view::short_id(&id))),
+            Some(_) => Ok(id),
         }
     }
 

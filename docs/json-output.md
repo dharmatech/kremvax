@@ -61,7 +61,8 @@ additions.
 | Thread list | `threads GROUP` |
 | Replies to you, in any group | `replies` |
 | Your posts that people like, in any group | `likes`, or `likes --peek` for the number of new ones |
-| A thread (marks it read) | `show POST` |
+| A thread (marks it read) | `show POST`, or `show POST --peek`, then `mark-read POST...` for each post as it is read |
+| Completing a name after `@` | `mentionable` |
 | New thread, reply | `post --draft`, `reply POST --draft`, then `post --file -` or `reply POST --file -` |
 | Sync, in the background | `sync` |
 | On the post under the cursor | `mute`, `trust`, `distrust` and their undos, `delete --yes` |
@@ -69,8 +70,9 @@ additions.
 | Outbox | `outbox` |
 
 Mute, trust and distrust take a post id, which names its author, so a
-front end never needs to type a person's name. Read marks work as they
-do in the GUI: opening a thread marks it read.
+front end never needs to type a person's name. `show` marks the thread
+read; a front end that shows one post at a time, as the GUI's tree does,
+uses `--peek` and `mark-read`.
 
 ## 2. Conventions
 
@@ -148,7 +150,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.20", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you"] }
+{ "version": "0.1.0-alpha.20", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -163,6 +165,11 @@ of their own:
 | `mentions` | 0.1.0-alpha.11 | `mentions` in each post of `show`; `mentioned` and `unmatched` from `post` and `reply`; `in_your_thread` and `mentions_you` in `replies`; `mentions` in `sync` |
 | `likes` | 0.1.0-alpha.13 | the `like` and `unlike` commands, and `likes` in each post of `show` |
 | `likes_of_you` | 0.1.0-alpha.14 | the `likes` command, and `likes` in `sync` |
+| `older_quotes` | 0.1.0-alpha.21 | `older_quotes` in each post of `show` |
+| `read_marks` | 0.1.0-alpha.21 | `show --peek`, and the `mark-read` command |
+| `excerpts` | 0.1.0-alpha.21 | `excerpt` and `new_subject` in each post of `show` |
+| `mentionable` | 0.1.0-alpha.21 | the `mentionable` command |
+| `new_posts` | 0.1.0-alpha.21 | `new_posts` in `sync` |
 
 ### `groups`
 
@@ -329,7 +336,8 @@ listed posts and others.
 
 `id` is your post, and `thread` the first post of its thread, which is
 `id` itself when you started it. `excerpt` is the start of the body on
-one line, without what it quotes, to tell a reply from your others.
+one line, made as in `show` but shorter (120 characters), to tell a reply
+from your others.
 `liked_at` is when the latest like that counts was made.
 
 `new` is how many people's likes you haven't seen, and `new_people` the
@@ -339,7 +347,7 @@ seeing them all, those left out included: the `new` it prints is as it
 was before. With `--peek` they stay new, so a front end can show a number
 without clearing it.
 
-### `show POST`
+### `show POST [--peek]`
 
 ```json
 {
@@ -356,7 +364,10 @@ without clearing it.
       "created_at": 1765900000,
       "depth": 0,
       "subject": null,
+      "new_subject": null,
       "body": "…",
+      "excerpt": "…",
+      "older_quotes": [{ "start": 34, "end": 309 }],
       "missing_parent": false,
       "unread": true,
       "mine": false,
@@ -382,7 +393,8 @@ thread's subject. `unread` is as it was before this command, which then
 marks the thread read as the text does: a front end can show which
 posts are new. As in the text, the posts the reading mode hides and the
 posts of muted people aren't marked read; they are never counted as
-unread either.
+unread either. With `--peek`, nothing is marked read: to draw a thread
+again, or to show one post at a time and mark each with `mark-read`.
 
 `lines` is how the reading mode lays the thread out, as indexes into
 `posts`: in collapse mode a run of hidden posts is one line, and in
@@ -393,6 +405,33 @@ end that draws from `lines` needs none of the reading-mode rules.
 `parent` is the post a reply hangs under: its parent, or the first post
 when the parent isn't stored (`missing_parent`). It is null for the
 first post, and lets a front end go to a post's parent.
+
+`excerpt` and `new_subject` are for a post's line in a tree of the
+thread. `excerpt` is the start of what the author wrote, on one line of at
+most 240 characters, with `…` after it when there is more: without what
+they quote or the `NAME wrote:` before it, without the marks of
+`*emphasis*` and code, and with each mention as `@name`. A post that only
+quotes gives the start of its quote, after a `>`. It is null when the post
+is deleted. `new_subject` is set only where the subject isn't that of the
+post it answers, and leaves out the old one in `(was: …)`. `subject` is
+the whole of it, on every reply whose subject isn't the thread's.
+
+`older_quotes` are the quotes in the body to fold, in order: a quote
+inside a quote, with everything in it, when it takes more than three lines
+([thread-tree.md](thread-tree.md), section 4). Replace `body` from `start`
+to `end` with something that opens the quote. It starts at the end of the
+line that says whose words they are, if there is one, so what replaces it
+goes on that line:
+
+```text
+> Alan Kay wrote: [Show older quotes]
+>
+> Mine printed on paper.
+```
+
+Otherwise it starts where the quote does, after the `> ` of the quote
+around it. The places count characters, as those of `mentions` do, and a
+mention can be inside one. Empty when the post is deleted.
 
 `mentions` are the people the body mentions (spec section 4.4), in
 order: where each `nostr:npub1…` or `nostr:nprofile1…` link is in
@@ -416,6 +455,40 @@ the earliest like first. Someone without a stored profile has a short
 npub for a name, as elsewhere; the text output only counts those.
 `hidden` and `muted` are likes left out of `count`: from people the
 reading mode hides, and from people you muted. A deleted post has none.
+
+### `mark-read POST...`
+
+```json
+{ "posts": ["…", "…"], "changed": true }
+```
+
+Marks the posts you name read, and no others: also those of people you
+muted or that the reading mode hides, which `show` leaves alone, so a front
+end that has shown one can say so. `changed` is false if all of them were
+read already. If one of them isn't a post, none is marked.
+
+### `mentionable`
+
+```json
+{
+  "people": [
+    { "person": PERSON, "names": ["Alan Kay", "alankay"], "write": "@alankay" }
+  ]
+}
+```
+
+The people you can mention by name in a post, for completing a name after
+`@`: everyone you trust, directly or through others, whose profile gives a
+name, the nearest first. `names` are their display name and their name.
+The GUI lists someone when the letters typed start one of them, or a word
+in one, whatever the case.
+
+`write` is what to put in the draft: `@name` where that means this person
+and nobody else, or else their `nostr:npub1…` link, when the name is two
+words, or someone as near or nearer has it too. A front end that shows
+links by name can always write the link, `nostr:` and the person's `npub`.
+`@name` is looked up when the post is made, so check `mentioned` in what
+`post` and `reply` print.
 
 ### Writing: `post`, `reply`, `like`, `delete`, `outbox`
 
@@ -505,6 +578,7 @@ or null if it couldn't be reached.
   "groups": ["comp.lang.lisp"],
   "replies": ["…"],
   "mentions": ["…"],
+  "new_posts": 5,
   "likes": ["…"],
   "relays": [
     {
@@ -529,7 +603,10 @@ posts are fetched whatever you subscribe to, so when `groups` is empty,
 they are all that was fetched. `replies` names the new ones, newest first, as the
 `replies` command lists them, and `mentions` the new posts there that
 only mention you: neither answers one of your posts nor is in a thread
-you started. `likes` names your posts with likes that this sync brought
+you started. `new_posts` is how many new posts there are to read: those
+`groups` counts as unread, and those in `replies` and `mentions`, which may
+be in other groups. A relay's `new` counts everything it brought, likes,
+profiles and deletion requests too. `likes` names your posts with likes that this sync brought
 and that are new, as the `likes` command says.
 
 ### Changes: subscribing, relays, muting, trust
@@ -672,7 +749,8 @@ in `*scratch*`.
   say it won't.
 - **More read marks** than the GUI has (mark unread, catch up on a
   group). A front end that wants them can ask for matching commands
-  later.
+  later. (`mark-read` came in 0.1.0-alpha.21; see
+  [design/json-for-emacs.md](design/json-for-emacs.md).)
 
 ## 8. Decisions
 

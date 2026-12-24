@@ -390,3 +390,185 @@ async fn outbox_names_the_relays_that_missed_something() {
     assert_eq!(ok(&alice, &["sync"])["relays"][1]["accepted"], 1);
     assert_eq!(ok(&alice, &["outbox"])["missed"], json!([]));
 }
+
+/// Run `kremvax` without `--json`, and return what it printed.
+fn text(home: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_kremvax"))
+        .arg("--home")
+        .arg(home)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// `body` with each of `older_quotes` replaced, counting characters as
+/// Emacs does.
+fn without_older_quotes(post: &Value) -> String {
+    let mut body: Vec<char> = post["body"].as_str().unwrap().chars().collect();
+    for quote in post["older_quotes"].as_array().unwrap().iter().rev() {
+        let place = |end: &str| quote[end].as_u64().unwrap() as usize;
+        body.splice(place("start")..place("end"), "[older]".chars());
+    }
+    body.into_iter().collect()
+}
+
+/// What a front end needs to show a thread as a tree over one post, fold
+/// older quotes and complete names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_front_end_reads_one_post_at_a_time() {
+    let relay = MockRelay::run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let [kay, nooga] = ["kay", "nooga"].map(|who| dir.path().join(who));
+    for (home, display, name) in [(&kay, "Alan Kay", "alankay"), (&nooga, "", "nooga")] {
+        ok(home, &["init", "--relay", &url]);
+        ok(home, &["subscribe", "test.kremvax"]);
+        let names = ["--display-name", display, "--name", name];
+        ok(home, &[&["profile", "set"][..], &names].concat());
+        ok(home, &["sync"]);
+    }
+    let features = ok(&kay, &["version"])["features"].clone();
+    for feature in [
+        "older_quotes",
+        "read_marks",
+        "excerpts",
+        "mentionable",
+        "new_posts",
+    ] {
+        assert!(features.as_array().unwrap().contains(&json!(feature)));
+    }
+    let npub = |home: &Path| ok(home, &["whoami"])["npub"].as_str().unwrap().to_string();
+
+    // nooga's post starts with an é, one character in two bytes. Each
+    // answers the other, quoting everything, as a draft does.
+    let write = |home: &Path, args: &[&str], draft: &str| {
+        let (code, posted) = kremvax(home, &[args, &["--file", "-"]].concat(), draft);
+        assert_eq!(code, 0, "{posted}");
+        ok(home, &["sync"]);
+        posted["id"].as_str().unwrap().to_string()
+    };
+    let answer = |home: &Path, to: &str, words: &str| {
+        ok(home, &["sync"]);
+        let draft = ok(home, &["reply", to, "--draft"]);
+        let draft = draft["draft"].as_str().unwrap();
+        write(home, &["reply", to], &format!("{draft}{words}\n"))
+    };
+    let first = write(
+        &nooga,
+        &["post", "test.kremvax"],
+        "Subject: Terminals\n\nédition 1978.\nAmber.\nHeavy.\nLoud.\n",
+    );
+    let second = answer(&kay, &first, "Mine was *green*.");
+    ok(&kay, &["show", &first]);
+    let words = format!("Lucky you, nostr:{}!", npub(&kay));
+    let third = answer(&nooga, &second, &words);
+    let fourth = write(
+        &nooga,
+        &["reply", &second],
+        "Subject: Green screens (was: Terminals)\n\nWhy green?\n",
+    );
+
+    // Kay's sync says how many posts there are to read, and not that
+    // nooga changed their profile too.
+    ok(&nooga, &["profile", "set", "--about", "Terminals."]);
+    ok(&nooga, &["sync"]);
+    let sync = ok(&kay, &["sync"]);
+    assert_eq!(
+        (&sync["new_posts"], &sync["relays"][0]["new"]),
+        (&json!(2), &json!(3))
+    );
+    assert_eq!(ok(&kay, &["sync"])["new_posts"], 0);
+
+    // Looking marks nothing read, in JSON or in text.
+    let unread = |args: &[&str]| -> Vec<bool> {
+        let shown = ok(&kay, args);
+        let posts = shown["posts"].as_array().unwrap().iter();
+        posts.map(|p| p["unread"].as_bool().unwrap()).collect()
+    };
+    let peek = ["show", first.as_str(), "--peek"];
+    assert_eq!(unread(&peek), [false, false, true, true]);
+    assert!(text(&kay, &peek).contains("4 posts, 2 new\n"));
+    assert_eq!(unread(&peek), [false, false, true, true]);
+
+    // What each post's line in a tree says, and which quotes to fold.
+    let shown = ok(&kay, &peek);
+    let posts = shown["posts"].as_array().unwrap();
+    let of = |field: &str| -> Vec<Value> { posts.iter().map(|p| p[field].clone()).collect() };
+    assert_eq!(
+        of("excerpt"),
+        [
+            json!("édition 1978. Amber. Heavy. Loud."),
+            json!("Mine was green."),
+            json!("Lucky you, @Alan Kay!"),
+            json!("Why green?"),
+        ]
+    );
+    assert_eq!(
+        of("new_subject"),
+        [
+            json!(null),
+            json!(null),
+            json!(null),
+            json!("Green screens")
+        ]
+    );
+    assert_eq!(posts[3]["subject"], "Green screens (was: Terminals)");
+    assert_eq!(posts[1]["older_quotes"], json!([]), "what it answers stays");
+    assert_eq!(
+        without_older_quotes(&posts[2]),
+        format!("Alan Kay wrote:\n> nooga wrote:[older]\n>\n> Mine was *green*.\n\n{words}")
+    );
+
+    // One post read, by a short id, and then again with another.
+    let marked = ok(&kay, &["mark-read", &fourth[..8]]);
+    assert_eq!(marked, json!({ "posts": [fourth], "changed": true }));
+    assert_eq!(unread(&peek), [false, false, true, false]);
+    assert_eq!(ok(&kay, &["groups"])["groups"][0]["unread"], 1);
+    assert_eq!(ok(&kay, &["mark-read", &fourth, &fourth])["changed"], false);
+    // A mistake in one of them marks none.
+    let e = err(&kay, &["mark-read", &third, "deadbeefdeadbeef"], 1);
+    assert_eq!(e["kind"], "not_found");
+    let e = err(&kay, &["mark-read", &third, &"ab".repeat(32)], 1);
+    assert_eq!(e["kind"], "not_found");
+    assert_eq!(err(&kay, &["mark-read"], 2)["kind"], "usage");
+    assert_eq!(
+        err(&kay, &["mark-read", &third, "--all"], 2)["kind"],
+        "usage"
+    );
+    assert_eq!(unread(&peek), [false, false, true, false]);
+    assert_eq!(
+        text(&kay, &["mark-read", &third, &fourth]),
+        "Marked 1 post read. You had already read the rest.\n"
+    );
+    assert_eq!(
+        text(&kay, &["mark-read", &third]),
+        "You had already read it.\n"
+    );
+    assert_eq!(ok(&kay, &["groups"])["groups"][0]["unread"], 0);
+
+    // Whom nooga can mention by name: nobody yet, and then Kay.
+    assert_eq!(ok(&nooga, &["mentionable"]), json!({ "people": [] }));
+    assert!(text(&nooga, &["mentionable"]).starts_with("Nobody yet."));
+    ok(&nooga, &["trust", &npub(&kay)]);
+    let people = ok(&nooga, &["mentionable"])["people"].clone();
+    assert_eq!(people.as_array().unwrap().len(), 1);
+    assert_eq!(people[0]["names"], json!(["Alan Kay", "alankay"]));
+    assert_eq!(people[0]["write"], "@alankay");
+    assert_eq!(people[0]["person"]["npub"], npub(&kay));
+    assert_eq!(people[0]["person"]["trusted"], true);
+    assert_eq!(
+        text(&nooga, &["mentionable"]),
+        "What to write in a post to mention someone you trust:\n\n  Alan Kay ✓  @alankay\n"
+    );
+
+    // In text, a sync says how many there are to read.
+    answer(&nooga, &first, "One more.");
+    answer(&nooga, &first, "And another.");
+    assert!(text(&kay, &["sync"]).contains("\n2 new posts to read.\n"));
+    assert!(!text(&kay, &["sync"]).contains("to read"));
+    // Plain `show` still marks all of it read.
+    assert_eq!(unread(&["show", &first]).iter().filter(|u| **u).count(), 2);
+    assert!(!unread(&peek).contains(&true));
+}

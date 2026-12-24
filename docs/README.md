@@ -34,6 +34,8 @@ that have since changed.
 - [Likes](likes.md)
 - [Completing @mentions](mention-completion.md)
 - [Seeing a thread as a tree](thread-tree.md)
+- [JSON for the next three features of the Emacs
+  client](design/json-for-emacs.md)
 - [Testing against real relays](relay-testing.md)
 - Early experiments: [the protocol](spike-protocol.md) and [the GUI
   framework](spike-gui.md)

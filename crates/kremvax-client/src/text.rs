@@ -14,7 +14,9 @@
 //! renderer. Such a renderer should still be told not to interpret HTML.
 //! [`markdown_folded`] does so with the quotes inside quotes folded.
 //! [`mentions`] says where the mentions are, for clients that show the
-//! text as typed but a mention by name.
+//! text as typed but a mention by name, and [`older_quotes`] where the
+//! quotes to fold are. [`excerpt`] is the start of what the author wrote,
+//! on one line.
 
 use std::ops::Range;
 
@@ -63,7 +65,7 @@ pub struct Style {
 /// Find the conventions in a body.
 pub fn parse(body: &str) -> Vec<Block> {
     let lines: Vec<&str> = body.lines().collect();
-    blocks(&lines, &mut Vec::new(), false)
+    blocks(&lines, &mut Finds::default(), false)
 }
 
 /// The mentions in a body, in order: where each link is, as a byte range
@@ -106,9 +108,10 @@ pub enum Named {
 /// starts nothing.
 pub fn names(body: &str) -> Vec<Name> {
     let lines: Vec<&str> = body.lines().collect();
-    let mut found = Vec::new();
+    let mut found = Finds::default();
     blocks(&lines, &mut found, false);
     found
+        .names
         .into_iter()
         .map(|f| {
             // Every line, and every piece of one, is a slice of `body`.
@@ -120,6 +123,45 @@ pub fn names(body: &str) -> Vec<Name> {
             }
         })
         .collect()
+}
+
+/// The older quotes in a body: those [`markdown_folded`] folds, in the
+/// same order. Each is a byte range of `body` that a client can replace
+/// with something that stands for the quote. It starts at the end of the
+/// line that says whose words they are, so that what stands for them goes
+/// on that line, or else where the quote starts, and ends where the
+/// quote's last line does.
+pub fn older_quotes(body: &str) -> Vec<Range<usize>> {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut found = Finds::default();
+    blocks(&lines, &mut found, false);
+    let start = |s: &str| s.as_ptr() as usize - body.as_ptr() as usize;
+    found
+        .older
+        .into_iter()
+        .map(|q| {
+            let from = match q.whose {
+                Some(line) => start(line) + line.len(),
+                None => start(q.first),
+            };
+            from..start(q.last) + q.last.len()
+        })
+        .collect()
+}
+
+/// What the parser meets on its way, besides the blocks.
+#[derive(Default)]
+struct Finds<'a> {
+    names: Vec<Found<'a>>,
+    older: Vec<Older<'a>>,
+}
+
+/// An older quote as the parser meets it: slices of the body.
+struct Older<'a> {
+    /// The line that says whose words it holds, if there is one.
+    whose: Option<&'a str>,
+    first: &'a str,
+    last: &'a str,
 }
 
 /// A [`Name`] as the parser meets it.
@@ -144,9 +186,9 @@ pub fn name_mentions(body: &str, name: impl Fn(&PublicKey) -> String) -> String 
     out
 }
 
-/// Parse lines into blocks, adding to `found` where they name someone.
-/// The lines are inside a `>` quote if `in_quote`.
-fn blocks<'a>(lines: &[&'a str], found: &mut Vec<Found<'a>>, in_quote: bool) -> Vec<Block> {
+/// Parse lines into blocks, adding to `found` where they name someone, and
+/// the older quotes. The lines are inside a `>` quote if `in_quote`.
+fn blocks<'a>(lines: &[&'a str], found: &mut Finds<'a>, in_quote: bool) -> Vec<Block> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -164,11 +206,26 @@ fn blocks<'a>(lines: &[&'a str], found: &mut Vec<Found<'a>>, in_quote: bool) -> 
             out.push(Block::Code { lang, text });
         } else if quoted(line).is_some() {
             let mut inner = Vec::new();
+            let start = i;
             while let Some(text) = lines.get(i).and_then(|l| quoted(l)) {
                 inner.push(text);
                 i += 1;
             }
-            out.push(Block::Quote(blocks(&inner, found, true)));
+            let older = found.older.len();
+            let quote = blocks(&inner, found, true);
+            if in_quote && is_long(&quote) {
+                // It goes with everything in it.
+                found.older.truncate(older);
+                let above = lines[..start].iter().rfind(|l| !l.trim().is_empty());
+                found.older.push(Older {
+                    whose: above
+                        .filter(|_| out.last().is_some_and(says_whose))
+                        .map(|l| l.trim_end()),
+                    first: line,
+                    last: lines[i - 1],
+                });
+            }
+            out.push(Block::Quote(quote));
         } else {
             let mut para = Vec::new();
             while let Some(&l) = lines.get(i) {
@@ -245,12 +302,14 @@ enum Token {
     Mention(PublicKey),
 }
 
-fn spans<'a>(line: &'a str, found: &mut Vec<Found<'a>>, quoted: bool) -> Line {
+fn spans<'a>(line: &'a str, found: &mut Finds<'a>, quoted: bool) -> Line {
     resolve(tokens(line, found, quoted))
 }
 
-fn tokens<'a>(line: &'a str, found: &mut Vec<Found<'a>>, quoted: bool) -> Vec<Token> {
-    let mut found_here = |text: &'a str, what: Named| found.push(Found { text, quoted, what });
+fn tokens<'a>(line: &'a str, found: &mut Finds<'a>, quoted: bool) -> Vec<Token> {
+    let mut found_here = |text: &'a str, what: Named| {
+        found.names.push(Found { text, quoted, what });
+    };
     let mut out = Vec::new();
     let mut text = String::new();
     let mut i = 0;
@@ -556,7 +615,7 @@ fn fold(
     let mut out: Vec<String> = Vec::new();
     for (i, block) in blocks.iter().enumerate() {
         match block {
-            Block::Quote(inner) if quoted && line_count(inner) > FOLD_OVER => {
+            Block::Quote(inner) if quoted && is_long(inner) => {
                 let n = *next;
                 *next += 1;
                 let what = if open(n) { "Hide" } else { "Show" };
@@ -579,6 +638,11 @@ fn fold(
         }
     }
     out.join("\n\n")
+}
+
+/// Whether a quote inside a quote is long enough to fold.
+fn is_long(quote: &[Block]) -> bool {
+    line_count(quote) > FOLD_OVER
 }
 
 /// About how many lines some blocks take.
@@ -766,6 +830,77 @@ fn longest_run(s: &str, c: char) -> usize {
     s.split(|x| x != c).map(str::len).max().unwrap_or(0)
 }
 
+// --- Excerpts ------------------------------------------------------------------
+
+/// The start of what a post's author wrote themselves, on one line of at
+/// most `max` characters, with `…` after it when there is more: without
+/// what they quote, nor the `NAME wrote:` before it, and without the marks
+/// of emphasis and code. A mention shows as `mention` of the person. A post
+/// that only quotes gives the start of its quote, after a `>`.
+pub fn excerpt(body: &str, max: usize, mention: impl Fn(&PublicKey) -> String) -> String {
+    let blocks = parse(body);
+    let mut out = String::new();
+    own_words(&blocks, max, &mention, &mut out);
+    if out.is_empty() {
+        for block in &blocks {
+            if let Block::Quote(quoted) = block {
+                own_words(quoted, max, &mention, &mut out);
+            }
+            if !out.is_empty() {
+                out.insert_str(0, "> ");
+                break;
+            }
+        }
+    }
+    crate::view::one_line(&out, max)
+}
+
+/// Add the words of `blocks` outside quotes to `out`, until it has more
+/// than `max` characters.
+fn own_words(
+    blocks: &[Block],
+    max: usize,
+    mention: &impl Fn(&PublicKey) -> String,
+    out: &mut String,
+) {
+    for (i, block) in blocks.iter().enumerate() {
+        match block {
+            Block::Paragraph(lines) => {
+                let quotes_next = matches!(blocks.get(i + 1), Some(Block::Quote(_)));
+                for (n, line) in lines.iter().enumerate() {
+                    let line: String = line
+                        .iter()
+                        .map(|span| match span {
+                            Span::Text { text, .. } | Span::Code(text) | Span::Url(text) => {
+                                text.clone()
+                            }
+                            Span::Mention(pubkey) => mention(pubkey),
+                        })
+                        .collect();
+                    if quotes_next && n + 1 == lines.len() && is_attribution(&line) {
+                        continue;
+                    }
+                    add_words(out, &line);
+                }
+            }
+            Block::Code { text, .. } => add_words(out, text),
+            Block::Quote(_) => {}
+        }
+        if out.chars().count() > max {
+            return;
+        }
+    }
+}
+
+fn add_words(out: &mut String, text: &str) {
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use nostr_sdk::prelude::{EventId, Keys, Nip19Profile, RelayUrl};
@@ -773,7 +908,7 @@ mod tests {
     use super::*;
 
     fn spans(line: &str) -> Line {
-        super::spans(line, &mut Vec::new(), false)
+        super::spans(line, &mut Finds::default(), false)
     }
 
     /// Mentions named by their npub's first characters, as `@npub1abcd`.
@@ -1389,5 +1524,100 @@ mod tests {
         // A post can't have such a link of its own.
         let forged = "kremvax-quote:0 [x](kremvax-quote:0)";
         assert_eq!(fold_all(forged), markdown(forged));
+    }
+
+    /// A body with each older quote replaced by `[…]`.
+    fn cut(body: &str) -> String {
+        let mut out = body.to_string();
+        for range in older_quotes(body).into_iter().rev() {
+            out.replace_range(range, "[…]");
+        }
+        out
+    }
+
+    #[test]
+    fn older_quotes_say_what_to_replace() {
+        // From the end of the line that says whose words they are, past an
+        // empty line, however deep the quote goes.
+        assert_eq!(
+            cut(
+                "carol wrote:\n> bob wrote:  \n>\n> > alice wrote:\n> > > 1\n> > > 2\n> > > 3\n> > > 4\n>\n> Five\n\nSix"
+            ),
+            "carol wrote:\n> bob wrote:[…]\n>\n> Five\n\nSix"
+        );
+        // Where nobody is named, the quote around it still shows.
+        assert_eq!(
+            cut("> > é\n> > 2\n> > 3\n> > 4\n> Yes.\n\nNo."),
+            "> […]\n> Yes.\n\nNo."
+        );
+        assert_eq!(
+            cut("> Hm.\r\n> > 1\r\n> > 2\r\n> > 3\r\n> > 4\r\n> Yes.\r\n"),
+            "> Hm.\r\n> […]\r\n> Yes.\r\n"
+        );
+        // Not in code, not a short one, and not what the post answers.
+        for body in [
+            "> ```\n> > 1\n> > 2\n> > 3\n> > 4\n> ```",
+            "> > 1\n> > 2\n> > 3\n> Yes.",
+            "> 1\n> 2\n> 3\n> 4\n> 5",
+            "",
+        ] {
+            assert_eq!(cut(body), body);
+        }
+    }
+
+    #[test]
+    fn older_quotes_are_those_that_fold() {
+        let old = "> > 1\n> > 2\n> > 3\n> > 4\n";
+        for body in [
+            format!("{old}> Yes.\n{old}> No.\n"),
+            format!("bob wrote:\n{old}>\n> > short\n> ok\n\n{old}"),
+            format!("> alice wrote:\n> > > 1\n> > > 2\n> > > 3\n> > > 4\n> > ok\n{old}"),
+            format!("> > {}\n> Yes.", "word ".repeat(80)),
+        ] {
+            let links = fold_all(&body).matches("Show older quotes").count();
+            assert_eq!(older_quotes(&body).len(), links, "{body}");
+            assert!(links > 0);
+        }
+    }
+
+    #[test]
+    fn an_excerpt_is_what_the_author_wrote() {
+        let of = |body: &str| excerpt(body, 240, |_| "@alice".into());
+        assert_eq!(
+            of("nooga wrote:\n> Hello Kremvax!\n>\n> This is very cool!\n\nHey nooga!\n\nThanks."),
+            "Hey nooga! Thanks."
+        );
+        assert_eq!(of("Two\nlines   here"), "Two lines here");
+        // Only what introduces a quote is left out.
+        assert_eq!(
+            of("See what I wrote:\n\nnothing"),
+            "See what I wrote: nothing"
+        );
+        assert_eq!(of("I like this:\n> A line\n\nYes."), "I like this: Yes.");
+        assert_eq!(of("bob writes:\n> Why?\n\nWhy *not*?"), "Why not?");
+        assert_eq!(of("Try\n```lisp\n(car x)\n```"), "Try (car x)");
+        let key = Keys::generate().public_key();
+        assert_eq!(
+            of(&format!("Ask {} first.", mention_url(&key))),
+            "Ask @alice first."
+        );
+    }
+
+    #[test]
+    fn a_post_that_only_quotes_gives_its_quote() {
+        let of = |body: &str| excerpt(body, 240, |_| String::new());
+        assert_eq!(
+            of("bob wrote:\n> alice wrote:\n> > Hi\n>\n> Hello"),
+            "> Hello"
+        );
+        assert_eq!(of("> Only a quote."), "> Only a quote.");
+        assert_eq!(of(""), "");
+    }
+
+    #[test]
+    fn a_long_excerpt_is_cut() {
+        let of = |body: &str| excerpt(body, 5, |_| String::new());
+        assert_eq!(of("é é é"), "é é é");
+        assert_eq!(of("é é é é"), "é é é…");
     }
 }
