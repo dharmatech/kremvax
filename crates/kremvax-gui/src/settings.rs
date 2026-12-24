@@ -25,6 +25,8 @@ pub enum SettingsEvent {
     Closed,
     /// The user's name changed.
     ProfileChanged,
+    /// A relay was taken out, and with it what was still to reach it.
+    RelayRemoved,
     /// Something was unmuted.
     MutesChanged,
     /// Someone was trusted or untrusted, or the trust depth went up: the
@@ -337,8 +339,9 @@ impl Settings {
     }
 
     fn remove_relay(&mut self, url: &RelayUrl, cx: &mut Context<Self>) {
-        if let Err(e) = self.backend.kremvax().remove_relay(url) {
-            self.message = Some(Err(ui::sentence(&e.to_string())));
+        match self.backend.kremvax().remove_relay(url) {
+            Ok(_) => cx.emit(SettingsEvent::RelayRemoved),
+            Err(e) => self.message = Some(Err(ui::sentence(&e.to_string()))),
         }
         cx.notify();
     }

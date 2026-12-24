@@ -243,8 +243,9 @@ Then:
   syncs at startup, every five minutes, and right after you post;
   Settings turns that off. The line at the bottom says how the last sync
   went and what it covered (it says so when you aren't subscribed to any
-  groups), and **Details** shows each relay's result and anything not
-  sent yet.
+  groups), and **Details** shows each relay's result, anything not
+  sent yet, and anything one of your relays missed while another took
+  it. Kremvax keeps offering that relay what it missed for a week.
 
 To try Browse without public relays, fill the local relay with sample
 groups (it refuses any relay that isn't on your machine):
@@ -451,7 +452,8 @@ KREMVAX_HOME=/tmp/bob kremvax trust ALICES_NPUB
 
 `kremvax help` lists every command. Reading never needs the network:
 `threads` and `show` read the local store, and `post` and `reply` queue
-posts in an outbox that `sync` sends.
+posts in an outbox that `sync` sends to all your relays. If one of them
+is down or refuses a post, later syncs offer it that post again.
 
 `post` and `reply` open `$VISUAL` or `$EDITOR` on a plain-text draft:
 

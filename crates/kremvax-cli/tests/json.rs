@@ -120,7 +120,10 @@ async fn a_front_end_reads_and_writes_through_json() {
     assert!(sync["sent"].as_array().unwrap().contains(&json!(thread)));
     assert_eq!(sync["groups"], json!(["test.kremvax"]));
     assert_eq!(sync["relays"][0]["connected"], true);
-    assert_eq!(ok(&alice, &["outbox"])["items"], json!([]));
+    assert_eq!(
+        ok(&alice, &["outbox"]),
+        json!({ "items": [], "missed": [] })
+    );
 
     // Bob reads it and replies.
     ok(&bob, &["init", "--relay", &url]);
@@ -353,4 +356,37 @@ async fn a_front_end_learns_where_the_files_are() {
     let (secret_key_file, config_file) = files_in(&dir.path().canonicalize().unwrap().join("dave"));
     assert_eq!(v["secret_key_file"], secret_key_file);
     assert_eq!(v["config_file"], config_file);
+}
+
+/// A relay that was down when a post was sent to another is in `outbox`
+/// until it has the post.
+#[tokio::test(flavor = "multi_thread")]
+async fn outbox_names_the_relays_that_missed_something() {
+    let relay = MockRelay::run().await.unwrap();
+    let url = relay.url().await.to_string();
+    // A port nothing listens on, yet.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let down = format!("ws://127.0.0.1:{port}");
+    let dir = tempfile::tempdir().unwrap();
+    let alice = dir.path().join("alice");
+    ok(&alice, &["init", "--relay", &url, "--relay", &down]);
+    ok(&alice, &["profile", "set", "--name", "alice"]);
+
+    let sync = ok(&alice, &["sync"]);
+    assert_eq!(sync["sent"].as_array().unwrap().len(), 1);
+    assert_eq!(sync["relays"][1]["connected"], false);
+    assert_eq!(
+        ok(&alice, &["outbox"]),
+        json!({
+            "items": [],
+            "missed": [{ "relay": down, "items": 1, "last_error": null }],
+        })
+    );
+
+    let late = LocalRelay::builder().port(port).build();
+    late.run().await.unwrap();
+    assert_eq!(ok(&alice, &["sync"])["relays"][1]["accepted"], 1);
+    assert_eq!(ok(&alice, &["outbox"])["missed"], json!([]));
 }

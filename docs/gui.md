@@ -357,7 +357,11 @@ number beside Replies to you's badge, the list, its tooltip and its dot,
 a thread opened at a post far down, a like taken back and made again, a
 flood on one post (`like-flood --post`) in Show and in Collapse, the dark
 theme, and the narrowest window. The first try had too little room for
-the count of a flood.
+the count of a flood. What a relay missed was checked with three local
+relays, one up, one down and one that refuses posts: both of the others
+under **Not on every relay yet** in Details, the refusal's reason, the
+line gone once the relay that was down is back and has the posts, and
+gone for the other when it is removed in Settings.
 
 ## Tests of the form
 

@@ -42,3 +42,4 @@ were written.
 | 2026-12-22 | [Likes](2026-12-22-likes.md): a heart on each post, whose likes count, and a flood of them | `b80d8a1`, branch `likes`, after v0.1.0-alpha.12 |
 | 2026-12-22 | [Likes of your posts](2026-12-22-likes-of-your-posts.md): hearing when somebody likes one, in any group, and what isn't news | `66bfc2d`, branch `likes-of-you`, after v0.1.0-alpha.13 |
 | 2026-12-23 | [The Flatpak](2026-12-23-flatpak.md): install it, choose a key file and open a link from inside the sandbox | `2453d10`, the first Flatpak, after v0.1.0-alpha.17 |
+| 2026-12-23 | [A relay that was down catches up](2026-12-23-missed-relays.md): a post one relay missed reaches it later, in two windows | `5985e1f`, branch `retry-missed-relays`, after v0.1.0-alpha.18 |

@@ -649,6 +649,18 @@ impl LikesOfYou {
     }
 }
 
+/// A relay that hasn't taken everything the user's other relays have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missed {
+    pub relay: RelayUrl,
+    /// How many of the user's posts, likes and so on it still lacks, not
+    /// counting those no relay has yet: they are in the outbox.
+    pub items: usize,
+    /// Why it didn't take one when it was last asked. `None` if it could
+    /// not be reached.
+    pub last_error: Option<String>,
+}
+
 /// A post the user just wrote, and what became of the people it names.
 #[derive(Debug, Clone)]
 pub struct Posted {
