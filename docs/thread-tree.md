@@ -1,8 +1,9 @@
 # Seeing a thread as a tree
 
-Date: 2026-12-23. Status: layout B is built. dharmatech tried it by hand
-the same day ("I like it"). How it works now is in [gui.md](gui.md),
-under "The tree".
+Date: 2026-12-23. Status: layout B is built, and so is folding older
+quotes (section 4). dharmatech tried both by hand the same day ("I like
+it", "Feels right"). How they work now is in [gui.md](gui.md), under "The
+tree" and "Post bodies".
 
 ## Summary
 
@@ -13,6 +14,8 @@ under "The tree".
   and what is new, without scrolling through everything.
 - **It is not a replacement.** For a thread of short posts, seeing them
   all at once is better.
+- **Older quotes are folded,** in both views, so a post starts near its
+  author's own words.
 
 ## 1. The wish
 
@@ -50,13 +53,28 @@ if the right-hand column feels cramped.
 - Who wrote it, in their color, with the mark for trust; the date; and a
   dot while it is new.
 
-## 4. Left for later
+## 4. Quotes that pile up
 
-- **Quotes pile up.** Reply quotes the whole post, with the quotes in it.
-  Several replies deep, the new words are below a screen of old ones. That
-  is so among all the posts too, but it stands out when you read one at a
-  time. Older quotes could be folded when reading, or left out when
-  replying.
+Reply quotes the whole post, with the quotes in it. Several replies deep,
+the new words were below a screen of old ones. That was so among all the
+posts too, but it stood out when reading one at a time.
+
+- **A quote inside a quote is folded** into a link, **Show older quotes**,
+  on the line that says whose words they are. Opening it shows everything
+  under it, however deep, rather than one level for each click.
+- **What the post answers is not folded.** It is the context you need when
+  you read one post at a time.
+- **Up to three lines stay,** because the link would save nothing. That
+  keeps a trimmed reply whole, with a short question above its answer.
+- **Only the reading changes.** The alternative was to leave older quotes
+  out when replying. That would do nothing for posts already written, or
+  written in other clients, and it takes away words the author may want to
+  keep.
+
+## 5. Left for later
+
+- **A long post quoted directly** isn't folded, so one line under a very
+  long quote is still a scroll away.
 - **Reply covers the tree.** The form takes the whole right-hand column.
   Keeping the tree, or the post, in view is
   [issue #5](https://github.com/dharmatech/kremvax/issues/5).

@@ -217,6 +217,7 @@ Then:
 - **The thread** (right): the whole discussion as a tree. Posts are
   marked read as they scroll into view. A reply that changes the subject
   shows the new one; a deleted post keeps its place as a placeholder;
+  quotes inside a quote are folded behind **Show older quotes**;
   your own posts say "not sent yet" until a relay has them. The heart
   on a post likes it, publicly, and clicking it again takes that back;
   the tooltip says who likes the post. People you muted don't count, nor

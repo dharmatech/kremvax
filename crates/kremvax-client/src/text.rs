@@ -12,6 +12,7 @@
 //! [`to_markdown`] writes a parsed body as CommonMark in which everything
 //! else shows exactly as typed, for clients that draw text with a Markdown
 //! renderer. Such a renderer should still be told not to interpret HTML.
+//! [`markdown_folded`] does so with the quotes inside quotes folded.
 //! [`mentions`] says where the mentions are, for clients that show the
 //! text as typed but a mention by name.
 

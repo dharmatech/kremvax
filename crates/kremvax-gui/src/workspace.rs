@@ -4050,6 +4050,7 @@ fn post_menu(
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
 
     use gpui_kit::component::Root;
@@ -4061,6 +4062,9 @@ mod tests {
 
     use super::{OpenThread, Workspace};
     use crate::backend::{Backend, runtime};
+
+    /// The third post of the thread, which quotes a quote.
+    const QUOTING: &str = "Kay wrote:\n> Kay wrote:\n> > a\n> > b\n> > c\n> > d\n>\n> Two\n\nThree";
 
     /// The main screen of someone who hasn't read a thread by another:
     /// a post, a reply to it, a reply to that, and another to the first.
@@ -4090,7 +4094,7 @@ mod tests {
                     kay.post_reply(&to, None, body).await.unwrap().id
                 };
                 let second = reply(first, "Two").await;
-                let third = reply(second, "Three").await;
+                let third = reply(second, QUOTING).await;
                 let fourth = reply(first, "Four").await;
                 kay.sync().await.unwrap();
                 let you = Kremvax::init(home("you"), &relays).await.unwrap();
@@ -4231,5 +4235,50 @@ mod tests {
         // Everything fits, so the post is still in view.
         screen.update(|this, window, cx| this.set_layout(ThreadLayout::Tree, window, cx));
         assert_eq!(screen.chosen(), Some(posts[2]));
+    }
+
+    #[gpui_kit::test]
+    fn an_opened_quote_stays_open_when_the_thread_is_read_again(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        screen.update(|this, _, cx| this.open_thread(posts[0], cx));
+        screen.wait_until(|s| s.chosen().is_some());
+        let quoting = screen
+            .thread(|open| {
+                let row = open
+                    .rows
+                    .iter()
+                    .find(|r| r.post.body.as_deref() == Some(QUOTING));
+                row.unwrap().post.id
+            })
+            .unwrap();
+        // The older quote's lines, and what its link says.
+        let shown = |s: &mut Screen| {
+            s.thread(|open| {
+                let body = open
+                    .row(quoting)
+                    .unwrap()
+                    .markdown
+                    .borrow()
+                    .clone()
+                    .unwrap();
+                (body.contains("> > a"), body.contains("[Hide older quotes]"))
+            })
+            .unwrap()
+        };
+        assert_eq!(shown(&mut screen), (false, false));
+        screen.update(|this, _, cx| this.toggle_quote(quoting, 0, cx));
+        assert_eq!(shown(&mut screen), (true, true));
+
+        // As after a sync: the rows are new ones.
+        let before = screen.thread(|open| open.rows.clone()).unwrap();
+        screen.update(|this, _, cx| this.open_thread(posts[0], cx));
+        screen.wait_until(|s| {
+            s.thread(|open| !Rc::ptr_eq(&open.rows, &before))
+                .unwrap_or(false)
+        });
+        assert_eq!(shown(&mut screen), (true, true));
+        screen.update(|this, _, cx| this.toggle_quote(quoting, 0, cx));
+        assert_eq!(shown(&mut screen), (false, false));
     }
 }

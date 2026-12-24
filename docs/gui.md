@@ -244,6 +244,16 @@ The GUI also turns off the text view's HTML parsing
 output with the same parser and options GPUI Kit uses (`markdown` 1.0,
 GFM and math) and check that nothing else turns into structure.
 
+Older quotes are folded (`text::markdown_folded`; section 4 of
+[thread-tree.md](thread-tree.md) says why): a quote inside a quote that takes
+more than three lines of about 80 characters becomes a link, **Show older
+quotes**. Its URL is `kremvax-quote:` and the quote's number in the post.
+No post can hold such a link of its own, since only `http`, `https` and
+mentions become links. A click opens the quote or folds it again
+(`Workspace::toggle_quote`), which writes the post's Markdown anew. What is
+open (`OpenThread::quotes`) is the same in both views and lasts while the
+thread is open, syncs included.
+
 Image links are shown as links, not loaded: loading an image tells its
 host who is reading. An opt-in setting could come later.
 
