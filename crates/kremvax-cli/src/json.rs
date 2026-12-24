@@ -836,6 +836,25 @@ impl LikeChange {
 #[derive(Debug, Serialize)]
 pub struct Outbox {
     pub items: Vec<Queued>,
+    pub missed: Vec<Missed>,
+}
+
+/// A relay that hasn't taken everything another relay has.
+#[derive(Debug, Serialize)]
+pub struct Missed {
+    pub relay: String,
+    pub items: usize,
+    pub last_error: Option<String>,
+}
+
+impl From<&kremvax_client::Missed> for Missed {
+    fn from(m: &kremvax_client::Missed) -> Self {
+        Self {
+            relay: m.relay.to_string(),
+            items: m.items,
+            last_error: m.last_error.clone(),
+        }
+    }
 }
 
 /// Something waiting to be sent: a post, a deletion request, a profile, a

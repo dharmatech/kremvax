@@ -4,6 +4,8 @@
 //! - `subscriptions`: groups the user follows.
 //! - `read_marks`: posts the user has read.
 //! - `outbox`: signed posts not yet accepted by any relay.
+//! - `missed`: posts some relay accepted and another configured one hasn't
+//!   yet, one row for each such relay.
 //! - `sync_positions`: per relay and filter, the newest `created_at` seen.
 //! - `relay_threads`: threads whose whole history has been asked of a
 //!   relay, so later syncs can ask only for what is new.
@@ -94,6 +96,20 @@ CREATE TABLE meta (
 ",
 ];
 
+/// Added when missing, without a new schema version, so an older Kremvax
+/// can still open the database: it leaves this table alone. `noted_at` is
+/// when another relay accepted the post, and `tried_at` when this relay
+/// last failed to.
+const MISSED: &str = "
+CREATE TABLE IF NOT EXISTS missed (
+    relay TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    noted_at INTEGER NOT NULL,
+    tried_at INTEGER,
+    last_error TEXT,
+    PRIMARY KEY (relay, event_id)
+)";
+
 /// The `meta` entry set while the user's own profile and trust list are
 /// still to be fetched.
 const OWN_EVENTS: &str = "own_events";
@@ -116,6 +132,18 @@ pub struct OutboxEntry {
     /// Syncs that tried to send it.
     pub attempts: u32,
     /// Why the last attempt failed.
+    pub last_error: Option<String>,
+}
+
+/// A post some relay accepted and `relay` hasn't yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissedPost {
+    pub relay: RelayUrl,
+    pub id: EventId,
+    /// When this relay last failed to take it: not at all if it could not
+    /// be reached since.
+    pub tried_at: Option<Timestamp>,
+    /// Why it didn't.
     pub last_error: Option<String>,
 }
 
@@ -163,6 +191,7 @@ impl State {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
+        conn.execute_batch(MISSED)?;
         let state = Self {
             conn: Mutex::new(conn),
         };
@@ -295,9 +324,23 @@ impl State {
             .collect())
     }
 
-    /// A relay accepted the post: take it out of the outbox.
-    pub fn sent(&self, id: &EventId) -> Result<()> {
-        self.unqueue(id)
+    /// A relay accepted the post: take it out of the outbox, and note the
+    /// relays in `missed` that didn't, each with the reason if it was
+    /// asked.
+    pub fn sent(&self, id: &EventId, missed: &[(RelayUrl, Option<String>)]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let (id, now) = (id.to_hex(), now());
+        for (relay, error) in missed {
+            tx.execute(
+                "INSERT OR IGNORE INTO missed (relay, event_id, noted_at, tried_at, last_error)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![relay.as_str(), id, now, error.as_ref().map(|_| now), error],
+            )?;
+        }
+        tx.execute("DELETE FROM outbox WHERE event_id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Take a post out of the outbox without sending it, as when a newer
@@ -315,6 +358,73 @@ impl State {
         self.conn().execute(
             "UPDATE outbox SET attempts = attempts + 1, last_error = ?2 WHERE event_id = ?1",
             params![id.to_hex(), error],
+        )?;
+        Ok(())
+    }
+
+    // --- Posts a relay missed ----------------------------------------------
+
+    /// What each relay missed, in the order it was sent to the others.
+    pub fn missed(&self) -> Result<Vec<MissedPost>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT relay, event_id, tried_at, last_error FROM missed ORDER BY noted_at, rowid",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(relay, id, tried_at, last_error)| {
+                Some(MissedPost {
+                    relay: RelayUrl::parse(&relay).ok()?,
+                    id: EventId::from_hex(&id).ok()?,
+                    tried_at: tried_at.map(|at| Timestamp::from(at.max(0) as u64)),
+                    last_error,
+                })
+            })
+            .collect())
+    }
+
+    /// `relay` was asked again and didn't take the post.
+    pub fn missed_again(&self, relay: &RelayUrl, id: &EventId, error: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE missed SET tried_at = ?3, last_error = ?4 WHERE relay = ?1 AND event_id = ?2",
+            params![relay.as_str(), id.to_hex(), now(), error],
+        )?;
+        Ok(())
+    }
+
+    /// `relay` has the post now, or needn't have it any more.
+    pub fn forget_missed(&self, relay: &RelayUrl, id: &EventId) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM missed WHERE relay = ?1 AND event_id = ?2",
+            params![relay.as_str(), id.to_hex()],
+        )?;
+        Ok(())
+    }
+
+    /// Forget everything `relay` missed, as when the user removes it.
+    pub fn forget_missed_by(&self, relay: &RelayUrl) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM missed WHERE relay = ?1",
+            params![relay.as_str()],
+        )?;
+        Ok(())
+    }
+
+    /// Give up on what was noted before `before`.
+    pub fn forget_missed_before(&self, before: Timestamp) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM missed WHERE noted_at < ?1",
+            params![before.as_secs() as i64],
         )?;
         Ok(())
     }
@@ -637,8 +747,74 @@ mod tests {
         assert_eq!(out[0].attempts, 1);
         assert_eq!(out[0].last_error.as_deref(), Some("relay said no"));
         assert!(s.outbox_ids().unwrap().contains(&e.id));
-        s.sent(&e.id).unwrap();
+        s.sent(&e.id, &[]).unwrap();
         assert!(s.outbox().unwrap().is_empty());
+        assert!(s.missed().unwrap().is_empty());
+    }
+
+    #[test]
+    fn missed_posts_are_kept_per_relay() {
+        let s = State::open_in_memory().unwrap();
+        let a = RelayUrl::parse("wss://a.example").unwrap();
+        let b = RelayUrl::parse("wss://b.example").unwrap();
+        let k = Keys::generate();
+        let (one, two) = (event(&k, "one"), event(&k, "two"));
+        for e in [&one, &two] {
+            s.queue(e).unwrap();
+        }
+        s.sent(&one.id, &[(a.clone(), None), (b.clone(), None)])
+            .unwrap();
+        s.sent(&two.id, &[(a.clone(), Some("blocked".into()))])
+            .unwrap();
+        assert!(s.outbox().unwrap().is_empty());
+
+        let what = || -> Vec<(RelayUrl, EventId)> {
+            let missed = s.missed().unwrap();
+            missed.into_iter().map(|m| (m.relay, m.id)).collect()
+        };
+        assert_eq!(
+            what(),
+            [
+                (a.clone(), one.id),
+                (b.clone(), one.id),
+                (a.clone(), two.id)
+            ]
+        );
+        let missed = s.missed().unwrap();
+        assert_eq!((missed[0].tried_at, &missed[0].last_error), (None, &None));
+        assert!(missed[2].tried_at.is_some());
+        assert_eq!(missed[2].last_error.as_deref(), Some("blocked"));
+
+        s.missed_again(&b, &one.id, "no answer").unwrap();
+        let missed = s.missed().unwrap();
+        assert!(missed[0].tried_at.is_none(), "relay a wasn't asked");
+        assert!(missed[1].tried_at.is_some());
+        assert_eq!(missed[1].last_error.as_deref(), Some("no answer"));
+
+        s.forget_missed(&a, &one.id).unwrap();
+        assert_eq!(what(), [(b.clone(), one.id), (a.clone(), two.id)]);
+        s.forget_missed_by(&a).unwrap();
+        assert_eq!(what(), [(b, one.id)]);
+        s.forget_missed_before(Timestamp::from(Timestamp::now().as_secs() - 60))
+            .unwrap();
+        assert_eq!(what().len(), 1, "noted since");
+        s.forget_missed_before(Timestamp::from(Timestamp::now().as_secs() + 60))
+            .unwrap();
+        assert!(what().is_empty());
+    }
+
+    /// The table came without a new schema version, so that an older
+    /// Kremvax still opens the database.
+    #[test]
+    fn a_database_without_the_missed_table_gets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        State::open(&path)
+            .unwrap()
+            .conn()
+            .execute_batch("DROP TABLE missed")
+            .unwrap();
+        assert!(State::open(&path).unwrap().missed().unwrap().is_empty());
     }
 
     #[test]

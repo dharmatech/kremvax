@@ -15,8 +15,8 @@ use kremvax_client::nostr_sdk::prelude::{PublicKey, ToBech32};
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
     Activity, Author, BrowseList, Draft, Event, GroupName, GroupNode, Kremvax, Likes, LikesOfYou,
-    Mute, Muted, MutedEntry, Paths, ProfileUpdate, ReadingMode, RelayReport, ScanReport, Shown,
-    ThreadView, compose, config, trust,
+    Missed, Mute, Muted, MutedEntry, Paths, ProfileUpdate, ReadingMode, RelayReport, ScanReport,
+    Shown, ThreadView, compose, config, trust,
 };
 use serde::Serialize;
 
@@ -96,7 +96,8 @@ Writing (posts are sent at the next sync):
                               reading mode hides
   unlike POST                 Take back your like
   delete POST [--yes]         Ask relays to delete one of your posts
-  outbox                      List posts waiting to be sent
+  outbox                      List posts waiting to be sent, and relays
+                              that missed some
   profile                     Show your profile
   profile set [--name NAME] [--display-name NAME] [--about TEXT] [--picture URL]
 
@@ -833,6 +834,7 @@ async fn sync(k: &Kremvax, json: bool) -> Res {
         }
     }
     print_relays(&report.relays);
+    print_missed(&k.missed()?);
     match (report.replies.len(), report.mentions.len()) {
         (0, 0) => {}
         (1, 0) => println!("1 new reply to you. See it with `kremvax replies`."),
@@ -1058,6 +1060,17 @@ fn print_relays(relays: &[RelayReport]) {
                 "  dropped {} (bad signature, future date, or not what was asked for)",
                 plural(r.invalid, "event")
             );
+        }
+    }
+}
+
+/// The relays that haven't taken everything another relay has.
+fn print_missed(missed: &[Missed]) {
+    for m in missed {
+        print!("{} still to reach {}", plural(m.items, "item"), m.relay);
+        match &m.last_error {
+            Some(why) => println!("; last problem: {}", clean(why)),
+            None => println!(),
         }
     }
 }
@@ -2391,13 +2404,14 @@ async fn like(k: &Kremvax, on: bool, id: &str, json: bool) -> Res {
 
 fn outbox(k: &Kremvax, json: bool) -> Res {
     let entries = k.outbox()?;
+    let missed = k.missed()?;
     if json {
         let items = entries.iter().map(json::Queued::from).collect();
-        return print_json(&json::Outbox { items });
+        let missed = missed.iter().map(json::Missed::from).collect();
+        return print_json(&json::Outbox { items, missed });
     }
     if entries.is_empty() {
         println!("Nothing waiting to be sent.");
-        return Ok(());
     }
     for e in entries {
         print!("{}  {}", short_id(&e.event.id), describe(&e.event));
@@ -2410,6 +2424,7 @@ fn outbox(k: &Kremvax, json: bool) -> Res {
             None => println!(),
         }
     }
+    print_missed(&missed);
     Ok(())
 }
 

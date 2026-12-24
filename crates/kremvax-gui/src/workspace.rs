@@ -66,9 +66,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
-    Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, LikesOfYou, Mute, Muted,
-    OutboxEntry, PostView, PublicKey, ReadingMode, RepliesToYou, ScanReport, Shown, SyncReport,
-    ThreadSummary, ThreadView, Timestamp, text, view,
+    Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, Kremvax, LikesOfYou, Missed,
+    Mute, Muted, OutboxEntry, PostView, PublicKey, ReadingMode, RepliesToYou, Result, ScanReport,
+    Shown, SyncReport, ThreadSummary, ThreadView, Timestamp, text, view,
 };
 
 use crate::backend::Backend;
@@ -268,12 +268,19 @@ struct SyncState {
     again: bool,
     last: Option<LastSync>,
     outbox: Vec<OutboxEntry>,
+    /// Relays that lack something another relay has.
+    missed: Vec<Missed>,
     details: bool,
 }
 
 enum LastSync {
     Done { at: Timestamp, report: SyncReport },
     Failed { at: Timestamp, error: String },
+}
+
+/// What no relay has yet, and the relays that lack something another has.
+fn unsent(kremvax: &Kremvax) -> Result<(Vec<OutboxEntry>, Vec<Missed>)> {
+    Ok((kremvax.outbox()?, kremvax.missed()?))
 }
 
 /// The thread being read.
@@ -1357,18 +1364,25 @@ impl Workspace {
     }
 
     fn refresh_outbox(&mut self, cx: &mut Context<Self>) {
-        let task = self.backend.run(
-            cx,
-            |k| async move { k.outbox() },
-            |this, result, cx| match result {
-                Ok(outbox) => {
-                    this.sync.outbox = outbox;
-                    cx.notify();
-                }
-                Err(e) => this.report(e, cx),
-            },
-        );
+        let task = self
+            .backend
+            .run(cx, |k| async move { unsent(&k) }, Self::show_outbox);
         task.detach();
+    }
+
+    fn show_outbox(
+        &mut self,
+        result: Result<(Vec<OutboxEntry>, Vec<Missed>)>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok((outbox, missed)) => {
+                self.sync.outbox = outbox;
+                self.sync.missed = missed;
+                cx.notify();
+            }
+            Err(e) => self.report(e, cx),
+        }
     }
 
     fn start_sync(&mut self, cx: &mut Context<Self>) {
@@ -1380,8 +1394,8 @@ impl Workspace {
         cx.notify();
         self.tasks.sync = Some(self.backend.run(
             cx,
-            |k| async move { (k.sync().await, k.outbox()) },
-            |this, (result, outbox), cx| {
+            |k| async move { (k.sync().await, unsent(&k)) },
+            |this, (result, unsent), cx| {
                 let at = Timestamp::now();
                 this.sync.running = false;
                 this.sync.last = Some(match result {
@@ -1391,10 +1405,7 @@ impl Workspace {
                         error: e.to_string(),
                     },
                 });
-                match outbox {
-                    Ok(outbox) => this.sync.outbox = outbox,
-                    Err(e) => this.report(e, cx),
-                }
+                this.show_outbox(unsent, cx);
                 this.refresh_me(cx);
                 this.refresh_groups(cx);
                 this.refresh_browse(cx);
@@ -1496,6 +1507,7 @@ impl Workspace {
                     this.refresh_me(cx);
                     this.refresh_outbox(cx);
                 }
+                SettingsEvent::RelayRemoved => this.refresh_outbox(cx),
                 SettingsEvent::MutesChanged => this.mutes_changed(cx),
                 SettingsEvent::TrustChanged => this.trust_changed(cx),
                 SettingsEvent::MarksChanged => this.marks_changed(cx),
@@ -3028,6 +3040,33 @@ impl Workspace {
                         .child(format!("Last problem: {why}")),
                 );
             }
+        }
+
+        if !self.sync.missed.is_empty() {
+            panel = panel.child(ui::section("Not on every relay yet", cx));
+            for missed in &self.sync.missed {
+                panel = panel.child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().w(px(260.)).truncate().child(missed.relay.to_string()))
+                        .child(format!(
+                            "{} still to reach it",
+                            ui::plural(missed.items, "item")
+                        )),
+                );
+                if let Some(why) = &missed.last_error {
+                    panel = panel.child(
+                        div()
+                            .pl(px(272.))
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Last problem: {why}")),
+                    );
+                }
+            }
+            panel = panel.child(ui::hint(
+                "Another relay has these. Kremvax keeps trying for a week.",
+                cx,
+            ));
         }
         panel.into_any_element()
     }

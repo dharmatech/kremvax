@@ -522,6 +522,22 @@ as in section 5.2.
 - The outbox is sent to every configured relay at the next sync. A post
   counts as sent once at least one relay accepts it with an `OK` message.
   Until then it is retried.
+- Relays don't copy posts to each other, so when a post is sent, the
+  client notes each configured relay that didn't accept it, because it
+  couldn't be reached, didn't answer or refused. Later syncs offer the
+  post to those relays again, before the outbox.
+  - A relay that was asked and didn't accept a post is not offered that
+    post again for a day, and is offered nothing more it missed in that
+    sync. One that couldn't be reached is offered everything as soon as
+    it can be.
+  - The client gives up a week after the first relay accepted the post,
+    but at the first sync after a week without any, it offers the post
+    once more. Removing a relay from the settings forgets what it missed.
+  - A post the user has deleted since, a like taken back, and a profile
+    or trust list with a newer version are not offered. The deletion
+    request or the newer version is.
+  - This covers what is sent from then on. A relay added later doesn't
+    get the user's older posts.
 - For each relay and filter, the client remembers the newest `created_at`
   it has seen. The next sync asks for events since that time minus 10
   minutes, because authors set `created_at` themselves and clocks drift.

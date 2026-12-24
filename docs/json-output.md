@@ -483,12 +483,18 @@ posts and also likes, profiles, trust lists and deletion requests:
       "attempts": 0,
       "last_error": null
     }
+  ],
+  "missed": [
+    { "relay": "wss://relay.ditto.pub", "items": 2, "last_error": null }
   ]
 }
 ```
 
 `kind` is the Nostr kind (1111 for a post); `description` is for
-people.
+people. `missed` are your relays that lack something another relay has
+accepted, so it isn't in `items`; each sync offers it to them again, for
+a week. `last_error` is why the relay didn't take one when last asked,
+or null if it couldn't be reached.
 
 ### `sync`
 

@@ -1,4 +1,5 @@
-//! Sync: send the outbox, then fetch what is new (spec sections 6 and 7).
+//! Sync: send the outbox, and what a relay missed earlier, then fetch
+//! what is new (spec sections 6 and 7).
 //!
 //! For each configured relay and each subscribed group, sync asks for:
 //!
@@ -104,6 +105,12 @@ pub struct SyncOptions {
     /// The most reactions to take from one relay for up to 200 posts, not
     /// counting those of the user and the people they trust.
     pub max_reactions: usize,
+    /// How long to leave a relay alone with a post it refused, or didn't
+    /// answer about, when another relay has it.
+    pub ask_again_after: Duration,
+    /// How long to go on offering a post to a relay that hasn't taken it,
+    /// from when another relay did.
+    pub give_up_after: Duration,
 }
 
 impl Default for SyncOptions {
@@ -112,6 +119,8 @@ impl Default for SyncOptions {
             timeout: Duration::from_secs(10),
             first_window: Duration::from_secs(30 * 24 * 60 * 60),
             max_reactions: MAX_REACTIONS,
+            ask_again_after: Duration::from_secs(24 * 60 * 60),
+            give_up_after: Duration::from_secs(7 * 24 * 60 * 60),
         }
     }
 }
@@ -175,7 +184,8 @@ impl SyncReport {
 pub struct RelayReport {
     pub url: RelayUrl,
     pub connected: bool,
-    /// Outbox posts this relay accepted.
+    /// The user's posts this relay accepted, from the outbox or because it
+    /// had missed them.
     pub accepted: usize,
     /// Valid events received (signature checked, not dated in the future).
     pub received: usize,
@@ -315,6 +325,9 @@ impl Kremvax {
         opts: &SyncOptions,
         report: &mut SyncReport,
     ) -> Result<()> {
+        // What a relay missed is older than what is in the outbox, so it
+        // goes first: a thread before the replies to it.
+        self.send_missed(client, opts, report).await?;
         self.send_outbox(client, opts, report).await?;
 
         report.groups = self.state.subscriptions()?;
@@ -498,8 +511,80 @@ impl Kremvax {
         Ok(())
     }
 
+    /// Offer each connected relay the posts it missed: those another relay
+    /// accepted at an earlier sync and it didn't, because it couldn't be
+    /// reached or refused them.
+    ///
+    /// Relays are asked gently. One that fails to take a post is left
+    /// alone until the next sync, and not offered that post again until
+    /// [`SyncOptions::ask_again_after`] has passed.
+    async fn send_missed(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        let missed = self.state.missed()?;
+        if missed.is_empty() {
+            return Ok(());
+        }
+        // Not what the user has deleted since, here or in another client.
+        // The store has only the newest profile and trust list.
+        let mut events: HashMap<EventId, Event> = HashMap::new();
+        for post in &missed {
+            if !events.contains_key(&post.id)
+                && let Some(event) = self.store.event(&post.id).await?
+            {
+                events.insert(post.id, event);
+            }
+        }
+        let deleted = self
+            .deleted_among(&events.values().collect::<Vec<_>>())
+            .await?;
+        events.retain(|id, _| !deleted.contains(id));
+
+        let now = Timestamp::now();
+        let asked_before = back(now, opts.ask_again_after.as_secs());
+        let mut failed: HashSet<RelayUrl> = HashSet::new();
+        for post in missed {
+            let relay = report.relays.iter_mut().find(|r| r.url == post.relay);
+            let (Some(relay), Some(event)) = (relay, events.get(&post.id)) else {
+                self.state.forget_missed(&post.relay, &post.id)?;
+                continue;
+            };
+            if !relay.connected
+                || failed.contains(&relay.url)
+                || post.tried_at.is_some_and(|at| at > asked_before)
+            {
+                continue;
+            }
+            let outcome = client
+                .send_event(event)
+                .to([&relay.url])
+                .ok_timeout(opts.timeout)
+                .await;
+            let why = match outcome {
+                Ok(output) if output.success.contains_key(&relay.url) => {
+                    relay.accepted += 1;
+                    self.state.forget_missed(&relay.url, &post.id)?;
+                    continue;
+                }
+                Ok(output) => why_not(&output.failed, &relay.url),
+                Err(e) => e.to_string(),
+            };
+            self.state.missed_again(&relay.url, &post.id, &why)?;
+            failed.insert(relay.url.clone());
+        }
+        // Last, so that after a long time without a sync, each relay is
+        // offered what it missed once more.
+        self.state
+            .forget_missed_before(back(now, opts.give_up_after.as_secs()))
+    }
+
     /// Send every queued post to every configured relay. A post counts as
-    /// sent once one relay accepts it; otherwise it stays queued.
+    /// sent once one relay accepts it; otherwise it stays queued. The
+    /// relays that didn't accept it are noted, for
+    /// [`Kremvax::send_missed`] at later syncs.
     async fn send_outbox(
         &self,
         client: &Client,
@@ -523,31 +608,37 @@ impl Kremvax {
                     .ok_timeout(opts.timeout)
                     .await
             };
-            let failure = match outcome {
+            let reason = match outcome {
                 Ok(output) if !output.success.is_empty() => {
-                    for url in output.success.keys() {
-                        if let Some(r) = report.relays.iter_mut().find(|r| &r.url == url) {
-                            r.accepted += 1;
+                    let mut missed = Vec::new();
+                    for relay in &mut report.relays {
+                        if output.success.contains_key(&relay.url) {
+                            relay.accepted += 1;
+                        } else {
+                            let why = relay.connected.then(|| why_not(&output.failed, &relay.url));
+                            missed.push((relay.url.clone(), why));
                         }
                     }
-                    None
-                }
-                Ok(output) => Some(describe_failures(&output.failed)),
-                Err(e) => Some(e.to_string()),
-            };
-            match failure {
-                None => {
-                    self.state.sent(&id)?;
+                    self.state.sent(&id, &missed)?;
                     report.sent.push(id);
+                    continue;
                 }
-                Some(reason) => {
-                    self.state.send_failed(&id, &reason)?;
-                    report.unsent.push((id, reason));
-                }
-            }
+                Ok(output) => describe_failures(&output.failed),
+                Err(e) => e.to_string(),
+            };
+            self.state.send_failed(&id, &reason)?;
+            report.unsent.push((id, reason));
         }
         Ok(())
     }
+}
+
+/// Why `relay`, which was asked, didn't accept a post.
+fn why_not(failed: &HashMap<RelayUrl, String>, relay: &RelayUrl) -> String {
+    failed
+        .get(relay)
+        .cloned()
+        .unwrap_or_else(|| "no answer in time".to_string())
 }
 
 fn describe_failures(failed: &HashMap<RelayUrl, String>) -> String {

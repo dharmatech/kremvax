@@ -52,8 +52,8 @@ pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport, lookup_profile};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{
-    Author, BrowseList, GroupSummary, LikedPost, Likes, LikesOfYou, Mention, PostView, Posted,
-    RepliesToYou, ReplyToYou, ThreadSummary, ThreadView, Voucher,
+    Author, BrowseList, GroupSummary, LikedPost, Likes, LikesOfYou, Mention, Missed, PostView,
+    Posted, RepliesToYou, ReplyToYou, ThreadSummary, ThreadView, Voucher,
 };
 
 use crate::like::Counted;
@@ -274,6 +274,7 @@ impl Kremvax {
             return Ok(false);
         }
         self.save_relays(relays)?;
+        self.state.forget_missed_by(url)?;
         Ok(true)
     }
 
@@ -933,6 +934,26 @@ impl Kremvax {
     /// Posts waiting to be accepted by a relay.
     pub fn outbox(&self) -> Result<Vec<OutboxEntry>> {
         self.state.outbox()
+    }
+
+    /// The configured relays that haven't taken everything another relay
+    /// accepted, in config order. Each sync offers it to them again, for a
+    /// week (see [`SyncOptions::give_up_after`]).
+    pub fn missed(&self) -> Result<Vec<Missed>> {
+        let missed = self.state.missed()?;
+        Ok(self
+            .relays()
+            .into_iter()
+            .filter_map(|relay| {
+                let posts: Vec<_> = missed.iter().filter(|m| m.relay == relay).collect();
+                let last = posts.iter().max_by_key(|m| m.tried_at)?;
+                Some(Missed {
+                    items: posts.len(),
+                    last_error: last.last_error.clone(),
+                    relay,
+                })
+            })
+            .collect())
     }
 
     /// The remembered sync positions.
