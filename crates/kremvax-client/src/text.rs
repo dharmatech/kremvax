@@ -12,6 +12,7 @@
 //! [`to_markdown`] writes a parsed body as CommonMark in which everything
 //! else shows exactly as typed, for clients that draw text with a Markdown
 //! renderer. Such a renderer should still be told not to interpret HTML.
+//! [`markdown_folded`] does so with the quotes inside quotes folded.
 //! [`mentions`] says where the mentions are, for clients that show the
 //! text as typed but a mention by name.
 
@@ -526,6 +527,125 @@ pub fn to_markdown(blocks: &[Block], name: &dyn Fn(&PublicKey) -> String) -> Str
         .join("\n\n")
 }
 
+/// A quote inside a quote is folded when it takes more lines than this.
+/// The line that stands for it would save nothing for a shorter one.
+const FOLD_OVER: usize = 3;
+/// Characters taken to fit on a line, to tell how long a quote is.
+const LINE: usize = 80;
+
+/// [`markdown`], with the older quotes folded: a quote inside a quote,
+/// unless it is only a few lines, is a link that says so, on the line
+/// before it that says whose words they are. [`folded`] gives the number
+/// of the quote from the link's URL, for the client to ask for the body
+/// again with that one `open`: all of it, and a link that hides it.
+pub fn markdown_folded(
+    body: &str,
+    name: impl Fn(&PublicKey) -> String,
+    open: impl Fn(usize) -> bool,
+) -> String {
+    fold(&parse(body), &name, &open, false, &mut 0)
+}
+
+fn fold(
+    blocks: &[Block],
+    name: &dyn Fn(&PublicKey) -> String,
+    open: &dyn Fn(usize) -> bool,
+    quoted: bool,
+    next: &mut usize,
+) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        match block {
+            Block::Quote(inner) if quoted && line_count(inner) > FOLD_OVER => {
+                let n = *next;
+                *next += 1;
+                let what = if open(n) { "Hide" } else { "Show" };
+                let link = format!("[{what} older quotes]({FOLD_URL}{n})");
+                match out.last_mut() {
+                    Some(line) if says_whose(&blocks[i - 1]) => {
+                        line.push(' ');
+                        line.push_str(&link);
+                    }
+                    _ => out.push(link),
+                }
+                if open(n) {
+                    out.push(block_markdown(block, name));
+                }
+            }
+            Block::Quote(inner) => {
+                out.push(quote_markdown(&fold(inner, name, open, true, next)));
+            }
+            _ => out.push(block_markdown(block, name)),
+        }
+    }
+    out.join("\n\n")
+}
+
+/// About how many lines some blocks take.
+fn line_count(blocks: &[Block]) -> usize {
+    let wrapped = |line: &Line| {
+        let chars: usize = line
+            .iter()
+            .map(|span| match span {
+                Span::Text { text, .. } | Span::Code(text) | Span::Url(text) => {
+                    text.chars().count()
+                }
+                Span::Mention(_) => 12,
+            })
+            .sum();
+        chars.div_ceil(LINE).max(1)
+    };
+    blocks
+        .iter()
+        .map(|block| match block {
+            Block::Paragraph(lines) => lines.iter().map(wrapped).sum(),
+            Block::Quote(inner) => line_count(inner),
+            Block::Code { text, .. } => text.lines().count(),
+        })
+        .sum()
+}
+
+/// Whether a block ends with the line that introduces a quote.
+fn says_whose(block: &Block) -> bool {
+    let Block::Paragraph(lines) = block else {
+        return false;
+    };
+    matches!(
+        lines.last().and_then(|line| line.last()),
+        Some(Span::Text { text, .. }) if is_attribution(text)
+    )
+}
+
+/// Whether a line says whose words the quote under it holds, as `NAME
+/// wrote:` does.
+pub fn is_attribution(line: &str) -> bool {
+    let line = line.trim_end();
+    line.ends_with("wrote:") || line.ends_with("writes:")
+}
+
+/// The URL of a folded quote's link, before its number. Nobody can write
+/// one in a post: only `http` and `https` URLs, and mentions, are links.
+const FOLD_URL: &str = "kremvax-quote:";
+
+/// The quote a link of [`markdown_folded`] shows or hides.
+pub fn folded(url: &str) -> Option<usize> {
+    url.strip_prefix(FOLD_URL)?.parse().ok()
+}
+
+fn quote_markdown(inner: &str) -> String {
+    inner
+        .lines()
+        .map(|l| {
+            if l.is_empty() {
+                ">".to_string()
+            } else {
+                format!("> {l}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn block_markdown(block: &Block, name: &dyn Fn(&PublicKey) -> String) -> String {
     match block {
         Block::Paragraph(lines) => lines
@@ -533,17 +653,7 @@ fn block_markdown(block: &Block, name: &dyn Fn(&PublicKey) -> String) -> String 
             .map(|l| line_markdown(l, name))
             .collect::<Vec<_>>()
             .join("\\\n"),
-        Block::Quote(inner) => to_markdown(inner, name)
-            .lines()
-            .map(|l| {
-                if l.is_empty() {
-                    ">".to_string()
-                } else {
-                    format!("> {l}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Block::Quote(inner) => quote_markdown(&to_markdown(inner, name)),
         Block::Code { lang, text } => {
             let fence = "`".repeat(longest_run(text, '`').max(2) + 1);
             let lang = lang.as_deref().unwrap_or("");
@@ -1226,5 +1336,58 @@ mod tests {
             out.text.replace(NBSP, " "),
             format!("hi @a]b [c ✓ and nostr:{}", npub(&a))
         );
+    }
+
+    fn fold_all(body: &str) -> String {
+        markdown_folded(body, |_| "@someone".into(), |_| false)
+    }
+
+    #[test]
+    fn quotes_inside_quotes_fold_onto_the_line_that_says_whose() {
+        let body = "carol wrote:\n> bob wrote:\n> > alice wrote:\n> > > 1\n> > > 2\n> > >\n> > > 3\n> > \n> > Four\n>\n> Five\n\nSix";
+        assert_eq!(
+            fold_all(body),
+            "carol wrote\\:\n\n> bob wrote\\: [Show older quotes](kremvax-quote:0)\n>\n> Five\n\nSix"
+        );
+        // Opened, all of it is there, however deep.
+        let open = markdown_folded(body, |_| String::new(), |n| n == 0);
+        assert_eq!(
+            open.replace(" [Hide older quotes](kremvax-quote:0)", ""),
+            markdown(body)
+        );
+        assert_ne!(open, markdown(body));
+    }
+
+    #[test]
+    fn each_folded_quote_has_its_number() {
+        let old = "> > 1\n> > 2\n> > 3\n> > 4\n";
+        let body = format!("{old}> Yes.\n{old}> No.\n");
+        assert_eq!(
+            fold_all(&body),
+            "> [Show older quotes](kremvax-quote:0)\n>\n> Yes\\.\n>\n> \
+             [Show older quotes](kremvax-quote:1)\n>\n> No\\."
+        );
+        let second = markdown_folded(&body, |_| String::new(), |n| n == 1);
+        assert!(second.contains("[Show older quotes](kremvax-quote:0)"));
+        assert!(second.contains("[Hide older quotes](kremvax-quote:1)\n>\n> > 1"));
+        assert_eq!(folded("kremvax-quote:1"), Some(1));
+        assert_eq!(folded("kremvax-quote:"), None);
+        assert_eq!(folded("https://example.com"), None);
+    }
+
+    #[test]
+    fn short_quotes_and_what_a_post_answers_stay() {
+        // A question kept above its answer, as in a trimmed reply.
+        let short = "bob wrote:\n> > Do you test macros?\n> Yes.\n\nHow?";
+        assert_eq!(fold_all(short), markdown(short));
+        // One long line counts as the lines it wraps to.
+        let long = format!("> > {}\n> Yes.", "word ".repeat(80));
+        assert!(fold_all(&long).contains("kremvax-quote:0"));
+        // The quote itself stays, however long.
+        let direct = "> 1\n> 2\n> 3\n> 4\n> 5\n\nYes.";
+        assert_eq!(fold_all(direct), markdown(direct));
+        // A post can't have such a link of its own.
+        let forged = "kremvax-quote:0 [x](kremvax-quote:0)";
+        assert_eq!(fold_all(forged), markdown(forged));
     }
 }
