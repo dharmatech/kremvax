@@ -46,6 +46,11 @@
 //! started by people you don't know move behind a line at the end of the
 //! thread list, and what is hidden is counted there, in the thread's
 //! header, in the groups list and in Browse.
+//!
+//! A switch in the thread's header chooses between all its posts, one
+//! after another, and the tree: one line for each post, showing who
+//! answers whom, with one post under it to read. Click a line, or move
+//! with the up and down keys. A post is read once it has been shown there.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -56,7 +61,7 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::tooltip::Tooltip;
@@ -74,6 +79,7 @@ use kremvax_client::{
 use crate::backend::Backend;
 use crate::compose::{Compose, ComposeEvent};
 use crate::settings::{Settings, SettingsEvent};
+use crate::tree::{self, Guide};
 use crate::ui;
 
 /// How often background sync runs.
@@ -107,6 +113,12 @@ const THREADS_MIN_WIDTH: f32 = 380.0;
 /// Room for a post's header line: picture, name, date, "new", likes, Reply
 /// and the menu.
 const THREAD_MIN_WIDTH: f32 = 300.0;
+/// Height of the tree above the post being read, until the divider is
+/// dragged. A thread with fewer lines than fit gets only what it needs.
+const TREE_HEIGHT: f32 = 300.0;
+/// The least height of the tree, and of the post under it.
+const TREE_MIN_HEIGHT: f32 = 60.0;
+const POST_MIN_HEIGHT: f32 = 120.0;
 
 pub struct Workspace {
     backend: Backend,
@@ -139,12 +151,27 @@ pub struct Workspace {
     open: Option<OpenThread>,
     /// The post to scroll to in the thread being opened.
     go_to: Option<EventId>,
+    layout: Layout,
+    tree_scroll: UniformListScrollHandle,
+    /// Has the keyboard while the reader moves through the tree.
+    tree_focus: FocusHandle,
+    /// How high the reader likes the tree.
+    tree_height: Pixels,
     pane: Pane,
     subscribe: Entity<InputState>,
     sync: SyncState,
     notice: Option<Notice>,
     _subscriptions: Vec<Subscription>,
     tasks: Tasks,
+}
+
+/// How the open thread is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// Every post in full, one after another.
+    AllPosts,
+    /// A line for each post, and the chosen one under them.
+    Tree,
 }
 
 /// What the middle column lists.
@@ -301,6 +328,51 @@ struct OpenThread {
     show_hidden: bool,
     /// The post the thread was opened at, which is marked.
     focus: Option<EventId>,
+    /// The post the tree shows.
+    chosen: EventId,
+}
+
+impl OpenThread {
+    fn row(&self, id: EventId) -> Option<&PostRow> {
+        self.rows.iter().find(|r| r.post.id == id)
+    }
+
+    /// The line `id` is on, unless the reading mode hides it.
+    fn line_of(&self, id: EventId) -> Option<usize> {
+        self.items
+            .borrow()
+            .iter()
+            .position(|item| matches!(item, Item::Post(i) if self.rows[*i].post.id == id))
+    }
+
+    /// The post the reader is at among all the posts: the chosen one while
+    /// it is in view, and otherwise the one at the top.
+    fn post_in_view(&self) -> EventId {
+        let view = self.list.viewport_bounds();
+        let in_view = self
+            .line_of(self.chosen)
+            .and_then(|ix| self.list.bounds_for_item(ix))
+            .is_some_and(|b| b.top() >= view.top() && b.top() < view.bottom());
+        if in_view {
+            return self.chosen;
+        }
+        let top = self.list.logical_scroll_top().item_ix;
+        self.items
+            .borrow()
+            .iter()
+            .skip(top)
+            .find_map(|item| match item {
+                Item::Post(i) => Some(self.rows[*i].post.id),
+                Item::Hidden { .. } => None,
+            })
+            .unwrap_or(self.chosen)
+    }
+
+    /// Whether a post is still new to the reader. The thread isn't read
+    /// from the store again for each post they get to.
+    fn is_new(&self, post: &PostView) -> bool {
+        post.unread && !self.seen.borrow().marked.contains(&post.id)
+    }
 }
 
 /// A line of the open thread.
@@ -348,8 +420,18 @@ struct PostRow {
     post: PostView,
     /// The body as Markdown for the text view, or `None` if deleted.
     markdown: Option<SharedString>,
+    /// The start of what its author wrote, for its line in the tree.
+    snippet: SharedString,
+    /// The subject, where it is not that of the post it answers.
+    new_subject: Option<SharedString>,
     color: Hsla,
     date: SharedString,
+}
+
+/// A post's body, made ready to draw.
+struct Body {
+    markdown: String,
+    snippet: String,
 }
 
 /// Unread posts that have been drawn, waiting to be marked read.
@@ -391,6 +473,10 @@ impl Workspace {
             thread_scroll: UniformListScrollHandle::new(),
             open: None,
             go_to: None,
+            layout: Layout::AllPosts,
+            tree_scroll: UniformListScrollHandle::new(),
+            tree_focus: cx.focus_handle(),
+            tree_height: px(TREE_HEIGHT),
             pane: Pane::Thread,
             subscribe,
             sync: SyncState::default(),
@@ -1176,8 +1262,104 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Show the thread `id` belongs to. When it is the thread already
-    /// open, keep the reading position.
+    /// Show the open thread another way, at the same post.
+    fn set_layout(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout == layout {
+            return;
+        }
+        self.layout = layout;
+        if let Some(open) = &mut self.open {
+            match layout {
+                Layout::Tree => open.chosen = open.post_in_view(),
+                Layout::AllPosts => {
+                    // Marked, to be found where the list can't put it at
+                    // the top.
+                    open.focus = Some(open.chosen);
+                    if let Some(item_ix) = open.line_of(open.chosen) {
+                        open.list.scroll_to(ListOffset {
+                            item_ix,
+                            offset_in_item: px(0.),
+                        });
+                    }
+                }
+            }
+        }
+        self.focus_tree(window, cx);
+        self.chosen_changed(cx);
+        // What was read in the tree is no longer new among all the posts.
+        if let (Layout::AllPosts, Some(open)) = (layout, &self.open) {
+            let id = open.view.id;
+            self.open_thread(id, cx);
+        }
+    }
+
+    /// Give the tree the keyboard, if it is shown.
+    fn focus_tree(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout == Layout::Tree {
+            self.tree_focus.focus(window, cx);
+        }
+    }
+
+    /// Show a post under the tree.
+    fn choose(&mut self, post: EventId, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            open.chosen = post;
+        }
+        self.chosen_changed(cx);
+    }
+
+    /// Show the next post in the tree, or the one before.
+    fn choose_next(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let Some(at) = open.rows.iter().position(|r| r.post.id == open.chosen) else {
+            return;
+        };
+        // By their places in the thread, so that it also works from a post
+        // the reading mode has just hidden.
+        let next = {
+            let items = open.items.borrow();
+            let mut posts = items.iter().filter_map(|item| match item {
+                Item::Post(i) => Some(*i),
+                Item::Hidden { .. } => None,
+            });
+            if forward {
+                posts.find(|i| *i > at)
+            } else {
+                posts.take_while(|i| *i < at).last()
+            }
+        };
+        if let Some(next) = next.map(|i| open.rows[i].post.id) {
+            self.choose(next, cx);
+        }
+    }
+
+    /// Bring the chosen post's line into view and mark the post read, if
+    /// the tree is what is shown.
+    fn chosen_changed(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(open) = &self.open else {
+            return;
+        };
+        if self.layout != Layout::Tree || !matches!(self.pane, Pane::Thread) {
+            return;
+        }
+        if let Some(line) = open.line_of(open.chosen) {
+            self.tree_scroll
+                .scroll_to_item(line, ScrollStrategy::Nearest);
+        }
+        if open.row(open.chosen).is_some_and(|r| open.is_new(&r.post)) {
+            let seen = open.seen.clone();
+            {
+                let mut seen = seen.borrow_mut();
+                seen.marked.insert(open.chosen);
+                seen.pending.push(open.chosen);
+            }
+            self.flush_seen(&seen, cx);
+        }
+    }
+
     /// Open the thread that `post` is in, scrolled to it and with it
     /// marked.
     fn open_at(&mut self, post: EventId, cx: &mut Context<Self>) {
@@ -1186,19 +1368,22 @@ impl Workspace {
         self.open_thread(post, cx);
     }
 
+    /// Show the thread `id` belongs to. When it is the thread already
+    /// open, keep the reading position.
     fn open_thread(&mut self, id: EventId, cx: &mut Context<Self>) {
         self.tasks.thread = Some(self.backend.run(
             cx,
             move |k| async move {
                 let view = k.thread(&id).await?;
                 // Parsing bodies is done here, off the main thread.
-                let bodies: Vec<Option<String>> = view
+                let bodies: Vec<Option<Body>> = view
                     .posts
                     .iter()
                     .map(|p| {
-                        p.body
-                            .as_deref()
-                            .map(|b| text::markdown(b, |pk| mention(p, pk)))
+                        p.body.as_deref().map(|b| Body {
+                            markdown: text::markdown(b, |pk| mention(p, pk)),
+                            snippet: tree::snippet(b, |pk| mention(p, pk)),
+                        })
                     })
                     .collect();
                 Ok::<_, kremvax_client::Error>((view, bodies))
@@ -1210,32 +1395,33 @@ impl Workspace {
         ));
     }
 
-    fn show_thread(
-        &mut self,
-        view: ThreadView,
-        bodies: Vec<Option<String>>,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_thread(&mut self, view: ThreadView, bodies: Vec<Option<Body>>, cx: &mut Context<Self>) {
         let now = Timestamp::now();
         let rows: Vec<PostRow> = view
             .posts
             .iter()
             .cloned()
             .zip(bodies)
-            .map(|(post, md)| PostRow {
-                color: ui::person_color(&post.author.pubkey),
-                date: view::list_time(post.created_at, now).into(),
-                markdown: md.map(SharedString::from),
-                post,
+            .map(|(post, body)| {
+                let (markdown, snippet) = body.map(|b| (b.markdown, b.snippet)).unzip();
+                PostRow {
+                    color: ui::person_color(&post.author.pubkey),
+                    date: view::list_time(post.created_at, now).into(),
+                    markdown: markdown.map(SharedString::from),
+                    snippet: snippet.unwrap_or_default().into(),
+                    new_subject: new_subject(&view, &post),
+                    post,
+                }
             })
             .collect();
-        let (seen, revealed, opened, show_hidden, focus, mut top) = match &self.open {
+        let (seen, revealed, opened, show_hidden, focus, chosen, mut top) = match &self.open {
             Some(old) if old.view.id == view.id => (
                 old.seen.clone(),
                 old.revealed.clone(),
                 old.opened.clone(),
                 old.show_hidden,
                 old.focus,
+                Some(old.chosen).filter(|id| view.posts.iter().any(|p| p.id == *id)),
                 Some(old.list.logical_scroll_top()),
             ),
             _ => (
@@ -1243,6 +1429,7 @@ impl Workspace {
                 Rc::default(),
                 HashSet::new(),
                 false,
+                None,
                 None,
                 None,
             ),
@@ -1261,6 +1448,11 @@ impl Workspace {
                 offset_in_item: px(0.),
             });
         }
+        // The tree opens at the first new post, or at the first of all.
+        let chosen = go_to.or(chosen).unwrap_or_else(|| {
+            let new = view.posts.iter().find(|p| p.unread);
+            new.map_or(view.id, |p| p.id)
+        });
         let list = ListState::new(items.len(), ListAlignment::Top, px(100.));
         // Rows not yet laid out would count as zero height without this.
         list.reset_with_uniform_height(items.len(), px(110.));
@@ -1277,8 +1469,9 @@ impl Workspace {
             opened,
             show_hidden,
             focus: go_to.or(focus),
+            chosen,
         });
-        cx.notify();
+        self.chosen_changed(cx);
     }
 
     /// Mark the unread posts drawn since the last call as read.
@@ -1462,7 +1655,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let subscription = cx.subscribe_in(&compose, window, |this, _, event, _, cx| {
+        let subscription = cx.subscribe_in(&compose, window, |this, _, event, window, cx| {
+            this.focus_tree(window, cx);
             match event {
                 ComposeEvent::Posted(posted) => {
                     this.pane = Pane::Thread;
@@ -2103,8 +2297,9 @@ impl Workspace {
                             .position(|m| *m == mode)
                             .unwrap_or(0),
                     )
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.set_reading_mode(ReadingMode::ALL[*ix], cx)
+                    .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                        this.set_reading_mode(ReadingMode::ALL[*ix], cx);
+                        this.focus_tree(window, cx);
                     }))
                     .child(Tab::new().label("Show"))
                     .child(Tab::new().label("Collapse"))
@@ -2525,7 +2720,10 @@ impl Workspace {
             .when_some(tip, |row, tip| {
                 row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.open_at(id, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_at(id, cx);
+                this.focus_tree(window, cx);
+            }))
             .into_any_element()
     }
 
@@ -2704,7 +2902,8 @@ impl Workspace {
                     .text_color(theme.muted_foreground)
                     .child(view::list_time(t.last_post_at, Timestamp::now())),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus_tree(window, cx);
                 this.pane = Pane::Thread;
                 this.go_to = None;
                 if let Some(open) = &mut this.open {
@@ -2733,7 +2932,37 @@ impl Workspace {
                 .child(ui::hint("Choose a thread to read it.", cx))
                 .into_any_element();
         };
-        let unread = open.view.unread();
+        let unread = match self.layout {
+            Layout::AllPosts => open.view.unread(),
+            // It counts down as the reader gets to each.
+            Layout::Tree => open.rows.iter().filter(|r| open.is_new(&r.post)).count(),
+        };
+        let posts = ui::plural(open.view.posts.len(), "post");
+        let mut counts = match unread {
+            0 => posts,
+            n => format!("{posts}, {n} new"),
+        };
+        let muted = open.view.posts.iter().filter(|p| p.muted).count();
+        if muted > 0 {
+            counts.push_str(&format!(", {muted} from people you muted"));
+        }
+        let hidden = open.view.hidden();
+        if hidden > 0 {
+            counts.push_str(&format!(", {hidden} from people you don't know"));
+        }
+        let layout = TabBar::new("thread-layout")
+            .segmented()
+            .xsmall()
+            .selected_index(match self.layout {
+                Layout::AllPosts => 0,
+                Layout::Tree => 1,
+            })
+            .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                let layout = [Layout::AllPosts, Layout::Tree][*ix];
+                this.set_layout(layout, window, cx)
+            }))
+            .child(Tab::new().label("All posts"))
+            .child(Tab::new().label("Tree"));
         let header = v_flex()
             .px_4()
             .py_3()
@@ -2747,37 +2976,35 @@ impl Workspace {
                     .font_weight(FontWeight::BOLD)
                     .child(open.view.subject.clone()),
             )
-            .child(ui::hint(
-                {
-                    let mut counts = match unread {
-                        0 => ui::plural(open.view.posts.len(), "post"),
-                        n => format!("{}, {n} new", ui::plural(open.view.posts.len(), "post")),
-                    };
-                    let muted = open.view.posts.iter().filter(|p| p.muted).count();
-                    if muted > 0 {
-                        counts.push_str(&format!(", {muted} from people you muted"));
-                    }
-                    let hidden = open.view.hidden();
-                    if hidden > 0 {
-                        counts.push_str(&format!(", {hidden} from people you don't know"));
-                    }
-                    counts
-                },
-                cx,
-            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(ui::hint(counts, cx).flex_1().min_w_0())
+                    .child(div().flex_none().child(layout)),
+            )
             .children(self.render_thread_muted(&open.view, cx))
             .children(self.render_thread_hidden(open, cx));
+        let posts = match self.layout {
+            Layout::AllPosts => self.render_all_posts(open, cx),
+            Layout::Tree => self.render_tree(open, cx),
+        };
 
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(div().flex_1().min_h_0().child(posts))
+            .into_any_element()
+    }
+
+    /// Every post in the open thread, in full.
+    fn render_all_posts(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
         let rows = open.rows.clone();
         let items = open.items.clone();
         let seen = open.seen.clone();
         let revealed = open.revealed.clone();
         let focus = open.focus;
-        let thread = ThreadContext {
-            id: open.view.id,
-            subject: open.view.subject.clone(),
-            muted: open.view.muted,
-        };
+        let thread = ThreadContext::new(&open.view);
         let workspace = cx.entity().downgrade();
         let posts = list(open.list.clone(), move |ix, window, cx| {
             let Some(item) = items.borrow().get(ix).cloned() else {
@@ -2808,16 +3035,235 @@ impl Workspace {
                 &thread,
                 shown,
                 focus == Some(row.post.id),
+                row.post.depth,
                 &workspace,
                 cx,
             )
         });
+        posts.size_full().into_any_element()
+    }
 
-        v_flex()
+    /// A line for each post in the open thread, over the chosen post.
+    fn render_tree(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
+        let depths: Vec<usize> = open
+            .items
+            .borrow()
+            .iter()
+            .map(|item| match item {
+                Item::Post(i) => open.rows[*i].post.depth,
+                Item::Hidden { depth, .. } => *depth,
+            })
+            .collect();
+        let guides = tree::guides(&depths);
+        let lines = uniform_list(
+            "tree",
+            depths.len(),
+            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                range
+                    .filter_map(|ix| this.render_tree_line(ix, guides.get(ix)?, cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.tree_scroll)
+        .size_full();
+
+        let post = open.row(open.chosen).map(|row| {
+            let shown = open.revealed.borrow().contains(&row.post.id);
+            let thread = ThreadContext::new(&open.view);
+            let workspace = cx.entity().downgrade();
+            // Its own id, so that each post starts at its top.
+            div()
+                .id(SharedString::from(format!(
+                    "chosen-{}",
+                    row.post.id.to_hex()
+                )))
+                .size_full()
+                .overflow_y_scroll()
+                .child(render_post(row, &thread, shown, false, 0, &workspace, cx))
+        });
+
+        let needed = px(depths.len() as f32 * tree::ROW + 10.);
+        let height = needed.min(self.tree_height).max(px(TREE_MIN_HEIGHT));
+        let workspace = cx.entity().downgrade();
+        // Each thread has its own divider, as each needs its own height.
+        let panes = v_resizable(SharedString::from(format!(
+            "tree-{}",
+            open.view.id.to_hex()
+        )))
+        .on_resize(move |state, _, cx| {
+            let Some(height) = state.read(cx).sizes().first().copied() else {
+                return;
+            };
+            let _ = workspace.update(cx, |this, _| this.tree_height = height);
+        })
+        .child(
+            resizable_panel()
+                .size(height)
+                .size_range(px(TREE_MIN_HEIGHT)..Pixels::MAX)
+                .child(div().size_full().py_1().child(lines)),
+        )
+        .child(
+            resizable_panel()
+                .size_range(px(POST_MIN_HEIGHT)..Pixels::MAX)
+                .children(post),
+        );
+        div()
+            .id("tree-view")
             .size_full()
-            .child(header)
-            .child(div().flex_1().min_h_0().child(posts.size_full()))
+            .track_focus(&self.tree_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let forward = match event.keystroke.key.as_str() {
+                    "down" => true,
+                    "up" => false,
+                    _ => return,
+                };
+                this.choose_next(forward, cx);
+                cx.stop_propagation();
+            }))
+            .child(panes)
             .into_any_element()
+    }
+
+    /// A line of the tree: who wrote a post, a changed subject, how it
+    /// starts and when, or how many posts the reading mode hides there.
+    fn render_tree_line(
+        &self,
+        ix: usize,
+        guides: &[Guide],
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let open = self.open.as_ref()?;
+        let item = open.items.borrow().get(ix).cloned()?;
+        let line = h_flex()
+            .id(("tree-line", ix))
+            .w_full()
+            .h(px(tree::ROW))
+            .px_3()
+            .gap_2()
+            .items_center()
+            .text_sm()
+            .cursor_pointer();
+        let mark = div().flex_none().w(px(10.)).text_color(theme.primary);
+        let row = match item {
+            Item::Post(i) => &open.rows[i],
+            Item::Hidden {
+                posts, open: shown, ..
+            } => {
+                let first = open.rows[posts[0]].post.id;
+                let what = match posts.len() {
+                    1 => "1 post from someone you don't know".to_string(),
+                    n => format!("{n} posts from people you don't know"),
+                };
+                return Some(
+                    line.text_color(theme.muted_foreground)
+                        .hover(|line| line.bg(theme.list_hover))
+                        .child(mark)
+                        .child(tree::draw(guides, cx))
+                        .child(Icon::new(IconName::EyeOff).xsmall().flex_shrink_0())
+                        .child(div().flex_1().min_w_0().truncate().italic().child(what))
+                        .child(div().flex_none().text_color(theme.link).child(if shown {
+                            "Hide"
+                        } else {
+                            "Show"
+                        }))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_hidden_line(first, cx)),
+                        )
+                        .into_any_element(),
+                );
+            }
+        };
+        let post = &row.post;
+        let id = post.id;
+        let chosen = id == open.chosen;
+        let new = open.is_new(post);
+        let quiet = post.muted || post.hidden;
+        let snippet = match () {
+            _ if post.muted => "muted".into(),
+            _ if post.deleted() => "deleted by its author".into(),
+            _ => row.snippet.clone(),
+        };
+        Some(
+            line.when(chosen, |line| line.bg(theme.list_active))
+                .when(!chosen, |line| line.hover(|line| line.bg(theme.list_hover)))
+                .child(mark.child(if new { "●" } else { "" }))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_1()
+                        .items_center()
+                        .child(tree::draw(guides, cx))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(150.))
+                                .truncate()
+                                .text_color(if quiet {
+                                    theme.muted_foreground
+                                } else {
+                                    row.color
+                                })
+                                .when(new, |name| name.font_weight(FontWeight::BOLD))
+                                .child(post.author.name.clone()),
+                        )
+                        .when(post.author.trusted, |name| {
+                            name.child(
+                                Icon::new(IconName::Check)
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .text_color(theme.success),
+                            )
+                        })
+                        .when(post.author.distrusted, |name| {
+                            name.child(
+                                Icon::new(IconName::Ban)
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .text_color(theme.danger),
+                            )
+                        })
+                        .when(post.author.shares_trusted_name, |name| {
+                            name.child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .text_color(theme.warning),
+                            )
+                        }),
+                )
+                .children(row.new_subject.clone().map(|subject| {
+                    div()
+                        .flex_shrink_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(subject)
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .when(post.muted || post.deleted(), |text| text.italic())
+                        .child(snippet),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(row.date.clone()),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus_tree(window, cx);
+                    this.choose(id, cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     /// What the reading mode hides in the open thread, with a button that
@@ -3132,7 +3578,28 @@ struct ThreadContext {
     muted: Option<Muted>,
 }
 
-/// One post in the thread: guide lines for its depth, then who wrote it
+impl ThreadContext {
+    fn new(view: &ThreadView) -> Self {
+        Self {
+            id: view.id,
+            subject: view.subject.clone(),
+            muted: view.muted,
+        }
+    }
+}
+
+/// A post's subject for its line in the tree, where it is not that of the
+/// post it answers.
+fn new_subject(view: &ThreadView, post: &PostView) -> Option<SharedString> {
+    let parent = view.posts.iter().find(|p| Some(p.id) == post.parent)?;
+    if post.deleted() || post.changed_subject == parent.changed_subject {
+        return None;
+    }
+    let subject = post.changed_subject.as_deref().unwrap_or(&view.subject);
+    Some(tree::new_subject(subject).to_string().into())
+}
+
+/// One post in the thread: guide lines for its `depth`, then who wrote it
 /// and when, then its text. A muted person's post is a one-line stub
 /// unless `shown`. The post the thread was opened at is `marked`.
 fn render_post(
@@ -3140,6 +3607,7 @@ fn render_post(
     thread: &ThreadContext,
     shown: bool,
     marked: bool,
+    depth: usize,
     workspace: &WeakEntity<Workspace>,
     cx: &mut App,
 ) -> AnyElement {
@@ -3294,7 +3762,7 @@ fn render_post(
         .child(h_flex().gap_2().items_start().child(meta).child(buttons))
         .child(body);
 
-    indented(post.depth, content, cx).into_any_element()
+    indented(depth, content, cx).into_any_element()
 }
 
 /// A post's likes: a heart that likes the post or takes that back, filled
