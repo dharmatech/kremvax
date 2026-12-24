@@ -441,8 +441,9 @@ async fn a_front_end_reads_one_post_at_a_time() {
     }
     let npub = |home: &Path| ok(home, &["whoami"])["npub"].as_str().unwrap().to_string();
 
-    // nooga's post starts with an é, one character in two bytes. Each
-    // answers the other, quoting everything, as a draft does.
+    // nooga's post starts with an é, one character in two bytes. Each post
+    // answers the one before, so that their order doesn't depend on the
+    // clock, and the first replies quote everything, as a draft does.
     let write = |home: &Path, args: &[&str], draft: &str| {
         let (code, posted) = kremvax(home, &[args, &["--file", "-"]].concat(), draft);
         assert_eq!(code, 0, "{posted}");
@@ -466,13 +467,13 @@ async fn a_front_end_reads_one_post_at_a_time() {
     let third = answer(&nooga, &second, &words);
     let fourth = write(
         &nooga,
-        &["reply", &second],
+        &["reply", &third],
         "Subject: Green screens (was: Terminals)\n\nWhy green?\n",
     );
 
-    // Kay's sync says how many posts there are to read, and not that
-    // nooga changed their profile too.
-    ok(&nooga, &["profile", "set", "--about", "Terminals."]);
+    // Kay's sync says how many posts there are to read, and doesn't count
+    // nooga's like among them.
+    ok(&nooga, &["like", &second]);
     ok(&nooga, &["sync"]);
     let sync = ok(&kay, &["sync"]);
     assert_eq!(
