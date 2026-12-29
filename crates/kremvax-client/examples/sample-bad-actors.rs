@@ -41,7 +41,7 @@
 //!
 //! Usage: cargo run -p kremvax-client --example sample-bad-actors -- SCENARIO [RELAY] [--copy PERSON] [--post ID]
 //! (default ws://127.0.0.1:7777, as started by the local-relay example).
-//! For `spammer` and `impersonator`, run the sample-groups example first,
+//! For `spammer` and `impersonator`, run the sample-showcase example first,
 //! so there are threads to spam and people to copy; `chain` and
 //! `bad-vouch` bring their own, and `flood` replies in whatever threads
 //! it finds.
@@ -109,6 +109,10 @@ fn option(args: &mut Vec<String>, name: &str) -> Option<String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let copy = option(&mut args, "--copy");
     let post = option(&mut args, "--post");
     let (scenario, relay) = match args.as_slice() {
@@ -499,7 +503,7 @@ async fn impersonator(
                 Some((pk, _)) => *pk,
                 None => {
                     return Err(format!(
-                        "nobody with a profile has posted on {url}; run the sample-groups example first"
+                        "nobody with a profile has posted on {url}; run sample-showcase first"
                     )
                     .into());
                 }
@@ -681,7 +685,7 @@ async fn spammer(client: &Client, url: &RelayUrl) -> Result<(), Box<dyn std::err
         roots.len()
     );
     if roots.is_empty() {
-        println!("There were no threads to reply to; run the sample-groups example first.");
+        println!("There were no threads to reply to; run sample-showcase first.");
     }
     println!();
     println!("Sync, look around, then mute them:");

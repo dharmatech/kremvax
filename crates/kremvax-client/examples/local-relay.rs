@@ -9,11 +9,30 @@
 
 use nostr_sdk::prelude::*;
 
+const USAGE: &str = "\
+usage: local-relay [PORT]
+
+Runs a relay on this machine, for trying Kremvax without posting to public
+relays. Only programs on this machine can reach it. Posts are kept in
+memory, and are gone when it stops: press Ctrl-C to stop it.
+
+PORT defaults to 7777, for a relay at ws://127.0.0.1:7777.";
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let port: u16 = match std::env::args().nth(1) {
-        Some(p) => p.parse()?,
-        None => 7777,
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let port = match args.as_slice() {
+        [] => Some(7777),
+        [p] => p.parse::<u16>().ok(),
+        _ => None,
+    };
+    let Some(port) = port else {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
     };
     let relay = LocalRelay::builder()
         .port(port)
