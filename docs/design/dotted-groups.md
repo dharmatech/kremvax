@@ -1,6 +1,6 @@
 # Groups with a dot
 
-Date: 2026-12-29. Status: on trial, on the branch `dotted-groups`.
+Date: 2026-12-29. Status: decided and built, after a trial by hand.
 
 Browse shows only groups with a dot in the name, such as
 `comp.lang.lisp`. One-word groups, such as `asknostr`, are the hashtags of
