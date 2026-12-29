@@ -278,11 +278,11 @@ pub struct BrowseList {
     /// Posts written in this many days count as recent.
     pub recent_days: u64,
     /// Groups with Kremvax posts (posts with index tags, spec 4.3),
-    /// subscribed groups with no posts yet, and the branches above them.
+    /// subscribed groups, and the branches above them. Each has a dot in its
+    /// name: a top-level name is only a branch here, whatever is posted to
+    /// it from other Nostr clients.
     pub groups: Vec<GroupNode>,
-    /// Groups with posts only from other Nostr clients.
-    pub other_clients: Vec<GroupNode>,
-    /// The groups you subscribe to.
+    /// The groups you subscribe to, those with a top-level name included.
     pub subscribed: BTreeSet<GroupName>,
     /// The reading mode the counts below were made for.
     pub mode: ReadingMode,
@@ -295,19 +295,19 @@ pub struct BrowseList {
 }
 
 impl BrowseList {
-    /// The node for `group`, and whether it is among the other clients'
-    /// groups. Looks in [`Self::groups`] first: a name can be a branch in
-    /// both trees.
-    pub fn find(&self, group: &GroupName) -> Option<(&GroupNode, bool)> {
+    /// The node for `group`.
+    pub fn find(&self, group: &GroupName) -> Option<&GroupNode> {
         kremvax_core::hierarchy::find(&self.groups, group)
-            .map(|n| (n, false))
-            .or_else(|| {
-                kremvax_core::hierarchy::find(&self.other_clients, group).map(|n| (n, true))
-            })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.groups.is_empty() && self.other_clients.is_empty()
+        self.groups.is_empty()
+    }
+
+    /// Whether `node` is a group the user subscribes to. False for a
+    /// top-level name: its line stands for the groups under it.
+    pub fn follows(&self, node: &GroupNode) -> bool {
+        node.own.is_some() && self.subscribed.contains(&node.group)
     }
 
     /// How many posts the reading mode hides in `node` and every group

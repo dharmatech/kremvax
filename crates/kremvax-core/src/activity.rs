@@ -25,7 +25,8 @@ pub struct Activity {
     /// When the newest post was written. `None` when there are no posts.
     pub last_post_at: Option<Timestamp>,
     /// Some post in the group carries index tags (see [`index_group`]).
-    /// Kremvax writes them; other clients don't.
+    /// Kremvax writes them; other clients don't. Never set for a top-level
+    /// name, whose one index tag is the hashtag other clients write too.
     pub indexed: bool,
 }
 
@@ -113,7 +114,7 @@ pub fn activity<'a>(
             continue;
         };
         let recent = event.created_at >= recent;
-        let indexed = index_group(event).as_ref() == Some(&group);
+        let indexed = !group.is_top_level() && index_group(event).as_ref() == Some(&group);
         let a = out.entry(group).or_default();
         if matches!(post, Post::Thread { .. }) {
             a.threads += 1;
@@ -272,14 +273,28 @@ mod tests {
         assert_eq!(groups[&name("xmr")].posts, 2);
         assert_eq!(groups[&name("xmr")].threads, 1);
 
-        // A Kremvax reply derives index tags from the group, so the group
-        // now has a Kremvax post in it.
+        // A thread whose only hashtag is the group's own name has the same
+        // `t` tags as a Kremvax post there, and so does a Kremvax reply. In
+        // a group with one word, they say nothing.
+        let siamstr = foreign_thread("siamstr", &["siamstr"], &keys, 100);
         let answer = at(
             reply(&asknostr, &asknostr, "z", None, None).unwrap(),
             &keys,
             300,
         );
-        let groups = activity([&asknostr, &answer], Timestamp::from(0));
-        assert!(groups[&name("asknostr")].indexed);
+        assert_eq!(index_group(&siamstr), Some(name("siamstr")));
+        assert_eq!(index_group(&answer), Some(name("asknostr")));
+        let groups = activity([&siamstr, &asknostr, &answer], Timestamp::from(0));
+        assert!(!groups[&name("siamstr")].indexed);
+        assert!(!groups[&name("asknostr")].indexed);
+
+        // A name with a dot is Kremvax's once a post there has exactly the
+        // group's index tags.
+        let some = foreign_thread("comp.lang", &["comp.lang"], &keys, 100);
+        let groups = activity([&some], Timestamp::from(0));
+        assert!(!groups[&name("comp.lang")].indexed);
+        let all = foreign_thread("comp.lang", &["comp", "comp.lang"], &keys, 100);
+        let groups = activity([&some, &all], Timestamp::from(0));
+        assert!(groups[&name("comp.lang")].indexed);
     }
 }

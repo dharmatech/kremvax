@@ -17,7 +17,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, ThemeStyled as _, h_flex, v_
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
-    Author, Draft, EventId, GroupName, Posted, PublicKey, ReplyDefaults, text, view,
+    Author, Draft, EventId, GroupName, Posted, PublicKey, ReplyDefaults, compose, text, view,
 };
 
 use crate::backend::Backend;
@@ -67,24 +67,27 @@ const MATCHES_GAP: Pixels = px(4.);
 impl EventEmitter<ComposeEvent> for Compose {}
 
 impl Compose {
-    /// A new thread, in `group` if given.
+    /// A new thread, in `group` if given. When a new thread can't go there,
+    /// the form says so at once, not when the post is written.
     pub fn thread(
         backend: Backend,
         group: Option<&GroupName>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let this = Self::new(backend, ComposeKind::Thread, window, cx);
-        let focus = match group {
-            Some(g) => {
-                let g = g.to_string();
-                this.group
-                    .update(cx, |input, cx| input.set_value(g, window, cx));
-                &this.subject
-            }
-            None => &this.group,
+        let mut this = Self::new(backend, ComposeKind::Thread, window, cx);
+        let refused = group.and_then(|g| compose::check_group(g).err());
+        if let Some(g) = group {
+            let g = g.to_string();
+            this.group
+                .update(cx, |input, cx| input.set_value(g, window, cx));
+        }
+        let focus = match (group, &refused) {
+            (Some(_), None) => &this.subject,
+            _ => &this.group,
         };
         focus.update(cx, |input, cx| input.focus(window, cx));
+        this.error = refused.map(|e| ui::sentence(&e.to_string()));
         this
     }
 
@@ -581,7 +584,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
     use kremvax_client::nostr_sdk::prelude::{MockRelay, PublicKey, ToBech32 as _};
-    use kremvax_client::{EventId, Kremvax, Paths, ProfileUpdate, ReplyDefaults};
+    use kremvax_client::{EventId, GroupName, Kremvax, Paths, ProfileUpdate, ReplyDefaults};
     use tempfile::TempDir;
 
     use super::Compose;
@@ -723,6 +726,34 @@ mod tests {
 
     fn link(pubkey: &PublicKey) -> String {
         format!("nostr:{}", pubkey.to_bech32().unwrap())
+    }
+
+    /// Someone reading `asknostr`, a hashtag of other clients, presses New
+    /// thread: the form says why not at once, over a group to change.
+    #[gpui_kit::test]
+    fn a_new_thread_from_a_top_level_name_says_it_needs_a_group(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let you = runtime()
+            .block_on(Kremvax::init(Paths::in_dir(dir.path()), &[]))
+            .unwrap();
+        let backend = Backend::from(you);
+        cx.update(gpui_kit::init);
+        for (name, refused) in [("asknostr", true), ("nostr.relays", false)] {
+            let group = GroupName::parse(name).unwrap();
+            let backend = backend.clone();
+            let mut form = None;
+            cx.add_window(|window, cx| {
+                let view = cx.new(|cx| Compose::thread(backend, Some(&group), window, cx));
+                form = Some(view.clone());
+                Root::new(view, window, cx)
+            });
+            form.unwrap().read_with(cx, |form, cx| {
+                assert_eq!(form.group.read(cx).value(), name);
+                assert_eq!(form.error.is_some(), refused, "{:?}", form.error);
+                assert!(form.error.iter().all(|e| e.contains("such as comp.")));
+            });
+        }
     }
 
     #[gpui_kit::test]

@@ -90,6 +90,14 @@ impl GroupName {
             .map(|(parent, _)| Self(parent.to_string()))
     }
 
+    /// Whether this is a top-level name: one word, such as `comp`. In
+    /// Kremvax those are only headings for the groups under them; in other
+    /// Nostr clients each is a group of its own, the hashtag `#comp` (spec
+    /// section 3.3).
+    pub fn is_top_level(&self) -> bool {
+        !self.0.contains('.')
+    }
+
     /// Whether this group is `prefix` or a group under it: `comp.lang.lisp`
     /// is within `comp` and `comp.lang`, but not within `com`.
     pub fn is_within(&self, prefix: &GroupName) -> bool {
@@ -201,6 +209,9 @@ mod tests {
         assert_eq!(names, ["comp", "comp.lang", "comp.lang.lisp"]);
         assert_eq!(g.parent().unwrap().as_str(), "comp.lang");
         assert_eq!(GroupName::parse("comp").unwrap().parent(), None);
+        assert!(!g.is_top_level());
+        assert!(!g.parent().unwrap().is_top_level());
+        assert!(g.top().is_top_level());
         assert_eq!(g.top().as_str(), "comp");
         assert_eq!(g.parent().unwrap().parent().unwrap().top().as_str(), "comp");
     }

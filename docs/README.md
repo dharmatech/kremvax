@@ -34,6 +34,8 @@ that have since changed.
 - [Likes](likes.md)
 - [Completing @mentions](mention-completion.md)
 - [Seeing a thread as a tree](thread-tree.md)
+- [Groups with a dot](design/dotted-groups.md): why Browse leaves out
+  one-word groups such as `asknostr`
 - [JSON for the next three features of the Emacs
   client](design/json-for-emacs.md)
 - [Testing against real relays](relay-testing.md)

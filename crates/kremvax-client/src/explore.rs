@@ -19,7 +19,14 @@
 //! That has no natural bound, so it looks back 30 days and takes at most
 //! 2,000 posts from each relay. Kremvax replies point at their thread
 //! (`K` is `1111`), so they don't match; to count them, the scan then
-//! asks for everything under each top-level name that has Kremvax posts.
+//! asks for everything under each top-level name with Kremvax posts under
+//! it.
+//!
+//! In Kremvax a top-level name, one word such as `nostr`, is only a
+//! heading. In other Nostr clients it is a hashtag, with posts of its own.
+//! No query leaves those out, so a scan receives them and drops them,
+//! unless the user follows the group, and Browse never shows them
+//! (`docs/design/dotted-groups.md` has why).
 //!
 //! Positions are kept per relay and filter, as for sync: `t:comp` for the
 //! first query, `threads #comp` (shared with sync, since it is the same
@@ -31,7 +38,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
-use kremvax_core::{Activity, GroupName, Post, classify, index_group};
+use kremvax_core::{GroupName, Post, classify, index_group};
 use nostr_sdk::prelude::*;
 
 use crate::Kremvax;
@@ -85,6 +92,13 @@ impl ScanReport {
     }
 }
 
+/// Whether a scan keeps posts in `group`, given the groups the user
+/// follows. A name with a dot is a group anyone can come across; a
+/// top-level name is one only for those who follow it.
+pub(crate) fn keeps(group: &GroupName, followed: &HashSet<GroupName>) -> bool {
+    !group.is_top_level() || followed.contains(group)
+}
+
 /// One query of a scan, with its position key and first window.
 struct Query {
     key: String,
@@ -131,8 +145,9 @@ impl Kremvax {
     }
 
     /// Fetch posts under `prefix`, or in every group when `prefix` is
-    /// `None`, from every configured relay, and store them. Publishes
-    /// nothing: the outbox waits for the next sync.
+    /// `None`, from every configured relay, and store them, but for those
+    /// in a top-level name the user doesn't follow. Publishes nothing: the
+    /// outbox waits for the next sync.
     pub async fn scan_with(
         &self,
         prefix: Option<&GroupName>,
@@ -159,8 +174,9 @@ impl Kremvax {
             timeout: opts.timeout,
             ..SyncOptions::default()
         };
+        let followed: HashSet<GroupName> = self.subscriptions()?.into_iter().collect();
         // Replies stored by earlier scans whose thread had not arrived.
-        let orphans = self.orphans(prefix).await?;
+        let orphans = self.orphans(prefix, &followed).await?;
         let mut found = Found::default();
         let mut run = Run {
             kremvax: self,
@@ -168,18 +184,25 @@ impl Kremvax {
             opts: &sync_opts,
             relays: &mut report.relays,
             found: &mut found,
+            followed: &followed,
         };
         let prefixes = match prefix {
             Some(p) => {
-                run.queries(&[Query::under(p, opts), Query::threads_in(p, opts)])
-                    .await?;
+                let mut queries = vec![Query::under(p, opts)];
+                // Not only a waste where the threads would be dropped: the
+                // query shares its position with sync, so if the user
+                // followed the group later, sync wouldn't ask for them.
+                if keeps(p, &followed) {
+                    queries.push(Query::threads_in(p, opts));
+                }
+                run.queries(&queries).await?;
                 vec![p.clone()]
             }
             None => {
                 report.everything = true;
                 run.queries(&[Query::everything(opts)]).await?;
                 // Kremvax replies don't match the query above: ask under
-                // each top-level name that has Kremvax posts.
+                // each top-level name with Kremvax posts under it.
                 let tops = self.indexed_tops().await?;
                 let queries: Vec<Query> = tops.iter().map(|t| Query::under(t, opts)).collect();
                 run.queries(&queries).await?;
@@ -195,8 +218,13 @@ impl Kremvax {
     }
 
     /// Stored replies under `prefix` (or anywhere) whose thread, or for a
-    /// strict NIP-22 reply whose parent, is not stored.
-    async fn orphans(&self, prefix: Option<&GroupName>) -> Result<Vec<Event>> {
+    /// strict NIP-22 reply whose parent, is not stored. Not those in a
+    /// group whose posts the scan would drop.
+    async fn orphans(
+        &self,
+        prefix: Option<&GroupName>,
+        followed: &HashSet<GroupName>,
+    ) -> Result<Vec<Event>> {
         let events = self.store.comments().await?;
         let stored: HashSet<EventId> = events.iter().map(|e| e.id).collect();
         Ok(events
@@ -208,13 +236,16 @@ impl Kremvax {
                     _ => return false,
                 };
                 !stored.contains(&target)
-                    && prefix.is_none_or(|p| group.is_some_and(|g| g.is_within(p)))
+                    && match group {
+                        Some(g) => keeps(&g, followed) && prefix.is_none_or(|p| g.is_within(p)),
+                        None => prefix.is_none(),
+                    }
             })
             .cloned()
             .collect())
     }
 
-    /// The top-level names of groups with Kremvax posts stored.
+    /// The top-level names above the groups with Kremvax posts stored.
     async fn indexed_tops(&self) -> Result<Vec<GroupName>> {
         let events = self.store.comments().await?;
         let tops: BTreeSet<GroupName> = kremvax_core::activity(&events, Timestamp::now())
@@ -234,11 +265,12 @@ impl Kremvax {
     /// all the same, and also in [`BrowseList::unknown`]: Browse is for
     /// finding groups, and in a new group everyone is unknown.
     ///
-    /// Groups go in [`BrowseList::groups`] when any of their posts carries
-    /// index tags, which Kremvax writes; otherwise in
-    /// [`BrowseList::other_clients`]. Subscribed groups with no posts yet
-    /// are in `groups`, and so is a group from other clients that is a
-    /// branch above Kremvax groups. With a prefix, each tree is the
+    /// A top-level name is only ever a heading here, even one the user
+    /// subscribes to: posts in the group of that name, which come from other
+    /// Nostr clients, are neither shown nor counted. A group with a dot in
+    /// its name is listed when any of its posts carries index tags, which
+    /// Kremvax writes, when the user subscribes to it, and when it is a
+    /// branch above a group that is listed. With a prefix, the tree is the
     /// prefix's branch, if it has one.
     pub async fn browse(&self, prefix: Option<&GroupName>, recent_days: u64) -> Result<BrowseList> {
         let recent = back(Timestamp::now(), recent_days.saturating_mul(DAY));
@@ -257,38 +289,29 @@ impl Kremvax {
         for group in &subscribed {
             activity.entry(group.clone()).or_default();
         }
-        activity.retain(|group, _| prefix.is_none_or(|p| group.is_within(p)));
+        let listed: BTreeSet<GroupName> = activity
+            .iter()
+            .filter(|(group, a)| a.indexed || subscribed.contains(group))
+            .flat_map(|(group, _)| group.lineage())
+            .collect();
+        activity.retain(|group, _| {
+            !group.is_top_level()
+                && listed.contains(group)
+                && prefix.is_none_or(|p| group.is_within(p))
+        });
         unknown.retain(|group, _| activity.contains_key(group));
 
-        let mut kremvax: BTreeSet<GroupName> = activity
-            .iter()
-            .filter(|(_, a)| a.indexed || a.posts == 0)
-            .map(|(group, _)| group.clone())
-            .collect();
-        let branches: Vec<GroupName> = kremvax
-            .iter()
-            .flat_map(|g| g.lineage())
-            .filter(|g| activity.contains_key(g))
-            .collect();
-        kremvax.extend(branches);
-        let (groups, other_clients): (Vec<_>, Vec<_>) = activity
-            .into_iter()
-            .partition(|(group, _)| kremvax.contains(group));
-
-        let branch = |groups: Vec<(GroupName, Activity)>| {
-            let tree = kremvax_core::hierarchy(groups);
-            match prefix {
-                Some(p) => kremvax_core::hierarchy::find(&tree, p)
-                    .cloned()
-                    .into_iter()
-                    .collect(),
-                None => tree,
-            }
+        let tree = kremvax_core::hierarchy(activity);
+        let groups = match prefix {
+            Some(p) => kremvax_core::hierarchy::find(&tree, p)
+                .cloned()
+                .into_iter()
+                .collect(),
+            None => tree,
         };
         Ok(BrowseList {
             recent_days,
-            groups: branch(groups),
-            other_clients: branch(other_clients),
+            groups,
             subscribed,
             mode,
             unknown,
@@ -303,6 +326,8 @@ struct Run<'a> {
     opts: &'a SyncOptions,
     relays: &'a mut [RelayReport],
     found: &'a mut Found,
+    /// The groups the user follows.
+    followed: &'a HashSet<GroupName>,
 }
 
 impl Run<'_> {
@@ -316,6 +341,7 @@ impl Run<'_> {
                 opts: self.opts,
                 report: relay_report,
                 found: self.found,
+                followed: Some(self.followed),
             };
             for query in queries {
                 scan_query(&mut pass, query).await?;
@@ -336,6 +362,7 @@ impl Run<'_> {
                 opts: self.opts,
                 report: relay_report,
                 found: self.found,
+                followed: Some(self.followed),
             };
             pass.fetch_missing(replies.to_vec()).await?;
         }
@@ -355,9 +382,17 @@ async fn scan_query(pass: &mut RelayPass<'_>, query: &Query) -> Result<()> {
         .fetch_up_to(query.filter.clone().since(since), query.limit)
         .await;
     pass.report.capped |= capped;
-    let got = pass.accept(events).await?;
-    if let (true, Some(newest)) = (complete, got.newest) {
+    // Whether a reply is kept depends on the group of its thread, so its
+    // thread comes first: from among these events, or fetched by id.
+    let (replies, others): (Vec<Event>, Vec<Event>) = events
+        .into_iter()
+        .partition(|e| matches!(classify(e), Some(Post::Reply { .. })));
+    let others = pass.accept(others).await?;
+    pass.fetch_missing(others.new_events).await?;
+    pass.fetch_missing(replies.clone()).await?;
+    let replies = pass.accept(replies).await?;
+    if let (true, Some(newest)) = (complete, others.newest.max(replies.newest)) {
         state.advance_position(pass.url, &query.key, newest)?;
     }
-    pass.fetch_missing(got.new_events).await
+    Ok(())
 }

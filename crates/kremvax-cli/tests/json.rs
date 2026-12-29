@@ -573,3 +573,54 @@ async fn a_front_end_reads_one_post_at_a_time() {
     assert_eq!(unread(&["show", &first]).iter().filter(|u| **u).count(), 2);
     assert!(!unread(&peek).contains(&true));
 }
+
+/// One-word groups are other Nostr clients' hashtags: Browse leaves them
+/// out, and new threads don't go there.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_word_groups_are_not_in_browse_nor_for_new_threads() {
+    let relay = MockRelay::run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let hashtag = [["I", "#siamstr"], ["K", "#"], ["t", "siamstr"]].map(|t| Tag::parse(t).unwrap());
+    let theirs = EventBuilder::new(Kind::Comment, "Good morning #siamstr")
+        .tags(hashtag)
+        .finalize(&Keys::generate())
+        .unwrap();
+    relay.add_event(theirs.clone()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let alice = dir.path().join("alice");
+    ok(&alice, &["init", "--relay", &url]);
+
+    // Refused before anything is written, and when the draft names one.
+    for args in [
+        &["post", "emacs", "--draft"][..],
+        &["post", "emacs", "--file", "-"],
+    ] {
+        let e = err(&alice, args, 1);
+        assert_eq!(e["kind"], "draft");
+        let message = e["message"].as_str().unwrap();
+        assert!(message.contains("\"emacs\" is a top-level name"));
+        assert!(message.contains("such as comp.editors.emacs"));
+    }
+    let draft = "Group: emacs\nSubject: Hi\n\nBody\n";
+    let (code, v) = kremvax(&alice, &["post", "--file", "-"], draft);
+    assert_eq!((code, &v["error"]["kind"]), (1, &json!("draft")));
+
+    let v = ok(&alice, &["browse", "--scan"]);
+    assert_eq!(v["scan"]["prefixes"], json!([]));
+    assert_eq!(v["scan"]["relays"][0]["received"], 1);
+    assert_eq!(v["scan"]["relays"][0]["new"], 0);
+    assert_eq!(v["groups"], json!([]));
+    assert_eq!(v["other_clients"], json!([]), "still there, always empty");
+    assert_eq!(err(&alice, &["browse", "--other"], 2)["kind"], "usage");
+
+    // Followed by name, it can be read, and is still not in Browse.
+    ok(&alice, &["subscribe", "siamstr"]);
+    ok(&alice, &["sync"]);
+    let threads = ok(&alice, &["threads", "siamstr"]);
+    assert_eq!(threads["threads"][0]["id"], theirs.id.to_hex());
+    let v = ok(&alice, &["browse"]);
+    assert_eq!(
+        (&v["groups"], &v["subscribed"]),
+        (&json!([]), &json!(["siamstr"]))
+    );
+}

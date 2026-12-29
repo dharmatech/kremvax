@@ -1,8 +1,9 @@
 //! Fill a relay on your own machine with sample groups, for trying
 //! Browse without public relays: Kremvax groups at several levels, a few
-//! hashtag groups written the way Amethyst writes them, and a comment on
-//! a note that shares a hashtag with a group. Posts are dated over the
-//! last two months, from five made-up people with profiles.
+//! hashtag groups written the way Amethyst writes them, which Browse
+//! leaves out, and a comment on a note that shares a hashtag with a group.
+//! Posts are dated over the last two months, from five made-up people with
+//! profiles.
 //!
 //! It only publishes to a relay on this machine (localhost, 127.0.0.1 or
 //! [::1]), and refuses any other.
@@ -215,7 +216,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         about, about1, relays, bach, lean, lean1, test,
     ]);
 
-    // Hashtag groups from other clients.
+    // Hashtag groups from other clients: one word each, so not in Browse.
     let ask = hashtag_thread(
         "asknostr",
         "What client do you use for long reads?",
@@ -246,7 +247,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         3 * DAY,
     );
     let siam = hashtag_thread("siamstr", "สวัสดีครับ", &[], ada, 35 * DAY);
-    events.extend([ask, ask1, ask2, food, xmr, siam]);
+    // The only hashtag is the group's own name, so the `t` tags are those a
+    // Kremvax post there would have. A post like this once put siamstr
+    // among the Kremvax groups in Browse.
+    let siam2 = hashtag_thread(
+        "siamstr",
+        "Good morning from Chiang Mai #siamstr",
+        &["siamstr"],
+        grace,
+        4 * DAY,
+    );
+    // In a top-level name with Kremvax groups under it.
+    let gm = hashtag_thread("nostr", "GM #nostr", &["nostr"], nik, DAY);
+    events.extend([ask, ask1, ask2, food, xmr, siam, siam2, gm]);
 
     // A comment on a note, sharing the hashtag `nostr` with a hierarchy.
     let note = aged(EventBuilder::new(Kind::TextNote, "gm #nostr"), ken, 2 * DAY);

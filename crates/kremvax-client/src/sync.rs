@@ -62,10 +62,11 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use kremvax_core::{GroupName, Post, classify, liked, reaction_target};
+use kremvax_core::{GroupName, Post, classify, index_group, liked, reaction_target};
 use nostr_sdk::prelude::*;
 
 use crate::error::{Error, Result};
+use crate::explore::keeps;
 use crate::replies::root_of;
 use crate::store::{
     CHUNK, deletions_filter, group_filter, profiles_filter, reactions_filter, replies_filter,
@@ -347,6 +348,7 @@ impl Kremvax {
                 opts,
                 report: relay_report,
                 found: &mut found,
+                followed: None,
             };
             pass.fetch_groups(&report.groups).await?;
             pass.fetch_replies_to_me().await?;
@@ -437,6 +439,7 @@ impl Kremvax {
                 opts,
                 report: relay_report,
                 found: &mut ignored,
+                followed: None,
             };
             let mut complete = true;
             for filter in &filters {
@@ -514,6 +517,7 @@ impl Kremvax {
                 opts,
                 report: relay_report,
                 found: &mut ignored,
+                followed: None,
             };
             for filter in &filters {
                 let (events, _) = pass.fetch(filter.clone()).await;
@@ -703,6 +707,8 @@ pub(crate) struct Found {
     pub posts: HashSet<EventId>,
     /// New likes, of anyone's posts.
     pub likes: HashSet<EventId>,
+    /// Posts a scan received and dropped (see [`RelayPass::followed`]).
+    pub dropped: HashSet<EventId>,
 }
 
 /// What [`RelayPass::accept`] kept.
@@ -723,6 +729,10 @@ pub(crate) struct RelayPass<'a> {
     pub report: &'a mut RelayReport,
     /// What this pass and the others store for the first time.
     pub found: &'a mut Found,
+    /// In a scan, the groups the user follows: it drops posts in other
+    /// groups with a top-level name (see [`keeps`]). `None` in a sync,
+    /// which asks only for what the user wants.
+    pub followed: Option<&'a HashSet<GroupName>>,
 }
 
 impl RelayPass<'_> {
@@ -1019,7 +1029,10 @@ impl RelayPass<'_> {
                     Some(Post::LooseReply { parent, .. }) => parent,
                     _ => continue,
                 };
-                if !want.contains(&target) && !self.kremvax.store.has(&target).await? {
+                if !want.contains(&target)
+                    && !self.found.dropped.contains(&target)
+                    && !self.kremvax.store.has(&target).await?
+                {
                     want.push(target);
                 }
             }
@@ -1145,6 +1158,10 @@ impl RelayPass<'_> {
             if !useful {
                 continue;
             }
+            if self.drops(&event).await? {
+                self.found.dropped.insert(event.id);
+                continue;
+            }
             if self.kremvax.store.save(&event).await? {
                 self.report.new += 1;
                 if event.kind == Kind::Comment {
@@ -1163,6 +1180,30 @@ impl RelayPass<'_> {
             }
         }
         Ok(got)
+    }
+
+    /// Whether this is a scan, and `event` a post in a group it doesn't
+    /// keep. A reply is in the group of its thread (spec section 5.4) or,
+    /// while its thread isn't stored, in the one its index tags name.
+    async fn drops(&self, event: &Event) -> Result<bool> {
+        let Some(followed) = self.followed else {
+            return Ok(false);
+        };
+        let group = match classify(event) {
+            Some(Post::Thread { group } | Post::LooseReply { group, .. }) => Some(group),
+            Some(Post::Reply { thread, .. }) => {
+                if self.found.dropped.contains(&thread) {
+                    return Ok(true);
+                }
+                let thread = self.kremvax.store.event(&thread).await?;
+                match thread.as_ref().and_then(classify) {
+                    Some(Post::Thread { group }) => Some(group),
+                    _ => index_group(event),
+                }
+            }
+            None => None,
+        };
+        Ok(group.is_some_and(|g| !keeps(&g, followed)))
     }
 }
 
