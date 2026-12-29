@@ -2,7 +2,8 @@
 # v0.1.0-alpha.17 builds kremvax and kremvax-gui for Linux, tries them on
 # several distributions, packs kremvax-gui as a Flatpak too, and makes a
 # draft release with the files. Nobody sees a draft until it is published
-# by hand on GitHub.
+# by hand on GitHub. The programs that the Emacs client's tour needs go in
+# an archive of their own.
 #
 # A push that changes the packaging builds and tries everything too, but
 # makes no release.
@@ -64,6 +65,19 @@ jobs:
           name: linux
           path: dist
           if-no-files-found: error
+      # In a command of their own: built along with kremvax and kremvax-gui,
+      # they turn on test features in those two.
+      - name: Build the tour's programs
+        run: |
+          cargo build --release --locked -p kremvax-client \
+            --example local-relay --example sample-showcase --example sample-bad-actors
+      - name: Pack the tour's programs
+        run: packaging/linux/package-tour.sh dist-tour
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tour
+          path: dist-tour
+          if-no-files-found: error
 
   try:
     name: Try on ${{ matrix.image }}
@@ -83,6 +97,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tour
+          path: tour
       - name: Start both programs
         env:
           IMAGE: ${{ matrix.image }}
@@ -96,6 +114,29 @@ jobs:
             ./kremvax-gui --version
             ./kremvax --home /tmp/reader init --relay ws://127.0.0.1:7777
             ./kremvax --home /tmp/reader whoami'
+      - name: Take the tour's steps
+        env:
+          IMAGE: ${{ matrix.image }}
+          INSTALL: ${{ matrix.install }}
+        run: |
+          docker run --rm -v "$PWD:/download:ro" -e INSTALL "$IMAGE" sh -euc '
+            sh -c "$INSTALL" >/dev/null 2>&1
+            mkdir /opt/kremvax /opt/tour
+            tar xzf /download/kremvax-*.tar.gz -C /opt/kremvax --strip-components=1
+            tar xzf /download/tour/*.tar.gz -C /opt/tour --strip-components=1
+            export PATH="/opt/kremvax:/opt/tour:$PATH" KREMVAX_HOME=/tmp/reader
+            relay=ws://127.0.0.1:7777
+            local-relay 7777 &
+            sleep 2
+            sample-showcase "$relay"
+            sample-bad-actors impersonator "$relay" --copy "Guy Steele"
+            sample-bad-actors flood "$relay"
+            kremvax init --relay "$relay"
+            kremvax subscribe comp.lang.lisp
+            kremvax subscribe test.kremvax
+            kremvax sync
+            kremvax threads comp.lang.lisp | grep "Guy Steele has a new key"
+            kremvax threads test.kremvax | grep "where do I start with Emacs"'
 
   # The first screen, drawn without a graphics card, saved with the run as
   # "linux-window". It never fails the run.
@@ -217,6 +258,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: flatpak
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tour
           path: dist
       - name: List the checksums
         run: cd dist && sha256sum -- * | tee /tmp/SHA256SUMS && mv /tmp/SHA256SUMS .

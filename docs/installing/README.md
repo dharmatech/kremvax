@@ -12,8 +12,8 @@ else, or for the newest code,
 2. Unpack it and start the graphical client:
 
    ```sh
-   tar xzf kremvax-*-linux-x86_64.tar.gz
-   cd kremvax-*-linux-x86_64
+   tar xzf kremvax-0.*-linux-x86_64.tar.gz
+   cd kremvax-0.*-linux-x86_64
    ./kremvax-gui
    ```
 
@@ -55,7 +55,7 @@ from. With the [GitHub CLI](https://cli.github.com), version 2.49 or
 later (Ubuntu 26.04 comes with 2.46, which is too old):
 
 ```sh
-gh attestation verify kremvax-*-linux-x86_64.tar.gz --repo dharmatech/kremvax
+gh attestation verify kremvax-0.*-linux-x86_64.tar.gz --repo dharmatech/kremvax
 ```
 
 ## Updating

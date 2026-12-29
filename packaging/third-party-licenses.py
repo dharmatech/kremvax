@@ -1,27 +1,34 @@
 #!/usr/bin/env python3
-"""List the licenses of every crate built into kremvax and kremvax-gui.
+"""List the licenses of every crate built into kremvax and kremvax-gui, or
+into the packages given.
 
 Most of them ask that their copyright and license text go wherever the
 program goes, so a download has to carry this list.
 
-    packaging/third-party-licenses.py [TARGET] > THIRD-PARTY-LICENSES.txt
+    packaging/third-party-licenses.py [--package NAME]... [TARGET] \
+        > THIRD-PARTY-LICENSES.txt
 
 Run it from the repository, after a build has fetched the crates. TARGET
 is x86_64-unknown-linux-gnu unless given.
 """
 
+import argparse
 import json
 import pathlib
 import subprocess
 import sys
 
-PROGRAMS = {"kremvax-cli", "kremvax-gui"}
 LICENSE_FILES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
-target = sys.argv[1] if len(sys.argv) > 1 else "x86_64-unknown-linux-gnu"
+
+parser = argparse.ArgumentParser(description="List the licenses of the crates built in.")
+parser.add_argument("--package", action="append", metavar="NAME")
+parser.add_argument("target", nargs="?", default="x86_64-unknown-linux-gnu")
+args = parser.parse_args()
+programs = set(args.package or ["kremvax-cli", "kremvax-gui"])
 
 metadata = json.loads(
     subprocess.check_output(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", args.target]
     )
 )
 packages = {p["id"]: p for p in metadata["packages"]}
@@ -29,7 +36,7 @@ nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
 
 # Everything the programs depend on, leaving out what only tests and build
 # scripts use.
-shipped, todo = set(), [i for i, p in packages.items() if p["name"] in PROGRAMS]
+shipped, todo = set(), [i for i, p in packages.items() if p["name"] in programs]
 while todo:
     this = todo.pop()
     if this not in shipped:
