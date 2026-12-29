@@ -3,7 +3,7 @@
 # OUT_DIR/kremvax-VERSION-linux-x86_64.flatpak.
 #
 #   packaging/linux/package.sh dist
-#   packaging/flatpak/build.sh dist/kremvax-*-linux-x86_64.tar.gz OUT_DIR
+#   packaging/flatpak/build.sh dist/kremvax-0.*-linux-x86_64.tar.gz OUT_DIR
 #
 # Run it from the top of the repository. It needs flatpak-builder, and the
 # runtime and SDK named in the manifest:

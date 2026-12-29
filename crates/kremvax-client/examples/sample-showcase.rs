@@ -18,6 +18,16 @@
 use kremvax_client::kremvax_core::{GroupName, reply, thread};
 use nostr_sdk::prelude::*;
 
+const USAGE: &str = "\
+usage: sample-showcase [RELAY]
+
+Fills a relay on this machine with made-up posts: about twenty groups, with
+a long thread in comp.lang.lisp. It prints the keys of two people to trust.
+The people are named for computing pioneers, as a tribute; none of them
+wrote these posts.
+
+RELAY defaults to ws://127.0.0.1:7777 and must be on this machine.";
+
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
@@ -88,8 +98,20 @@ impl Board {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let arg = std::env::args().nth(1);
-    let url = RelayUrl::parse(arg.as_deref().unwrap_or("ws://127.0.0.1:7777"))?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let url = match args.as_slice() {
+        [] => RelayUrl::parse("ws://127.0.0.1:7777").ok(),
+        [relay] => RelayUrl::parse(relay).ok(),
+        _ => None,
+    };
+    let Some(url) = url else {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    };
     let local = matches!(
         Url::parse(url.as_str())?.host_str(),
         Some("localhost" | "127.0.0.1" | "[::1]")
