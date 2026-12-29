@@ -252,6 +252,9 @@ pub struct Browse {
     pub mode: &'static str,
     pub subscribed: Vec<String>,
     pub groups: Vec<Node>,
+    /// Always empty: Browse doesn't list the groups of other Nostr clients
+    /// any more, but a field, once printed, stays (docs/json-output.md,
+    /// section 5).
     pub other_clients: Vec<Node>,
     pub scan: Option<Scan>,
 }
@@ -296,13 +299,12 @@ impl From<&Activity> for Counts {
 
 impl Browse {
     pub fn new(list: &BrowseList, scan: Option<&ScanReport>) -> Self {
-        let nodes = |tree: &[GroupNode]| tree.iter().map(|n| Node::new(list, n)).collect();
         Self {
             recent_days: list.recent_days,
             mode: list.mode.as_str(),
             subscribed: list.subscribed.iter().map(|g| g.to_string()).collect(),
-            groups: nodes(&list.groups),
-            other_clients: nodes(&list.other_clients),
+            groups: list.groups.iter().map(|n| Node::new(list, n)).collect(),
+            other_clients: Vec::new(),
             scan: scan.map(Scan::from),
         }
     }

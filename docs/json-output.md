@@ -201,7 +201,7 @@ behind the strangers line.
   "mode": "everyone",
   "subscribed": ["comp.lang.lisp"],
   "groups": [ NODE, … ],
-  "other_clients": [ NODE, … ],
+  "other_clients": [],
   "scan": null
 }
 ```
@@ -224,10 +224,14 @@ A node is one name in the tree:
 ```
 
 `own` is the group's own activity, in the same shape as `total`, or
-null when the name is only a branch. `groups` counts the groups in the
-branch. `other_clients` is always included; `--other` only changes the
-text. With `--scan`, `scan` is the scan report: `everything`,
-`prefixes`, and `relays` as in `sync`.
+null when the name is only a branch, as a top-level name such as `comp`
+always is. `groups` counts the groups in the branch. `subscribed` lists
+every group you follow, one-word groups too, which are in no tree.
+`other_clients` is always empty: it held the groups of other Nostr
+clients, which Browse no longer lists ([why](design/dotted-groups.md)),
+and stays so that nothing that reads it breaks (section 5). With
+`--scan`, `scan` is the scan report: `everything`, `prefixes`, and
+`relays` as in `sync`.
 
 ### `threads GROUP`
 
@@ -686,7 +690,7 @@ kinds carry fields of their own:
 | `several_people` | A name more than one person uses | `name`, `npubs` |
 | `no_relays` | `sync` with no relays | |
 | `unreached` | `sync` or `browse --scan` reached no relay | `relays`, as in `sync` |
-| `draft` | A draft that can't be posted | |
+| `draft` | A draft that can't be posted, or `post` with a top-level name such as `emacs`, where new threads don't go | |
 | `sync_first` | A change to the profile or trust list before they were fetched (after an import) | |
 | `relay` | Talking to relays failed | |
 | `error` | Anything else | |

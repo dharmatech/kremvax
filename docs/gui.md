@@ -46,32 +46,34 @@ the key never repeat it.
 
 The left column switches between **Subscribed** and **Browse**. Browse
 draws `Kremvax::browse` (`BrowseList`): the tree of groups with Kremvax
-posts, then **Other clients**, folded, for groups whose posts all come
-from other Nostr clients, as a tree too. Each line is a name relative to
-the line above it, with its posts and people in the last 30 days. A
-branch line says how many groups it holds and counts their posts
-(people are left out to fit), and its chevron folds and unfolds it;
-branches start folded. A name that is only a branch with one name under
-it shares a line with that name (`GroupNode::compact`), so `rec`,
-`rec.music` and `rec.music.bach` are one line. Opening Browse unfolds
-the branches above the selected group. Opening Browse the first time
-since startup runs
-`Kremvax::scan(None)`; **Scan relays** runs it again. One scan runs at
-a time; others wait in a queue.
+posts. Each line is a name relative to the line above it, with its posts
+and people in the last 30 days. A branch line says how many groups it
+holds and counts their posts (people are left out to fit), and its
+chevron folds and unfolds it; branches start folded. A name that is only
+a branch with one name under it shares a line with that name
+(`GroupNode::compact`), so `rec`, `rec.music` and `rec.music.bach` are
+one line. Opening Browse unfolds the branches above the selected group.
+Opening Browse the first time since startup runs `Kremvax::scan(None)`;
+**Scan relays** runs it again. One scan runs at a time; others wait in a
+queue.
 
 Choosing a group in Browse is a peek: the middle column shows its
 threads from the store, as for a subscribed group, with its activity
 and a **Subscribe** button instead of Unsubscribe. Selecting a branch
-unfolds it too; its header says how many groups are under it. **Scan**
-in the header scans the selected group and the groups under it. If
-neither the group nor a group above it has been scanned since startup,
-the peek scans that group first. After that, sync doesn't refresh a
-peeked group, since it only asks about subscribed ones, so the header
-says Kremvax doesn't keep the group up to date, beside Scan and
-Subscribe, and that replies to you arrive either way. Reading a peeked
-thread marks its posts read, as anywhere.
-Switching back to Subscribed with a peeked group selected selects the
-first subscribed group.
+unfolds it too; its header says how many groups are under it. A
+top-level name, such as `comp`, is only a heading, so selecting it just
+folds or unfolds it: one-word groups are other Nostr clients' hashtags,
+which Browse leaves out ([why](design/dotted-groups.md)). To read one,
+subscribe to it by name; **New thread** from there says at once that a
+new thread needs a group with a dot. **Scan** in the header scans the
+selected group and the groups under it. If neither the group nor a group
+above it has been scanned since startup, the peek scans that group
+first. After that, sync doesn't refresh a peeked group, since it only
+asks about subscribed ones, so the header says Kremvax doesn't keep the
+group up to date, beside Scan and Subscribe, and that replies to you
+arrive either way. Reading a peeked thread marks its posts read, as
+anywhere. Switching back to Subscribed with a peeked group selected
+selects the first subscribed group.
 
 ### Replies to you
 
@@ -332,7 +334,7 @@ unreachable relay, unsubscribe, settings, and both themes. The other
 side of the discussion was the `kremvax` command-line tool. Browse was
 checked against the sample-groups example: the tree folded and
 unfolded by chevron and by selection, compacted lines, a branch with
-threads of its own, Other clients, switching to Subscribed and back,
+threads of its own, switching to Subscribed and back,
 the header's Scan, and both themes. Trust (step 2 of the trust roadmap)
 was checked against the sample-groups and sample-bad-actors impersonator
 examples: the check beside the real author in the thread list and the

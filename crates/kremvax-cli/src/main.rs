@@ -43,14 +43,13 @@ Getting started:
   relay remove URL            Remove a relay
 
 Groups:
-  browse [PREFIX] [--scan] [--days N] [--other]
+  browse [PREFIX] [--scan] [--days N]
                               List the groups seen so far, or those under
                               PREFIX: threads and posts in the last 30 days
                               and in all, people, and the latest post.
                               --scan first looks for groups on your relays
                               (it only reads). --days N counts the last N
-                              days instead of 30. --other also lists the
-                              groups of other Nostr clients
+                              days instead of 30
   subscribe GROUP             Follow a group, such as comp.lang.lisp
   unsubscribe GROUP           Stop following a group
   groups                      List the groups you follow
@@ -431,7 +430,6 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         }
         "browse" => {
             let scan = take_flag(&mut args, "--scan");
-            let other = take_flag(&mut args, "--other");
             let days = match take_value(&mut args, "--days")? {
                 None => 30,
                 Some(d) => match d.parse::<u64>() {
@@ -446,7 +444,7 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
                     Some(group(&name)?)
                 }
             };
-            browse(&k, prefix.as_ref(), scan, days, other, json).await?;
+            browse(&k, prefix.as_ref(), scan, days, json).await?;
         }
         "sync" => {
             positional(args, [])?;
@@ -551,7 +549,10 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
                 0 => None,
                 _ => {
                     let [name] = positional(args, ["group name"])?;
-                    Some(group(&name)?)
+                    let group = group(&name)?;
+                    // Before the editor opens, not once the post is written.
+                    compose::check_group(&group).map_err(kremvax_client::Error::from)?;
+                    Some(group)
                 }
             };
             let source = draft_source(file.as_deref(), draft, json)?;
@@ -1091,14 +1092,7 @@ fn print_missed(missed: &[Missed]) {
     }
 }
 
-async fn browse(
-    k: &Kremvax,
-    prefix: Option<&GroupName>,
-    scan: bool,
-    days: u64,
-    other: bool,
-    json: bool,
-) -> Res {
+async fn browse(k: &Kremvax, prefix: Option<&GroupName>, scan: bool, days: u64, json: bool) -> Res {
     let mut unreached = false;
     let mut scanned = None;
     if scan {
@@ -1132,13 +1126,9 @@ async fn browse(
             println!("No groups{under} have been seen yet. To look on your relays, run `{again}`.");
         }
     } else {
-        print!("{}", render_browse(&list, prefix.is_some() || other));
-        let shown = |tree: &[GroupNode]| {
-            tree.iter()
-                .flat_map(|n| n.walk())
-                .any(|n| list.subscribed.contains(&n.group))
-        };
-        if shown(&list.groups) || (prefix.is_some() || other) && shown(&list.other_clients) {
+        print!("{}", render_browse(&list));
+        let mut shown = list.groups.iter().flat_map(|n| n.walk());
+        if shown.any(|n| list.follows(n)) {
             println!("* subscribed.");
         }
         println!(
@@ -1192,40 +1182,22 @@ fn browse_rows<'a>(
         out.push(BrowseRow {
             label,
             activity: &node.total,
-            subscribed: list.subscribed.contains(&node.group),
+            subscribed: list.follows(node),
             unknown: list.unknown_in(node),
         });
         browse_rows(list, &node.children, depth + 1, out);
     }
 }
 
-/// The Browse rows listed.
-fn shown_rows<'r, 'a>(
-    groups: &'r [BrowseRow<'a>],
-    others: &'r [BrowseRow<'a>],
-) -> impl Iterator<Item = &'r BrowseRow<'a>> {
-    groups.iter().chain(others)
-}
-
-/// How many groups are in `tree`.
-fn count_groups(tree: &[GroupNode]) -> usize {
-    tree.iter().map(|n| n.groups).sum()
-}
-
-/// The groups as a tree, then the other clients' groups, listed when
-/// `other` is true and counted otherwise.
-fn render_browse(list: &BrowseList, other: bool) -> String {
+/// The groups as a tree.
+fn render_browse(list: &BrowseList) -> String {
     let mut out = String::new();
     let mut groups = Vec::new();
     browse_rows(list, &list.groups, 0, &mut groups);
-    let mut others = Vec::new();
-    if other {
-        browse_rows(list, &list.other_clients, 0, &mut others);
-    }
     // Posts the reading mode hides, in a column of their own when there
     // are any.
-    let hidden = shown_rows(&groups, &others).any(|r| r.unknown > 0);
-    let shown = || groups.iter().chain(&others);
+    let hidden = groups.iter().any(|r| r.unknown > 0);
+    let shown = || groups.iter();
     let width = shown().map(|r| r.label.len()).max().unwrap_or(0).max(5);
     let pair = |recent: usize, all: usize| format!("{recent} / {all}");
     let threads_w = shown()
@@ -1238,15 +1210,13 @@ fn render_browse(list: &BrowseList, other: bool) -> String {
         .max()
         .unwrap_or(0)
         .max(5);
-    let header = || {
-        format!(
-            "  {:width$}  {:>threads_w$}  {:>posts_w$}{}  PEOPLE  LATEST\n",
-            "GROUP",
-            "THREADS",
-            "POSTS",
-            if hidden { "  HIDDEN" } else { "" }
-        )
-    };
+    let header = format!(
+        "  {:width$}  {:>threads_w$}  {:>posts_w$}{}  PEOPLE  LATEST\n",
+        "GROUP",
+        "THREADS",
+        "POSTS",
+        if hidden { "  HIDDEN" } else { "" }
+    );
     let row = |r: &BrowseRow| {
         let a = r.activity;
         let latest = a.last_post_at.map(utc_date).unwrap_or_else(|| "-".into());
@@ -1279,30 +1249,9 @@ fn render_browse(list: &BrowseList, other: bool) -> String {
         );
     }
     let _ = writeln!(out);
-    if !groups.is_empty() {
-        out.push_str(&header());
-        groups.iter().for_each(|r| out.push_str(&row(r)));
-        let _ = writeln!(out);
-    }
-    let n = count_groups(&list.other_clients);
-    if n > 0 && other {
-        let _ = writeln!(
-            out,
-            "Other clients: {} with posts only from other Nostr clients.",
-            plural(n, "group")
-        );
-        let _ = writeln!(out);
-        out.push_str(&header());
-        others.iter().for_each(|r| out.push_str(&row(r)));
-        let _ = writeln!(out);
-    } else if n > 0 {
-        let _ = writeln!(
-            out,
-            "Other clients: {} with posts only from other Nostr clients. List them with --other.",
-            plural(n, "group")
-        );
-        let _ = writeln!(out);
-    }
+    out.push_str(&header);
+    groups.iter().for_each(|r| out.push_str(&row(r)));
+    let _ = writeln!(out);
     out
 }
 
@@ -1344,7 +1293,10 @@ async fn threads(k: &Kremvax, group: &GroupName, all: bool, json: bool) -> Res {
         return Ok(());
     }
     if threads.is_empty() {
-        if k.subscriptions()?.contains(group) {
+        let subscribed = k.subscriptions()?.contains(group);
+        if subscribed && group.is_top_level() {
+            println!("No threads in {group} yet. Run `kremvax sync` to look for some.");
+        } else if subscribed {
             println!(
                 "No threads in {group} yet. Run `kremvax sync`, or start one with `kremvax post {group}`."
             );
@@ -2788,15 +2740,11 @@ mod tests {
                 (name("comp.lang.rust"), posts(2, &[alice, bob])),
                 (name("rec.music.bach"), posts(1, &[bob])),
             ]),
-            other_clients: kremvax_client::kremvax_core::hierarchy([(
-                name("asknostr"),
-                Activity::default(),
-            )]),
             subscribed: [name("comp.lang.rust")].into(),
             mode: ReadingMode::Everyone,
             unknown: Default::default(),
         };
-        let out = render_browse(&list, false);
+        let out = render_browse(&list);
         let table: Vec<&str> = out.lines().skip(3).take(5).collect();
         assert_eq!(
             table,
@@ -2808,11 +2756,6 @@ mod tests {
                 "  rec.music.bach          1 / 1  1 / 1       1  2025-12-06",
             ]
         );
-        assert!(
-            out.contains("Other clients: 1 group with posts only from other Nostr clients. List")
-        );
-        assert!(!out.contains("asknostr"));
-        assert!(render_browse(&list, true).contains("  asknostr "));
 
         // Posts a reading mode hides get a column, and a branch counts
         // those under it.
@@ -2821,7 +2764,7 @@ mod tests {
             unknown: [(name("comp.lang.lisp"), 2)].into(),
             ..list
         };
-        let out = render_browse(&list, false);
+        let out = render_browse(&list);
         let table: Vec<&str> = out.lines().skip(5).take(3).collect();
         assert_eq!(
             table,

@@ -156,8 +156,9 @@ query per relay finds everything under any prefix:
   group appears under `rec`. Branches start folded. A group from other
   clients that has Kremvax groups under it (on public relays, `nostr`
   could be one) stays in the main tree as their branch rather than
-  being listed twice. Selecting a group shows a Scan button for it and
-  the groups under it. There is no filter box yet.
+  being listed twice. (Replaced: see decision 9.) Selecting a group
+  shows a Scan button for it and the groups under it. There is no filter
+  box yet.
 
 **Browse** reads only the local store. It groups every stored thread
 and reply by group name, and builds the tree from the names: if
@@ -660,6 +661,10 @@ relay, including the starter directory, waits for your OK.
    exactly the group's index tags and no other `t` tags: on 2026-12-14,
    Amethyst threads in `xmr` and `krypto` carried their group's name
    among other hashtags (`XMR`, `monero`, `bitcoin`).
+   **Replaced 2026-12-29:** Browse lists only names with a dot, and there
+   is no Other clients section. For a single word the check can't work: a
+   post whose only hashtag is the group's own name looks like one of ours.
+   See [Groups with a dot](design/dotted-groups.md).
 
 ## 8. The trust roadmap (2026-12-15)
 

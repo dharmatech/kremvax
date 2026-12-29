@@ -797,14 +797,16 @@ impl Kremvax {
         Ok(ReplyDefaults { subject, body })
     }
 
-    /// Start a new thread. It is signed, stored locally (so it shows at
-    /// once), marked read, and queued for the next sync. Its mentions are
+    /// Start a new thread, in a group with a dot in its name (see
+    /// [`compose::check_group`]). It is signed, stored locally (so it shows
+    /// at once), marked read, and queued for the next sync. Its mentions are
     /// written as [`Kremvax::post_draft`] says.
     pub async fn post_thread(&self, group: &GroupName, subject: &str, body: &str) -> Result<Event> {
         Ok(self.write_thread(group, subject, body).await?.event)
     }
 
     async fn write_thread(&self, group: &GroupName, subject: &str, body: &str) -> Result<Posted> {
+        compose::check_group(group)?;
         let subject = subject.trim();
         if subject.is_empty() {
             return Err(DraftError::EmptySubject.into());

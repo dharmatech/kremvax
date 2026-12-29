@@ -11,6 +11,8 @@
 
 use std::fmt;
 
+use kremvax_core::GroupName;
+
 /// Longest subject Kremvax writes (spec section 4.1: under 80 characters).
 pub const MAX_SUBJECT_CHARS: usize = 80;
 
@@ -43,6 +45,8 @@ pub enum DraftError {
     /// A reply cannot choose its group.
     GroupInReply,
     MissingGroup,
+    /// A new thread in a top-level name, such as `emacs`.
+    TopLevelGroup(GroupName),
     EmptySubject,
     SubjectTooLong(usize),
     EmptyBody,
@@ -71,6 +75,12 @@ impl fmt::Display for DraftError {
                 "a reply goes to the group of its thread; remove the Group header"
             ),
             Self::MissingGroup => write!(f, "a new thread needs a Group header"),
+            Self::TopLevelGroup(group) => write!(
+                f,
+                "{:?} is a top-level name, which is only a heading in Kremvax; start the \
+                 thread in a group under one, such as comp.editors.emacs",
+                group.as_str()
+            ),
             Self::EmptySubject => write!(f, "a new thread needs a subject"),
             Self::SubjectTooLong(n) => write!(
                 f,
@@ -167,6 +177,15 @@ pub fn parse(text: &str) -> Result<Draft, DraftError> {
     Ok(draft)
 }
 
+/// Check that a new thread can go in `group`: not in a top-level name,
+/// which other Nostr clients share as a hashtag (spec section 3.3).
+pub fn check_group(group: &GroupName) -> Result<(), DraftError> {
+    if group.is_top_level() {
+        return Err(DraftError::TopLevelGroup(group.clone()));
+    }
+    Ok(())
+}
+
 /// Check a subject Kremvax is about to write.
 pub fn check_subject(subject: &str) -> Result<(), DraftError> {
     let n = subject.chars().count();
@@ -241,6 +260,19 @@ mod tests {
         let r = parse(&r).unwrap();
         assert_eq!(r.subject.as_deref(), Some("Macros"));
         assert!(r.body.starts_with("bob wrote:"));
+    }
+
+    #[test]
+    fn new_threads_need_a_group_with_a_dot() {
+        let check = |name: &str| check_group(&GroupName::parse(name).unwrap());
+        assert!(check("comp.editors.emacs").is_ok());
+        assert!(check("test.kremvax").is_ok());
+        let refused = check("emacs").unwrap_err().to_string();
+        assert!(
+            refused.starts_with("\"emacs\" is a top-level name"),
+            "{refused}"
+        );
+        assert!(refused.ends_with("such as comp.editors.emacs"), "{refused}");
     }
 
     #[test]

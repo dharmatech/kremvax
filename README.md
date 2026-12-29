@@ -194,13 +194,14 @@ Then:
   a tree, with its posts and people in the last 30 days. Branches such
   as `comp` start folded and count everything under them; the chevron
   unfolds one. Browse scans your relays the first time you open it
-  (scanning only reads), and **Scan relays** looks again. Groups
-  written by other Nostr clients, such as Amethyst's `asknostr`, are
-  folded under **Other clients** at the end. Choosing a group shows its
-  threads without subscribing, with **Subscribe**, and **Scan** to look
-  again in that group and the groups under it. Sync doesn't keep such a
-  group up to date, and its header says so; replies to you arrive
-  either way.
+  (scanning only reads), and **Scan relays** looks again. Top-level
+  names such as `comp` are only headings, and new threads go in a group
+  under one. A single word such as `asknostr` is a hashtag of other Nostr
+  clients: Browse leaves those out, but you can subscribe to one by typing
+  it. Choosing a group shows its threads without subscribing, with
+  **Subscribe**, and **Scan** to look again in that group and the groups
+  under it. Sync doesn't keep such a group up to date, and its header
+  says so; replies to you arrive either way.
 - **Threads** (middle): newest activity first. A dot marks threads with
   posts you haven't read, a check mark the people you trust, and a
   crossed circle the people you don't.

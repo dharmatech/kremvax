@@ -80,8 +80,12 @@ is `comp.lang`, whose parent is `comp`.
 
 - There is no event that creates a group. A group exists when it is used,
   as in Usenet's `alt.*` hierarchy.
-- Posting is allowed at any level, so `comp.lang` can have threads of its
-  own as well as subgroups.
+- Any name with a dot can have threads, so `comp.lang` can have threads
+  of its own as well as subgroups.
+- A *top-level name*, one word such as `comp`, is only a heading for the
+  groups under it. A client MUST NOT start a thread in one. As an
+  identifier it is an ordinary hashtag, `#comp`, which other Nostr clients
+  post to; see "Groups from other clients" below.
 - Who curates the hierarchy (directories of recommended groups) is left for
   a later version. See section 10.
 
@@ -89,20 +93,27 @@ is `comp.lang`, whose parent is `comp`.
 groups, and sees how active they are, by fetching posts from groups the
 user doesn't subscribe to. Kremvax calls this a *scan*:
 
-- A scan of part of the hierarchy, such as `comp`, asks each relay for
-  everything under it by its index tag (section 4.3), and for the threads
-  in the group `comp` itself, which also finds threads from clients that
-  write no index tags (section 6).
+- A scan of part of the hierarchy, such as `comp.lang`, asks each relay
+  for everything under it by its index tag (section 4.3), and for the
+  threads in the group `comp.lang` itself, which also finds threads from
+  clients that write no index tags (section 6). For a top-level name, such
+  as `comp`, the first query is enough, unless the user follows the group
+  of that name.
 - No query lists every top-level name. To scan everything, a client asks
   for every post rooted at a hashtag (`"#K": ["#"]`): every thread, from
   any client, and replies in strict NIP-22 style. That query has no
   natural bound, so a client SHOULD limit it; Kremvax looks back 30 days
   and takes at most 2,000 posts from each relay. Kremvax replies don't
   match it (their `K` is `1111`), so Kremvax then scans each top-level
-  name that has Kremvax posts.
+  name with Kremvax posts in the groups under it.
 - What a scan fetches is classified (section 5.2) and stored like synced
   posts (section 7), so a group can be read, and answered, before
   subscribing.
+- Posts in a top-level name come along, since relays can't be asked for
+  names with a dot only. A scan drops them, and doesn't fetch their
+  authors' profiles, unless the user follows the group. A reply goes by
+  the group of its thread, fetched first if it is not stored, or if no
+  relay has it, by its index tags.
 
 A group's activity is computed from the posts stored locally, never
 taken from a count someone else publishes. Kremvax shows, for each group,
@@ -115,17 +126,21 @@ branch even if nobody posted to it, and a branch's counts take in every
 group under it, each person counted once.
 
 **Groups from other clients.** Other Nostr clients post to hashtag groups
-too, mostly under single words such as `asknostr`. They are groups like
-any other: their threads can be read and answered. A post *carries index
-tags* when its `t` tags are exactly those of section 4.3 for its group:
-one for the group and one for each ancestor, and no others. (Clients
-that add a `t` tag for every hashtag in a post's text may include the
-group's own name among others.) Kremvax lists a group with its own
-groups when any of its stored posts carries index tags, and lists the
-rest apart, as groups from other clients; a group from other clients
-with Kremvax groups under it stays above them in the tree, as their
-branch. Neither the shape of a name
-(a single word is a valid name) nor a NIP-89 `client` tag decides this.
+too, under single words such as `asknostr`. A single word is a valid name:
+a user can follow such a group by typing it, then read it, answer in it
+and keep it in sync like any other. But a client that explores leaves it
+out: it neither lists the group nor counts its posts under the top-level
+name, whoever wrote them.
+
+A name with a dot is listed when any of its stored posts *carries index
+tags*: its `t` tags are exactly those of section 4.3 for its group, one
+for the group and one for each ancestor, and no others. (Clients that add
+a `t` tag for every hashtag in a post's text may include the group's own
+name among others.) It is also listed when the user follows it, and when
+it is a branch above a group that is listed. For a single word this check
+says nothing: a post whose only hashtag is the group's own name has the
+same `t` tag as a Kremvax post. `docs/design/dotted-groups.md` has the
+reasons, and what else was considered.
 
 ## 4. Events Kremvax creates
 
@@ -496,13 +511,14 @@ reply's own `p` tag decide. Anyone can tag anyone, so a client shows
 replies to the user subject to the user's mutes and reading mode, as
 it shows them in the thread.
 
-Scanning (section 3.3) a prefix such as `comp` uses the "everything
-under" filter for `comp` and the "new threads" filter for the group
-`comp`. Scanning everything uses the "rooted at a hashtag" filter, then
+Scanning (section 3.3) a prefix such as `comp.lang` uses the "everything
+under" filter for `comp.lang` and the "new threads" filter for the group
+`comp.lang`; a top-level name the user doesn't follow needs only the
+first. Scanning everything uses the "rooted at a hashtag" filter, then
 the "everything under" filter for each top-level name with Kremvax
-posts. Scans, too, fetch missing threads and the profiles of new
-authors; a reply whose thread is still missing is asked about again at
-the next scan.
+posts under it. Scans, too, fetch missing threads and the profiles of the
+authors of new posts they keep; a reply whose thread is still missing is
+asked about again at the next scan.
 
 The "new threads" filter also returns replies written in strict NIP-22
 style (section 5.2, rule 3), because they carry the group's `I` tag. The
@@ -515,8 +531,8 @@ as in section 5.2.
 
 - Every valid event received that Kremvax uses (threads, replies,
   reactions, profiles and deletion requests) is stored locally. Anything
-  else is dropped. All reading happens from the local store, so reading
-  works offline.
+  else is dropped, and so are the posts a scan leaves out (section 3.3).
+  All reading happens from the local store, so reading works offline.
 - A new post is signed when its author finishes writing it, stored locally
   at once (so it appears in the tree immediately), and placed in an outbox.
 - The outbox is sent to every configured relay at the next sync. A post
@@ -550,7 +566,8 @@ as in section 5.2.
     asked about from its own `created_at`.
   - Scans keep one per relay and query too: everything under a prefix
     (`#t`), the prefix's own threads (the same position as sync's "new
-    threads"), and everything rooted at a hashtag (`#K`).
+    threads", so a scan that would drop them doesn't ask), and everything
+    rooted at a hashtag (`#K`).
   - A position moves only when the relay finished answering (sent EOSE)
     in time, and never past the time of the sync. When there were more
     reactions than Kremvax takes, it moves to the time of the sync, so
