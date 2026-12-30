@@ -25,7 +25,7 @@ relay.*
 2026. Kremvax has since gained likes, mentions, replies to you, and a
 view of a thread as a tree.
 
-- The graphical client built in rust and GPUI (4½ minutes)
+- The graphical client, built in Rust with GPUI Kit (4½ minutes)
   - https://youtu.be/5kWfXyxurDI
 - The Emacs client (12½ minutes)
   - https://youtu.be/IvONSGowBrE
