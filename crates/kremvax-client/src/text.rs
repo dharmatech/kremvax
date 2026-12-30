@@ -3,24 +3,25 @@
 //! A body is plain text that follows a few long-standing conventions:
 //! blank lines between paragraphs, `>` at the start of quoted lines,
 //! `*emphasis*`, `**strong**`, `` `code` ``, code blocks fenced with three
-//! backticks, bare URLs, and mentions: `nostr:npub1…` and
-//! `nostr:nprofile1…` links naming a person (NIP-21, NIP-27). [`parse`]
-//! finds exactly those and nothing else: a line starting with `#` is not a
-//! heading, `1.` does not start a list, and HTML is never interpreted.
-//! Every line break the author typed is kept.
+//! backticks, bare URLs, mentions: `nostr:npub1…` and `nostr:nprofile1…`
+//! links naming a person, and links to other posts: `nostr:nevent1…` and
+//! `nostr:note1…` (NIP-21, NIP-27). [`parse`] finds exactly those and
+//! nothing else: a line starting with `#` is not a heading, `1.` does not
+//! start a list, and HTML is never interpreted. Every line break the author
+//! typed is kept.
 //!
 //! [`to_markdown`] writes a parsed body as CommonMark in which everything
 //! else shows exactly as typed, for clients that draw text with a Markdown
 //! renderer. Such a renderer should still be told not to interpret HTML.
 //! [`markdown_folded`] does so with the quotes inside quotes folded.
 //! [`mentions`] says where the mentions are, for clients that show the
-//! text as typed but a mention by name, and [`older_quotes`] where the
-//! quotes to fold are. [`excerpt`] is the start of what the author wrote,
+//! text as typed but a mention by name, [`post_links`] where the links to
+//! posts are, and [`older_quotes`] where the quotes to fold are. [`excerpt`] is the start of what the author wrote,
 //! on one line.
 
 use std::ops::Range;
 
-use nostr_sdk::prelude::{FromBech32, Nip19, PublicKey, ToBech32};
+use nostr_sdk::prelude::{EventId, FromBech32, Kind, Nip19, Nip19Event, PublicKey, ToBech32};
 
 /// A paragraph, a quote or a code block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +50,20 @@ pub enum Span {
     Url(String),
     /// A `nostr:npub1…` or `nostr:nprofile1…` link: the person it names.
     Mention(PublicKey),
+    /// A `nostr:nevent1…` or `nostr:note1…` link: the post it leads to.
+    Post(EventId),
 }
+
+/// What a `nostr:` link in a body leads to, for a client to say in its own
+/// words. The text around a link is its author's, and could say anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Linked {
+    Person(PublicKey),
+    Post(EventId),
+}
+
+/// How a link to a post reads where there is no room to say which.
+pub const A_POST: &str = "↗ a post";
 
 /// How a run of text is emphasized.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -103,6 +117,54 @@ pub enum Named {
     At(String),
 }
 
+/// A link to a post in a body, outside code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostRef {
+    /// A byte range of the body.
+    pub range: Range<usize>,
+    pub id: EventId,
+    /// Who wrote the post, as the link has it. Nothing checks that.
+    pub author: Option<PublicKey>,
+    /// In a `>` quote: someone else's words, left as they are.
+    pub quoted: bool,
+    /// Typed or pasted without its `nostr:`. It is text when reading; only
+    /// writing makes it a link.
+    pub bare: bool,
+}
+
+/// The links to posts in a body, in order, and the bare `nevent1…` and
+/// `note1…` that writing makes links of.
+pub fn post_refs(body: &str) -> Vec<PostRef> {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut found = Finds::default();
+    blocks(&lines, &mut found, false);
+    found
+        .posts
+        .into_iter()
+        .map(|f| {
+            let start = f.text.as_ptr() as usize - body.as_ptr() as usize;
+            PostRef {
+                range: start..start + f.text.len(),
+                id: f.id,
+                author: f.author,
+                quoted: f.quoted,
+                bare: f.bare,
+            }
+        })
+        .collect()
+}
+
+/// The links to posts in a body, in order: where each is, as a byte range
+/// of `body`, and the post it leads to. A link in code is not one; one in a
+/// quote is.
+pub fn post_links(body: &str) -> Vec<(Range<usize>, EventId)> {
+    post_refs(body)
+        .into_iter()
+        .filter(|p| !p.bare)
+        .map(|p| (p.range, p.id))
+        .collect()
+}
+
 /// Everywhere a body names someone, in order: mentions, keys, and
 /// `@word`s, outside code. An `@` inside a word, as in an email address,
 /// starts nothing.
@@ -153,7 +215,18 @@ pub fn older_quotes(body: &str) -> Vec<Range<usize>> {
 #[derive(Default)]
 struct Finds<'a> {
     names: Vec<Found<'a>>,
+    posts: Vec<FoundPost<'a>>,
     older: Vec<Older<'a>>,
+}
+
+/// A [`PostRef`] as the parser meets it.
+struct FoundPost<'a> {
+    /// The link, a slice of the body.
+    text: &'a str,
+    id: EventId,
+    author: Option<PublicKey>,
+    quoted: bool,
+    bare: bool,
 }
 
 /// An older quote as the parser meets it: slices of the body.
@@ -300,6 +373,7 @@ enum Token {
     Code(String),
     Url(String),
     Mention(PublicKey),
+    Post(EventId),
 }
 
 fn spans<'a>(line: &'a str, found: &mut Finds<'a>, quoted: bool) -> Line {
@@ -307,8 +381,9 @@ fn spans<'a>(line: &'a str, found: &mut Finds<'a>, quoted: bool) -> Line {
 }
 
 fn tokens<'a>(line: &'a str, found: &mut Finds<'a>, quoted: bool) -> Vec<Token> {
+    let Finds { names, posts, .. } = found;
     let mut found_here = |text: &'a str, what: Named| {
-        found.names.push(Found { text, quoted, what });
+        names.push(Found { text, quoted, what });
     };
     let mut out = Vec::new();
     let mut text = String::new();
@@ -362,6 +437,27 @@ fn tokens<'a>(line: &'a str, found: &mut Finds<'a>, quoted: bool) -> Vec<Token> 
             found_here(&rest[..len], Named::Link(pubkey));
             out.push(Token::Mention(pubkey));
             i += len;
+        } else if let Some(post) = post_len(rest).filter(|post| match prev {
+            None => true,
+            // Not the end of an address, as in `njump.me/nevent1…`.
+            Some(c) if post.bare => c.is_whitespace() || "([<\"'*".contains(c),
+            Some(c) => !c.is_alphanumeric(),
+        }) {
+            let link = &rest[..post.len];
+            posts.push(FoundPost {
+                text: link,
+                id: post.id,
+                author: post.author,
+                quoted,
+                bare: post.bare,
+            });
+            if post.bare {
+                text.push_str(link);
+            } else {
+                push_text(&mut out, &mut text);
+                out.push(Token::Post(post.id));
+            }
+            i += post.len;
         } else if let Some((len, what)) =
             name_len(rest).filter(|_| !prev.is_some_and(char::is_alphanumeric))
         {
@@ -440,11 +536,57 @@ fn url_len(s: &str) -> Option<usize> {
     (end > scheme).then_some(end)
 }
 
+/// What starts a link to something on Nostr (NIP-21).
+const SCHEME: &str = "nostr:";
+
+/// `s` without the `nostr:` it starts with, if it does.
+fn without_scheme(s: &str) -> Option<&str> {
+    s.get(..SCHEME.len())?
+        .eq_ignore_ascii_case(SCHEME)
+        .then(|| &s[SCHEME.len()..])
+}
+
+/// A link to a post at the start of a text.
+struct PostLen {
+    len: usize,
+    id: EventId,
+    author: Option<PublicKey>,
+    bare: bool,
+}
+
+/// The link to a post at the start of `s`: a `nevent1…` or a `note1…`,
+/// with `nostr:` before it or without (`bare`).
+fn post_len(s: &str) -> Option<PostLen> {
+    let rest = without_scheme(s);
+    let (bare, rest) = (rest.is_none(), rest.unwrap_or(s));
+    // Told apart at once, as this is asked of every letter.
+    let starts = |prefix: &str| {
+        rest.get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+    };
+    if !starts("nevent1") && !starts("note1") {
+        return None;
+    }
+    let len = rest
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(rest.len());
+    let (id, author) = match Nip19::from_bech32(&rest[..len].to_ascii_lowercase()).ok()? {
+        Nip19::EventId(id) => (id, None),
+        Nip19::Event(event) => (event.event_id, event.author),
+        _ => return None,
+    };
+    Some(PostLen {
+        len: s.len() - rest.len() + len,
+        id,
+        author,
+        bare,
+    })
+}
+
 /// The length of a mention at the start of `s`, a `nostr:` link to an
 /// `npub1…` or an `nprofile1…`, and whom it names. Other `nostr:` links,
 /// to posts for one, are not mentions.
 fn mention_len(s: &str) -> Option<(usize, PublicKey)> {
-    const SCHEME: &str = "nostr:";
     if !s.get(..SCHEME.len())?.eq_ignore_ascii_case(SCHEME) {
         return None;
     }
@@ -534,6 +676,7 @@ fn resolve(tokens: Vec<Token>) -> Line {
             Token::Code(c) => out.push(Span::Code(c)),
             Token::Url(u) => out.push(Span::Url(u)),
             Token::Mention(pubkey) => out.push(Span::Mention(pubkey)),
+            Token::Post(id) => out.push(Span::Post(id)),
         }
     }
     out
@@ -563,8 +706,9 @@ const NBSP: char = '\u{a0}';
 /// A body as CommonMark that shows everything apart from the conventions
 /// exactly as typed: other punctuation is escaped, line breaks are hard
 /// breaks, and spaces that a Markdown renderer would fold are kept. Each
-/// mention is a link to `nostr:npub1…`, its text `name` of the person.
-pub fn markdown(body: &str, name: impl Fn(&PublicKey) -> String) -> String {
+/// mention is a link to `nostr:npub1…`, its text `name` of the person, and
+/// each link to a post one to `nostr:note1…`, its text `name` of the post.
+pub fn markdown(body: &str, name: impl Fn(Linked) -> String) -> String {
     to_markdown(&parse(body), &name)
 }
 
@@ -578,7 +722,7 @@ pub fn literal(line: &str) -> String {
 }
 
 /// Parsed blocks as CommonMark. See [`markdown`].
-pub fn to_markdown(blocks: &[Block], name: &dyn Fn(&PublicKey) -> String) -> String {
+pub fn to_markdown(blocks: &[Block], name: &dyn Fn(Linked) -> String) -> String {
     blocks
         .iter()
         .map(|b| block_markdown(b, name))
@@ -599,7 +743,7 @@ const LINE: usize = 80;
 /// again with that one `open`: all of it, and a link that hides it.
 pub fn markdown_folded(
     body: &str,
-    name: impl Fn(&PublicKey) -> String,
+    name: impl Fn(Linked) -> String,
     open: impl Fn(usize) -> bool,
 ) -> String {
     fold(&parse(body), &name, &open, false, &mut 0)
@@ -607,7 +751,7 @@ pub fn markdown_folded(
 
 fn fold(
     blocks: &[Block],
-    name: &dyn Fn(&PublicKey) -> String,
+    name: &dyn Fn(Linked) -> String,
     open: &dyn Fn(usize) -> bool,
     quoted: bool,
     next: &mut usize,
@@ -655,6 +799,7 @@ fn line_count(blocks: &[Block]) -> usize {
                     text.chars().count()
                 }
                 Span::Mention(_) => 12,
+                Span::Post(_) => 40,
             })
             .sum();
         chars.div_ceil(LINE).max(1)
@@ -710,7 +855,7 @@ fn quote_markdown(inner: &str) -> String {
         .join("\n")
 }
 
-fn block_markdown(block: &Block, name: &dyn Fn(&PublicKey) -> String) -> String {
+fn block_markdown(block: &Block, name: &dyn Fn(Linked) -> String) -> String {
     match block {
         Block::Paragraph(lines) => lines
             .iter()
@@ -730,7 +875,7 @@ fn block_markdown(block: &Block, name: &dyn Fn(&PublicKey) -> String) -> String 
     }
 }
 
-fn line_markdown(line: &[Span], name: &dyn Fn(&PublicKey) -> String) -> String {
+fn line_markdown(line: &[Span], name: &dyn Fn(Linked) -> String) -> String {
     let mut out = String::new();
     for span in line {
         match span {
@@ -762,26 +907,53 @@ fn line_markdown(line: &[Span], name: &dyn Fn(&PublicKey) -> String) -> String {
             }
             Span::Url(url) => out.push_str(&format!("<{url}>")),
             Span::Mention(pubkey) => {
-                // One line of text: a name can hold anything.
-                let text: String = name(pubkey)
-                    .chars()
-                    .map(|c| {
-                        if c.is_whitespace() || c.is_control() {
-                            ' '
-                        } else {
-                            c
-                        }
-                    })
-                    .collect();
-                out.push('[');
-                push_escaped(&mut out, &text);
-                out.push_str("](");
-                out.push_str(&mention_url(pubkey));
-                out.push(')');
+                push_link(
+                    &mut out,
+                    &name(Linked::Person(*pubkey)),
+                    &mention_url(pubkey),
+                );
+            }
+            Span::Post(id) => {
+                let url = format!("{SCHEME}{}", id.to_bech32().expect("an id encodes"));
+                push_link(&mut out, &name(Linked::Post(*id)), &url);
             }
         }
     }
     out
+}
+
+/// A Markdown link to `url` that says `label`, on one line: the name of a
+/// person or of a thread can hold anything.
+fn push_link(out: &mut String, label: &str, url: &str) {
+    let label: String = label
+        .chars()
+        .map(|c| {
+            if c.is_whitespace() || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    out.push('[');
+    push_escaped(out, &label);
+    out.push_str("](");
+    out.push_str(url);
+    out.push(')');
+}
+
+/// The link to a post, for another post's text: `nostr:nevent1…`. It says
+/// who wrote it, which helps other clients find it.
+pub fn post_url(id: &EventId, author: &PublicKey) -> String {
+    let event = Nip19Event::new(*id).author(*author).kind(Kind::Comment);
+    format!("{SCHEME}{}", event.to_bech32().expect("an event encodes"))
+}
+
+/// The post a link leads to, from the URL of a link in [`markdown`] or from
+/// [`post_url`]'s.
+pub fn linked_post(url: &str) -> Option<EventId> {
+    let post = post_len(url)?;
+    (!post.bare && post.len == url.len()).then_some(post.id)
 }
 
 /// The URL a mention links to: `nostr:npub1…`.
@@ -835,16 +1007,17 @@ fn longest_run(s: &str, c: char) -> usize {
 /// The start of what a post's author wrote themselves, on one line of at
 /// most `max` characters, with `…` after it when there is more: without
 /// what they quote, nor the `NAME wrote:` before it, and without the marks
-/// of emphasis and code. A mention shows as `mention` of the person. A post
-/// that only quotes gives the start of its quote, after a `>`.
-pub fn excerpt(body: &str, max: usize, mention: impl Fn(&PublicKey) -> String) -> String {
+/// of emphasis and code. A mention shows as `name` of the person, and a link
+/// to a post as `name` of the post. A post that only quotes gives the start
+/// of its quote, after a `>`.
+pub fn excerpt(body: &str, max: usize, name: impl Fn(Linked) -> String) -> String {
     let blocks = parse(body);
     let mut out = String::new();
-    own_words(&blocks, max, &mention, &mut out);
+    own_words(&blocks, max, &name, &mut out);
     if out.is_empty() {
         for block in &blocks {
             if let Block::Quote(quoted) = block {
-                own_words(quoted, max, &mention, &mut out);
+                own_words(quoted, max, &name, &mut out);
             }
             if !out.is_empty() {
                 out.insert_str(0, "> ");
@@ -857,12 +1030,7 @@ pub fn excerpt(body: &str, max: usize, mention: impl Fn(&PublicKey) -> String) -
 
 /// Add the words of `blocks` outside quotes to `out`, until it has more
 /// than `max` characters.
-fn own_words(
-    blocks: &[Block],
-    max: usize,
-    mention: &impl Fn(&PublicKey) -> String,
-    out: &mut String,
-) {
+fn own_words(blocks: &[Block], max: usize, name: &impl Fn(Linked) -> String, out: &mut String) {
     for (i, block) in blocks.iter().enumerate() {
         match block {
             Block::Paragraph(lines) => {
@@ -874,7 +1042,8 @@ fn own_words(
                             Span::Text { text, .. } | Span::Code(text) | Span::Url(text) => {
                                 text.clone()
                             }
-                            Span::Mention(pubkey) => mention(pubkey),
+                            Span::Mention(pubkey) => name(Linked::Person(*pubkey)),
+                            Span::Post(id) => name(Linked::Post(*id)),
                         })
                         .collect();
                     if quotes_next && n + 1 == lines.len() && is_attribution(&line) {
@@ -903,7 +1072,7 @@ fn add_words(out: &mut String, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use nostr_sdk::prelude::{EventId, Keys, Nip19Profile, RelayUrl};
+    use nostr_sdk::prelude::{Coordinate, Keys, Nip19Profile, RelayUrl};
 
     use super::*;
 
@@ -913,7 +1082,15 @@ mod tests {
 
     /// Mentions named by their npub's first characters, as `@npub1abcd`.
     fn markdown(body: &str) -> String {
-        super::markdown(body, short)
+        super::markdown(body, called)
+    }
+
+    /// Posts are called by their id's first characters, as `^ab12`.
+    fn called(linked: Linked) -> String {
+        match linked {
+            Linked::Person(pubkey) => short(&pubkey),
+            Linked::Post(id) => format!("^{}", &id.to_hex()[..4]),
+        }
     }
 
     fn short(pubkey: &PublicKey) -> String {
@@ -1165,15 +1342,16 @@ mod tests {
     #[test]
     fn other_nostr_links_are_text() {
         let a = npub(&key());
-        let note = EventId::from_hex(&"ab".repeat(32))
-            .unwrap()
+        // An event by its address rather than its id: an article, say.
+        let address = Coordinate::new(Kind::LongFormTextNote, key())
+            .identifier("macros")
             .to_bech32()
             .unwrap();
         // One wrong letter, whichever the random key ends in.
         let wrong = if a.ends_with('x') { 'z' } else { 'x' };
         let broken = format!("nostr:{}{wrong}", &a[..a.len() - 1]);
         for s in [
-            format!("nostr:{note}"),
+            format!("nostr:{address}"),
             format!("xnostr:{a}"),
             format!("npub: {a}"),
             broken,
@@ -1183,6 +1361,98 @@ mod tests {
         }
         let code = format!("`nostr:{a}`");
         assert_eq!(spans(&code), vec![Span::Code(format!("nostr:{a}"))]);
+    }
+
+    fn post(n: u8) -> EventId {
+        EventId::from_byte_array([n; 32])
+    }
+
+    #[test]
+    fn links_to_posts_are_found_in_all_their_forms() {
+        let (a, b) = (post(0xab), post(0xcd));
+        let author = key();
+        let relay = RelayUrl::parse("wss://relay.example.com").unwrap();
+        let full = post_url(&a, &author);
+        assert!(full.starts_with("nostr:nevent1"), "{full}");
+        let with_relay = Nip19Event::new(b).relays([relay]).to_bech32().unwrap();
+        let line = format!("see {full}, nostr:{with_relay} (nostr:{}).", note(&a));
+        assert_eq!(
+            spans(&line),
+            vec![
+                text("see "),
+                Span::Post(a),
+                text(", "),
+                Span::Post(b),
+                text(" ("),
+                Span::Post(a),
+                text(")."),
+            ]
+        );
+        assert_eq!(spans(&full.to_uppercase()), vec![Span::Post(a)]);
+        // Where each is, in quotes too, and who is said to have written it.
+        let body = format!("> {full}\n\nno `{full}` here, but nostr:{with_relay}");
+        let refs = post_refs(&body);
+        assert_eq!(refs.len(), 2, "{refs:?}");
+        assert_eq!(&body[refs[0].range.clone()], full);
+        assert_eq!((refs[0].id, refs[0].author), (a, Some(author)));
+        assert!(refs[0].quoted && !refs[1].quoted);
+        assert_eq!((refs[1].id, refs[1].author), (b, None));
+        assert_eq!(post_links(&body).len(), 2);
+        // Nobody is named by one.
+        assert!(names(&body).is_empty());
+    }
+
+    #[test]
+    fn a_bare_link_to_a_post_is_text_until_written() {
+        let id = note(&post(0xab));
+        for before in ["", "see ", "(", "*"] {
+            let line = format!("{before}{id}");
+            let refs = post_refs(&line);
+            assert_eq!(refs.len(), 1, "{line}");
+            assert!(refs[0].bare);
+            assert_eq!(&line[refs[0].range.clone()], id);
+            assert!(post_links(&line).is_empty());
+            assert!(!spans(&line).iter().any(|s| matches!(s, Span::Post(_))));
+        }
+        // Addresses, and what only looks like a link.
+        let wrong = if id.ends_with('x') { 'z' } else { 'x' };
+        for line in [
+            format!("njump.me/{id}"),
+            format!("https://njump.me/{id}"),
+            format!("xnostr:{id}"),
+            format!("x{id}"),
+            format!("{}{wrong}", &id[..id.len() - 1]),
+            "note1".to_string(),
+            "nevent1 é".to_string(),
+        ] {
+            assert!(post_refs(&line).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn links_to_posts_say_what_the_reader_has() {
+        let a = post(0xab);
+        let url = format!("nostr:{}", note(&a));
+        let body = format!("*see* {}!", post_url(&a, &key()));
+        assert_eq!(markdown(&body), format!("*see* [\\^abab]({url})\\!"));
+        assert_eq!(linked_post(&url), Some(a));
+        assert_eq!(linked_post(&post_url(&a, &key())), Some(a));
+        assert_eq!(linked_post(&note(&a)), None, "bare");
+        assert_eq!(linked_post(&format!("{url}?")), None);
+        assert_eq!(linked_post(&mention_url(&key())), None);
+        assert_eq!(mentioned(&url), None);
+        // A subject can hold anything, and stays inside the link.
+        let label = super::markdown(&body, |_| "a](http://x.org)\n[b".into());
+        assert_eq!(
+            label,
+            format!("*see* [a\\]\\(http\\:\\/\\/x\\.org\\) \\[b]({url})\\!")
+        );
+        assert_eq!(excerpt(&body, 40, called), "see ^abab!");
+    }
+
+    /// The `note1…` of a post.
+    fn note(id: &EventId) -> String {
+        id.to_bech32().unwrap()
     }
 
     #[test]

@@ -504,10 +504,22 @@ impl Kremvax {
         relays: &mut [RelayReport],
         filters: Vec<Filter>,
     ) -> Result<()> {
+        self.fetch_all(client, opts, relays, filters, &mut Found::default())
+            .await
+    }
+
+    /// [`Kremvax::fetch_everywhere`], adding what is new to `found`.
+    pub(crate) async fn fetch_all(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        relays: &mut [RelayReport],
+        filters: Vec<Filter>,
+        found: &mut Found,
+    ) -> Result<()> {
         if filters.is_empty() {
             return Ok(());
         }
-        let mut ignored = Found::default();
         for relay_report in relays.iter_mut().filter(|r| r.connected) {
             let url = relay_report.url.clone();
             let mut pass = RelayPass {
@@ -516,7 +528,7 @@ impl Kremvax {
                 url: &url,
                 opts,
                 report: relay_report,
-                found: &mut ignored,
+                found: &mut *found,
                 followed: None,
             };
             for filter in &filters {

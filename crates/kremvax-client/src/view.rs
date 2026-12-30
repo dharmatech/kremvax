@@ -8,6 +8,7 @@ use nostr_sdk::prelude::*;
 
 use crate::mute::Muted;
 use crate::reading::ReadingMode;
+use crate::text::Linked;
 
 /// Longest profile name shown.
 const MAX_NAME_CHARS: usize = 40;
@@ -492,6 +493,9 @@ pub struct PostView {
     /// The people the body mentions (spec 4.4), in order. Empty when the
     /// post is deleted.
     pub mentions: Vec<Mention>,
+    /// The posts the body links to (spec 4.4), in order. Empty when the
+    /// post is deleted.
+    pub links: Vec<PostLink>,
     /// Who likes it. Nobody, when the post is deleted.
     pub likes: Likes,
 }
@@ -692,17 +696,57 @@ pub struct Mention {
     pub person: Author,
 }
 
+/// A link in a post's body to a post: where it is, and what it leads to.
+#[derive(Debug, Clone)]
+pub struct PostLink {
+    /// The `nostr:nevent1…` or `nostr:note1…` link, as a byte range of the
+    /// body.
+    pub range: Range<usize>,
+    pub id: EventId,
+    /// The post, or `None` when it, or the thread it is in, is not in the
+    /// local store ([`Kremvax::download`](crate::Kremvax::download) asks
+    /// the relays for it).
+    pub to: Option<LinkedPost>,
+}
+
+/// A post as a link to it shows it: from the reader's own store, never from
+/// the text around the link.
+#[derive(Debug, Clone)]
+pub struct LinkedPost {
+    pub id: EventId,
+    /// The thread's first post, which may be this one.
+    pub thread: EventId,
+    pub group: GroupName,
+    /// Its subject: its own, or else the thread's (spec section 5.5).
+    pub subject: String,
+    /// Named and marked as authors are.
+    pub author: Author,
+    pub created_at: Timestamp,
+    /// The start of what its author wrote, on one line
+    /// ([`crate::text::excerpt`]). Empty when it is deleted.
+    pub excerpt: String,
+    /// Its author deleted it.
+    pub deleted: bool,
+    /// Written by someone the user muted.
+    pub muted: bool,
+}
+
 impl PostView {
+    /// What the body's link to `id` leads to, if that is stored here.
+    pub fn linked(&self, id: &EventId) -> Option<&LinkedPost> {
+        self.links.iter().find(|l| l.id == *id)?.to.as_ref()
+    }
+
     pub fn deleted(&self) -> bool {
         self.body.is_none()
     }
 
     /// The start of what its author wrote, on one line, for a line in a
-    /// tree ([`crate::text::excerpt`]), with each mention as `mention` of
-    /// the person. `None` when it is deleted.
-    pub fn excerpt(&self, mention: impl Fn(&PublicKey) -> String) -> Option<String> {
+    /// tree ([`crate::text::excerpt`]), with each mention and link to a post
+    /// as `name` of what it leads to. `None` when it is deleted.
+    pub fn excerpt(&self, name: impl Fn(Linked) -> String) -> Option<String> {
         let body = self.body.as_deref()?;
-        Some(crate::text::excerpt(body, EXCERPT, mention))
+        Some(crate::text::excerpt(body, EXCERPT, name))
     }
 }
 
@@ -832,6 +876,7 @@ mod tests {
             muted: false,
             hidden: false,
             mentions: Vec::new(),
+            links: Vec::new(),
             likes: Likes::default(),
         };
         let reader = "Reader macros (was: Macros)";

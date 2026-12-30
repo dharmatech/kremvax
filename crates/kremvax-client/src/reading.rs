@@ -552,6 +552,7 @@ mod tests {
                 pending: false,
                 muted: false,
                 hidden: false,
+                links: vec![],
                 mentions: Vec::new(),
                 likes: Likes::default(),
             })

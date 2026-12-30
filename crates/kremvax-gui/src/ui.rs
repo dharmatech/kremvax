@@ -1,9 +1,12 @@
 //! Small drawing helpers shared by the screens.
 
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
 use gpui_kit::*;
-use kremvax_client::{Activity, Author, Likes, Posted, PublicKey, SyncReport, text, view};
+use kremvax_client::{
+    Activity, Author, Likes, LinkedPost, Posted, PublicKey, SyncReport, Timestamp, text, view,
+};
 
 /// A color for a person, the same every time.
 pub fn person_color(pubkey: &PublicKey) -> Hsla {
@@ -160,6 +163,53 @@ pub fn mention_tip(author: &Author) -> String {
         );
     }
     out
+}
+
+/// A link to a post that isn't stored here. Only the post itself could say
+/// more: the link's author could write anything.
+pub const NOT_HERE: &str = "⇣ a post you don't have yet";
+
+/// Most characters of a subject in a link to a post.
+const LINK_SUBJECT: usize = 60;
+
+/// A link to a post, in another post's text: `↗ Macros · nooga ✓,
+/// 2026-12-23`.
+pub fn post_label(post: &LinkedPost) -> String {
+    let mut subject: String = post.subject.chars().take(LINK_SUBJECT).collect();
+    if subject.len() < post.subject.len() {
+        subject.push('…');
+    }
+    // As a mention names people, but for the `@`: it doesn't tell them.
+    let author = mention_label(&post.author);
+    format!(
+        "↗ {subject} · {}, {}",
+        author.trim_start_matches('@'),
+        view::list_time(post.created_at, Timestamp::now())
+    )
+}
+
+/// The tooltip over a link to a post: its group, and how the post starts.
+/// `None` stands for a post that isn't stored here.
+pub fn post_tip(post: Option<&LinkedPost>) -> String {
+    let Some(post) = post else {
+        return "Click to see about downloading it.".to_string();
+    };
+    let start = match post {
+        _ if post.deleted => "Deleted by its author.".to_string(),
+        _ if post.muted => format!("You muted {}.", post.author.name),
+        _ if post.excerpt.is_empty() => String::new(),
+        _ => post.excerpt.clone(),
+    };
+    format!("In {}\n{start}", group_path(post.group.as_str()))
+        .trim_end()
+        .to_string()
+}
+
+/// A tooltip that wraps: the start of a post is longer than a window is
+/// wide.
+pub fn wide_tooltip(text: String, window: &mut Window, cx: &mut App) -> AnyView {
+    let text = SharedString::from(text);
+    Tooltip::element(move |_, _| div().max_w(px(420.)).child(text.clone())).build(window, cx)
 }
 
 /// An error message.

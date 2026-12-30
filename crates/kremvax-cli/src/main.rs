@@ -2801,6 +2801,7 @@ mod tests {
             pending: false,
             muted,
             hidden: false,
+            links: vec![],
             mentions: Vec::new(),
             likes: Likes::default(),
         };
@@ -2889,6 +2890,7 @@ mod tests {
                 pending: false,
                 muted: false,
                 hidden: false,
+                links: vec![],
                 mentions,
                 likes: Likes::default(),
             }],
@@ -3033,6 +3035,7 @@ mod tests {
             pending: false,
             muted: false,
             hidden,
+            links: vec![],
             mentions: Vec::new(),
             likes: Likes::default(),
         };

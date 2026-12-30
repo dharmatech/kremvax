@@ -14,18 +14,22 @@
 //! `p`, as NIP-22 asks, which is what lets them find the post. A mention
 //! inside a quote keeps its link and gets no tag: quoting a post doesn't
 //! tell the people it mentions a second time.
+//!
+//! Links to other posts are written here too. A `nevent1…` or `note1…`
+//! pasted without its `nostr:` gets it, and each post linked to outside
+//! quotes is cited with a `q` tag, as NIP-22 says. Its author isn't told.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use nostr_sdk::prelude::*;
 
-use crate::Kremvax;
 use crate::compose::DraftError;
 use crate::error::Result;
 use crate::text::{self, Named};
 use crate::trust::TrustWeb;
 use crate::view::{self, Author};
+use crate::{Kremvax, tag};
 
 /// A body with its mentions written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +43,33 @@ pub(crate) struct Written {
     /// The `@word`s that named nobody the user trusts, left as text, each
     /// once, as typed.
     pub unmatched: Vec<String>,
+    /// The posts linked to outside quotes, in order, each once, with their
+    /// authors where known: what to cite with `q`.
+    pub cited: Vec<(EventId, Option<PublicKey>)>,
+}
+
+impl Written {
+    /// The tags that tell the people mentioned, but for `told`, who is
+    /// tagged already, and that cite the posts linked to.
+    pub(crate) fn tags(&self, told: Option<&PublicKey>) -> Result<Vec<Tag>> {
+        let mut tags: Vec<Tag> = self
+            .mentioned
+            .iter()
+            .filter(|pk| Some(*pk) != told)
+            .map(|pk| Tag::public_key(*pk))
+            .collect();
+        for (id, author) in &self.cited {
+            // No relay hint: the store does not record where events were
+            // seen.
+            let id = id.to_hex();
+            let author = author.map(|pk| pk.to_hex());
+            tags.push(match &author {
+                Some(author) => tag(["q", &id, "", author])?,
+                None => tag(["q", &id])?,
+            });
+        }
+        Ok(tags)
+    }
 }
 
 impl Kremvax {
@@ -96,11 +127,35 @@ impl Kremvax {
             }
         }
         out.push_str(&body[at..]);
+        let (out, cited) = self.write_links(&out).await?;
         Ok(Written {
             body: out,
             mentioned,
             unmatched,
+            cited,
         })
+    }
+
+    /// Write the links to posts in `body`: make links of the bare ones
+    /// outside quotes, and say which posts are linked to there.
+    async fn write_links(&self, body: &str) -> Result<(String, Vec<(EventId, Option<PublicKey>)>)> {
+        let mut out = String::with_capacity(body.len());
+        let mut at = 0;
+        let mut cited: Vec<(EventId, Option<PublicKey>)> = Vec::new();
+        for link in text::post_refs(body).into_iter().filter(|l| !l.quoted) {
+            if link.bare {
+                out.push_str(&body[at..link.range.start]);
+                out.push_str("nostr:");
+                at = link.range.start;
+            }
+            if cited.iter().all(|(id, _)| *id != link.id) {
+                // The post itself knows best who wrote it.
+                let stored = self.store.event(&link.id).await?.map(|e| e.pubkey);
+                cited.push((link.id, stored.or(link.author)));
+            }
+        }
+        out.push_str(&body[at..]);
+        Ok((out, cited))
     }
 
     /// For each of `words` (folded), the people the user trusts who go by
