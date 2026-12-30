@@ -278,6 +278,23 @@ the link. When writing (issue #7):
   but adds no tag: quoting a post doesn't tell the people it mentions a
   second time.
 
+Kremvax reads `nostr:note1...` links to posts too, and shows every link to
+a post by the subject, author and date of the reader's own copy, never by
+text around the link. When writing:
+
+- A `nevent1...` or `note1...` typed or pasted without its `nostr:`,
+  outside code and quotes, becomes a link.
+- Each post linked to outside quotes gets one `q` tag, with its author's
+  key where that is known and no relay hint. A link inside a `>` quote is
+  kept but adds no tag.
+- The author of the post linked to gets no `p` tag: a link doesn't tell
+  them. A mention does.
+
+A post that isn't stored locally SHOULD NOT be fetched until the reader
+asks for it, and then only from their own relays. The request tells a relay
+what they are reading, and a relay named in the link may be one its author
+chose for that.
+
 A post that mentions the reader outside quotes is news for them, like a
 reply to them: Kremvax lists it with the replies to the user, whatever
 group it is in. Sync finds it by its `p` tag.

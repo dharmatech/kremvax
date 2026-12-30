@@ -1,7 +1,8 @@
 # Links from one post to another
 
-Date: 2026-12-29. Status: prototype, on the branch `proto/post-links`, for
-dharmatech to try by hand. Not merged.
+Date: 2026-12-29. Status: built. dharmatech tried it by hand the same day
+("Feels right"). How it works now is in [gui.md](gui.md), under "Links to
+posts", and in spec section 4.4.
 
 ## Summary
 
@@ -44,7 +45,8 @@ dharmatech to try by hand. Not merged.
 
 ## Not done yet
 
-- The command-line tool and its JSON show the raw link in a post's text.
+- The command-line tool and its JSON show the raw link in a post's text,
+  and `↗ a post` for it in an `excerpt`.
 - A missing post's link is told apart by its words and arrow only: GPUI Kit
   1.1 can't color one link differently from the others.
 - Opening another thread while writing still loses the draft

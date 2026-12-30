@@ -833,7 +833,8 @@ pub fn is_attribution(line: &str) -> bool {
 }
 
 /// The URL of a folded quote's link, before its number. Nobody can write
-/// one in a post: only `http` and `https` URLs, and mentions, are links.
+/// one in a post: only `http` and `https` URLs, mentions and links to posts
+/// are links.
 const FOLD_URL: &str = "kremvax-quote:";
 
 /// The quote a link of [`markdown_folded`] shows or hides.
