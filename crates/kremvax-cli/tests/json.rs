@@ -53,11 +53,23 @@ fn err(home: &Path, args: &[&str], code: i32) -> Value {
     v["error"].clone()
 }
 
+/// Start a relay. nostr-sdk checks that a port is free, closes it and opens
+/// it again, and a program another test is launching just then can hold it
+/// for a moment. So try again, each time on a new port.
+async fn start_relay() -> MockRelay {
+    for _ in 0..4 {
+        if let Ok(relay) = MockRelay::run().await {
+            return relay;
+        }
+    }
+    MockRelay::run().await.unwrap()
+}
+
 // The relay runs on the runtime's worker threads while the test waits on
 // each `kremvax` it runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_front_end_reads_and_writes_through_json() {
-    let relay = MockRelay::run().await.unwrap();
+    let relay = start_relay().await;
     let url = relay.url().await.to_string();
     let dir = tempfile::tempdir().unwrap();
     let alice = dir.path().join("alice");
@@ -323,7 +335,7 @@ fn files_in(home: &Path) -> (String, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_front_end_learns_where_the_files_are() {
-    let relay = MockRelay::run().await.unwrap();
+    let relay = start_relay().await;
     let url = relay.url().await.to_string();
     let dir = tempfile::tempdir().unwrap();
 
@@ -362,7 +374,7 @@ async fn a_front_end_learns_where_the_files_are() {
 /// until it has the post.
 #[tokio::test(flavor = "multi_thread")]
 async fn outbox_names_the_relays_that_missed_something() {
-    let relay = MockRelay::run().await.unwrap();
+    let relay = start_relay().await;
     let url = relay.url().await.to_string();
     // A port nothing listens on, yet.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -418,7 +430,7 @@ fn without_older_quotes(post: &Value) -> String {
 /// older quotes and complete names.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_front_end_reads_one_post_at_a_time() {
-    let relay = MockRelay::run().await.unwrap();
+    let relay = start_relay().await;
     let url = relay.url().await.to_string();
     let dir = tempfile::tempdir().unwrap();
     let [kay, nooga] = ["kay", "nooga"].map(|who| dir.path().join(who));
@@ -578,7 +590,7 @@ async fn a_front_end_reads_one_post_at_a_time() {
 /// out, and new threads don't go there.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_word_groups_are_not_in_browse_nor_for_new_threads() {
-    let relay = MockRelay::run().await.unwrap();
+    let relay = start_relay().await;
     let url = relay.url().await.to_string();
     let hashtag = [["I", "#siamstr"], ["K", "#"], ["t", "siamstr"]].map(|t| Tag::parse(t).unwrap());
     let theirs = EventBuilder::new(Kind::Comment, "Good morning #siamstr")
