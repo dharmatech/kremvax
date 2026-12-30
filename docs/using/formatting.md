@@ -42,6 +42,7 @@ There's plenty more to read at https://interlisp.org/
 - **Emphasis** has to end on the line it starts on.
 - **Lists** can go inside each other: indent the inner one by two spaces or
   more. Indent the second line of an item too, or it ends the list.
+  They are new: 0.1.0-alpha.24 and older show them as typed.
 - **Numbers** stay as you type them, and a list can start at any number. If
   you type `1.` for every item, Kremvax counts for you. In a list inside
   another they show as letters (A, B, C), so "see step 2" won't match.
