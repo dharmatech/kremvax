@@ -292,6 +292,19 @@ the author's choosing would let a post call someone else's key by a
 trusted person's name. Sync fetches the profiles of people mentioned in
 new posts, so they are named even when they have written nothing here.
 
+### Clicks on links
+
+GPUI Kit's text view (1.1, and 1.2.0 as read in its source) takes a press
+that moves by even one pixel as selecting text, and then opens no link.
+dharmatech noticed: links needed several clicks where buttons needed one. So
+`ui::SteadyClicks` goes around each post's text and keeps moves from it until
+they add up to more than 6 pixels, less than a letter's width. A selection
+still starts where the button was pressed. Checked on 2026-12-29 with XTest,
+moving the pointer between press and release: without it, a link opened with
+no movement and never with one pixel; with it, always up to 5.5 pixels, and
+not at 30, which selects. It goes for every link in a post: URLs, links to
+posts, and Show older quotes.
+
 ## Fonts
 
 GPUI Kit's default system font lost bold text on Linux (Phase 0). The

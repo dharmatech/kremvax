@@ -91,7 +91,7 @@ use crate::backend::Backend;
 use crate::compose::{Compose, ComposeEvent};
 use crate::settings::{Settings, SettingsEvent};
 use crate::tree::{self, Guide};
-use crate::ui;
+use crate::ui::{self, SteadyClicks};
 
 /// How often background sync runs.
 const AUTO_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -176,6 +176,8 @@ pub struct Workspace {
     /// How high the reader likes the tree.
     tree_height: Pixels,
     pane: Pane,
+    /// Lets clicks on links in posts go through.
+    clicks: SteadyClicks,
     subscribe: Entity<InputState>,
     sync: SyncState,
     notice: Option<Notice>,
@@ -559,6 +561,7 @@ impl Workspace {
             tree_focus: cx.focus_handle(),
             tree_height: px(TREE_HEIGHT),
             pane: Pane::Thread,
+            clicks: SteadyClicks::default(),
             subscribe,
             sync: SyncState::default(),
             notice: None,
@@ -3270,7 +3273,7 @@ impl Workspace {
         let seen = open.seen.clone();
         let revealed = open.revealed.clone();
         let focus = open.focus;
-        let thread = ThreadContext::new(&open.view);
+        let thread = ThreadContext::new(&open.view, &self.clicks);
         let workspace = cx.entity().downgrade();
         let posts = list(open.list.clone(), move |ix, window, cx| {
             let Some(item) = items.borrow().get(ix).cloned() else {
@@ -3335,7 +3338,7 @@ impl Workspace {
 
         let post = open.row(open.chosen).map(|row| {
             let shown = open.revealed.borrow().contains(&row.post.id);
-            let thread = ThreadContext::new(&open.view);
+            let thread = ThreadContext::new(&open.view, &self.clicks);
             let workspace = cx.entity().downgrade();
             // Its own id, so that each post starts at its top.
             div()
@@ -3842,19 +3845,22 @@ fn unread_badge(n: usize, cx: &App) -> Div {
         .child(n.to_string())
 }
 
-/// What a post's menu needs to know about its thread.
+/// What drawing a post needs to know about its thread, for its menu, and
+/// about the mouse, for its links.
 struct ThreadContext {
     id: EventId,
     subject: String,
     muted: Option<Muted>,
+    clicks: SteadyClicks,
 }
 
 impl ThreadContext {
-    fn new(view: &ThreadView) -> Self {
+    fn new(view: &ThreadView, clicks: &SteadyClicks) -> Self {
         Self {
             id: view.id,
             subject: view.subject.clone(),
             muted: view.muted,
+            clicks: clicks.clone(),
         }
     }
 }
@@ -3987,7 +3993,7 @@ fn render_post(
                 .map(|link| (link.id, ui::post_tip(link.to.as_ref())))
                 .collect();
             let (workspace, id) = (workspace.clone(), post.id);
-            TextView::markdown(
+            let text = TextView::markdown(
                 SharedString::from(format!("body-{}", post.id.to_hex())),
                 md.clone(),
             )
@@ -4019,8 +4025,8 @@ fn render_post(
                 } else if text::mentioned(url).is_none() {
                     cx.open_url(url);
                 }
-            })
-            .into_any_element()
+            });
+            thread.clicks.over(text).into_any_element()
         }
         None => div()
             .italic()
@@ -4316,16 +4322,20 @@ mod tests {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
+    use gpui_kit::base::TextSelection;
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window};
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Context, Entity, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, PlatformInput, TestAppContext, Window, point, px,
+    };
     use kremvax_client::nostr_sdk::prelude::MockRelay;
     use kremvax_client::{
         Downloaded, EventId, Fetched, GroupName, Kremvax, Paths, ReadingMode, ThreadLayout, text,
     };
     use tempfile::TempDir;
 
-    use super::{Notice, NoticeButton, OpenThread, Workspace};
+    use super::{NAME_LINE, Notice, NoticeButton, OpenThread, Workspace};
     use crate::backend::{Backend, runtime};
 
     /// The third post of the thread, which quotes a quote.
@@ -4790,5 +4800,73 @@ mod tests {
         let (text, _) = screen.notice().unwrap();
         assert_eq!(text, "None of your relays has this post.");
         assert_eq!(screen.opened(), Some(links));
+    }
+
+    /// The mouse is seldom held perfectly still. A link in a post opens all
+    /// the same, and a drag from it still selects text.
+    #[gpui_kit::test]
+    fn a_click_on_a_link_may_move_a_little(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        let links = screen.linking(&[posts[2]]);
+        let press = |s: &mut Screen, by: f32| {
+            s.update(|_, _, _| {});
+            // The link starts the post's text, under the line with its author.
+            let post = s.thread(|open| open.list.bounds_for_item(0)).flatten();
+            let at = post.unwrap().origin + point(px(28.), px(NAME_LINE + 22.));
+            s.cx.update_window(s.window, |_, window, cx| {
+                let to = at + point(px(by), px(0.));
+                let button = MouseButton::Left;
+                let mut send = |event: PlatformInput| {
+                    window.dispatch_event(event, cx);
+                    window.render_frame(cx);
+                };
+                let moved = |position, pressed_button| {
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button,
+                        ..Default::default()
+                    })
+                };
+                send(moved(at, None));
+                send(PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at,
+                    click_count: 1,
+                    ..Default::default()
+                }));
+                // A mouse tells of each step on the way.
+                for step in 1..=4 {
+                    let part = point(px(by * step as f32 / 4.), px(0.));
+                    send(moved(at + part, Some(button)));
+                }
+                send(PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: to,
+                    click_count: 1,
+                    ..Default::default()
+                }));
+            })
+            .unwrap();
+            s.cx.run_until_parked();
+        };
+        for by in [0., 1., 3., 6.] {
+            screen.read(links);
+            press(&mut screen, by);
+            screen.wait_until(|s| s.opened() == Some(posts[0]));
+        }
+        screen.read(links);
+        press(&mut screen, 60.);
+        for _ in 0..20 {
+            screen.wait_until(|_| true);
+        }
+        assert_eq!(screen.opened(), Some(links), "that was a selection");
+        let selected = |s: &mut Screen| {
+            s.cx.update_window(s.window, |_, window, cx| {
+                TextSelection::selected_text(window, cx)
+            })
+            .unwrap()
+        };
+        assert!(!selected(&mut screen).is_empty());
     }
 }

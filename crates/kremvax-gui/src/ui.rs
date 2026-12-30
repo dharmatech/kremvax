@@ -1,5 +1,8 @@
 //! Small drawing helpers shared by the screens.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
@@ -210,6 +213,73 @@ pub fn post_tip(post: Option<&LinkedPost>) -> String {
 pub fn wide_tooltip(text: String, window: &mut Window, cx: &mut App) -> AnyView {
     let text = SharedString::from(text);
     Tooltip::element(move |_, _| div().max_w(px(420.)).child(text.clone())).build(window, cx)
+}
+
+/// How far the mouse may move between pressing and releasing its button for
+/// that to be a click, in text that can be selected. A letter is wider.
+const CLICK_MOVES: f64 = 6.;
+
+/// Lets a click on a link in text that can be selected go through when the
+/// mouse isn't held perfectly still. GPUI Kit (1.2 too) takes a press that
+/// moves by even one pixel as selecting text, and then as no click. So the
+/// text isn't told of moves until they add up to more than [`CLICK_MOVES`].
+/// What is then selected still starts where the button was pressed.
+#[derive(Clone, Default)]
+pub struct SteadyClicks(Rc<Cell<Option<Press>>>);
+
+/// The mouse's button is down, since it was pressed over the text.
+#[derive(Clone, Copy)]
+struct Press {
+    at: Point<Pixels>,
+    /// The mouse has moved too far for a click.
+    drags: bool,
+}
+
+impl SteadyClicks {
+    /// `text`, with small moves kept from it. The listeners are drawn anew
+    /// with every frame, so what they know of the press is kept in `self`.
+    pub fn over(&self, text: impl IntoElement) -> Div {
+        let press = self.0.clone();
+        let listen = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+            window.on_mouse_event({
+                let press = press.clone();
+                move |event: &MouseDownEvent, phase, _, _| {
+                    let over = bounds.contains(&event.position);
+                    if phase.capture() && event.button == MouseButton::Left && over {
+                        press.set(Some(Press {
+                            at: event.position,
+                            drags: false,
+                        }));
+                    }
+                }
+            });
+            window.on_mouse_event({
+                let press = press.clone();
+                move |event: &MouseMoveEvent, phase, _, cx| {
+                    let Some(Press { at, drags: false }) = press.get() else {
+                        return;
+                    };
+                    if !phase.capture() || event.pressed_button != Some(MouseButton::Left) {
+                        return;
+                    }
+                    if (event.position - at).magnitude() > CLICK_MOVES {
+                        press.set(Some(Press { at, drags: true }));
+                    } else {
+                        cx.stop_propagation();
+                    }
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+                if phase.capture() && event.button == MouseButton::Left {
+                    press.set(None);
+                }
+            });
+        };
+        div()
+            .relative()
+            .child(canvas(|_, _, _| (), listen).absolute().size_full())
+            .child(text)
+    }
 }
 
 /// An error message.
