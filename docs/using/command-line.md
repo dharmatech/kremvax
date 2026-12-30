@@ -1,0 +1,206 @@
+# The command-line tool
+
+`kremvax` reads and writes the same discussions as the graphical client,
+from a terminal or a script. [Install it](../installing/README.md) first.
+`kremvax help` lists every command.
+
+With [a local relay](practice.md) running, in another terminal:
+
+```sh
+kremvax init --relay ws://127.0.0.1:7777
+kremvax profile set --name alice
+kremvax subscribe comp.lang.lisp
+kremvax post comp.lang.lisp                # opens your editor
+kremvax sync                               # sends your post, fetches new ones
+kremvax threads comp.lang.lisp
+kremvax replies                            # replies to you and mentions, in any group
+kremvax likes                              # your posts that people like, in any group
+kremvax show 3fa9c1d2                      # an id from the list; --peek leaves it unread
+kremvax reply 3fa9c1d2
+kremvax like 3fa9c1d2                      # unlike takes it back
+```
+
+## Your relays
+
+Without `--relay`, `kremvax init` starts you on two public relays,
+`wss://relay.primal.net` and `wss://relay.ditto.pub`.
+[Default relays](../default-relays.md) has how we choose them.
+Anything you post there can be read by anyone. Change the list with
+`kremvax relay add` and `kremvax relay remove`.
+
+## Use a key you have
+
+To use a key you already have instead of a new one, give its secret
+key (`nsec1...` or hex) on standard input. It is never an argument,
+which would leave it in your shell history:
+
+```sh
+kremvax init --import --relay ws://127.0.0.1:7777   # asks for it, without showing it
+pass show nostr/nsec | kremvax init --import        # or pipe it in
+```
+
+`init --import` then syncs once to fetch your profile and trust list.
+Until a sync has reached a relay, `kremvax profile set` and the trust
+commands refuse, since they would replace the versions on your relays.
+
+## Find groups
+
+To find groups, `kremvax browse --scan` looks on your relays and shows
+what it found as a tree: threads and posts in the last 30 days and in
+all, people, and the latest post, with each branch counting the groups
+under it. `kremvax browse comp` shows only the branch under `comp`, and
+`kremvax threads GROUP` shows a group's threads
+before you subscribe. Scanning only reads; it never sends your outbox.
+
+## Replies and likes
+
+You don't need to subscribe to a group to hear back from it. Whatever
+you subscribe to, `sync` also fetches the replies to your posts, the
+new posts in threads you started, and posts that mention you, in any
+group. It says how many of them are new, and how many new posts there are
+to read in all. `kremvax replies` lists them, newest
+first, with `*` on the ones you haven't read; `kremvax show ID` shows one
+in its thread. It fetches the likes of your posts too: `kremvax likes`
+lists the posts and who likes them, with `*` on those with new likes. A
+group you only looked into isn't otherwise kept up to date: `browse GROUP
+--scan` looks again.
+
+## Mute a person or a thread
+
+To mute someone, name them by their `npub` or by any of their posts;
+to mute a thread, name any post in it. Muting is kept on your computer
+and publishes nothing:
+
+```sh
+kremvax mute author 7f3e78f7               # the author of this post
+kremvax mute thread 3fa9c1d2
+kremvax muted                              # what you muted
+kremvax unmute author npub1...
+kremvax threads comp.lang.lisp --all       # muted threads too
+kremvax show 3fa9c1d2 --all                # muted people's posts too
+```
+
+## Trust someone
+
+To trust someone, name them by the `npub` they gave you, by one of their
+posts, or by their name. `threads` and `show` mark the people you trust
+with ✓. Anyone can copy a name and a profile, so the mark goes by key:
+someone with a trusted person's name but another key is marked `!`
+instead. A name that two people use is refused, with both keys, so you
+can pick the right one. Trusting someone who goes by the same name as
+someone you already trust warns you, with both keys. Your trust list is
+public: `sync` publishes it to your relays as a NIP-51 follow set (kind
+30000, `d` tag `kremvax-trust`), never as your kind 3 follow list.
+
+Trust spreads through trust lists. At trust depth 2, the default, the
+people on the trust lists of the people you trust are marked too, as
+`carol ✓ via bob`; at depth 3, the most, so are the people on their
+lists (`✓ via alice → bob`). Each sync fetches the lists that takes.
+When a vouch goes wrong, `distrust` the person: nobody's vouch counts
+for them, and their own list stops counting for you, so everyone
+trusted only through them loses the mark. `distrust` is kept on your
+computer and never published; they are marked `✗`. Muting someone stops
+their list counting too.
+
+```sh
+kremvax trust npub1...                     # a key someone gave you
+kremvax trust 7f3e78f7                     # the author of this post
+kremvax trust alice                        # a name, if only one person uses it
+kremvax trusted                            # whom you trust, and don't
+kremvax trusted --all                      # also whom you trust through them
+kremvax untrust npub1...
+kremvax trust-depth 3                      # 1, 2 (the default) or 3
+kremvax distrust 7f3e78f7                  # undo a bad vouch, privately
+kremvax undistrust npub1...
+```
+
+## Choose what you see of strangers
+
+The reading mode decides what you see of the people you don't know:
+everyone but the people you trust, within your trust depth, and the
+people they or you replied to in that thread. `everyone`, the default,
+shows them. `collapse` folds each run of their posts in a thread into
+one line, such as `(3 posts from people you don't know)`, and `trusted`
+leaves them out. In both, the threads they start aren't listed but
+counted, `threads` counts the replies hidden in a HIDDEN column, and
+`groups` and `browse` say how many posts are hidden. People you chose
+not to trust count as people you don't know, even where someone you
+trust replied to them. The mode is kept in `config.toml`
+(`reading_mode`):
+
+```sh
+kremvax reading-mode                       # the mode, and what it does
+kremvax reading-mode collapse              # everyone, collapse or trusted
+```
+
+## Try it as two people
+
+To try this with a friend before inviting anyone, keep two identities
+on one machine, each in its own home, and swap `npub`s:
+
+```sh
+KREMVAX_HOME=/tmp/alice kremvax init --relay ws://127.0.0.1:7777
+KREMVAX_HOME=/tmp/bob kremvax init --relay ws://127.0.0.1:7777
+KREMVAX_HOME=/tmp/alice kremvax trust BOBS_NPUB
+KREMVAX_HOME=/tmp/bob kremvax trust ALICES_NPUB
+```
+
+## Offline, and sending
+
+Reading never needs the network: `threads` and `show` read the local
+store, and `post` and `reply` queue posts in an outbox that `sync` sends
+to all your relays. If one of them is down or refuses a post, later syncs
+offer it that post again.
+
+## Drafts
+
+`post` and `reply` open `$VISUAL` or `$EDITOR` on a plain-text draft:
+
+```text
+Group: comp.lang.lisp
+Subject: Macros vs. functions for DSLs
+
+Do you reach for macros or plain functions when building a DSL?
+```
+
+A reply has only the `Subject:` header, and quotes the post it answers.
+For scripts, `--file PATH` reads the same format from a file (`-` for
+standard input). `kremvax post GROUP --file PATH` uses GROUP when the
+draft has no `Group:` header, and refuses a draft that names another
+group.
+
+## Scripts and other front ends
+
+For scripts and other front ends, `--json` makes any command print one
+JSON object instead of sentences, and an error is a JSON object too,
+with a `kind` a program can act on, such as `not_found` or
+`several_people`. `--draft` prints the draft the editor would start
+from, so a front end can open it in its own buffer and send it back
+with `--file -`. The output is described in
+[JSON output](../json-output.md):
+
+```sh
+kremvax --json threads comp.lang.lisp | jq -r '.threads[].subject'
+kremvax --json show 3fa9c1d2 | jq '.posts[] | {name: .author.name, body}'
+kremvax --json reply 3fa9c1d2 --draft | jq -r .draft
+```
+
+## Where your files are
+
+Your identity lives in `~/.local/share/kremvax/` (the secret key is in
+`secret.key`, readable only by you) and your relay list in
+`~/.config/kremvax/config.toml`. On a Mac, both are in
+`~/Library/Application Support/kremvax/`. `kremvax whoami` shows where
+yours are. To keep a second identity apart, for
+example to talk to yourself while testing, set `KREMVAX_HOME`:
+
+```sh
+KREMVAX_HOME=/tmp/bob kremvax init --relay ws://127.0.0.1:7777
+```
+
+## Read more
+
+- [Web of trust](../web-of-trust.md)
+- [JSON output](../json-output.md), for programs that use `kremvax`
+- [The graphical client](graphical-client.md)
+- [All documentation](../README.md)

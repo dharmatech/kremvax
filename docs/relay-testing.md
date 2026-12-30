@@ -161,6 +161,7 @@ KREMVAX_TEST_RELAY=ws://127.0.0.1:7778 cargo test -p kremvax-client --test real_
 
 `-store badger` selects the Badger backend, and `-max-limit N` sets the
 cap. Building needs Go 1.24 or newer and a C compiler (for LMDB).
+Without `KREMVAX_TEST_RELAY`, the tests are skipped.
 
 To run against a public relay (this publishes test posts there, so ask
 its operator first; [Default relays](default-relays.md) has a gentler

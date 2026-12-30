@@ -83,6 +83,6 @@ that.
 
 ## Read more
 
-- [Getting started](../../README.md#the-graphical-client)
+- [Getting started](../using/README.md)
 - [Installing Kremvax](README.md)
 - [All documentation](../README.md)

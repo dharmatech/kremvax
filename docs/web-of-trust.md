@@ -100,7 +100,7 @@ people you know, and it grows from there.
 
 - [The trust list as a Nostr event](spec.md#48-trust-list), for other
   clients that want to read or write it
-- [Try it against made-up trolls](../README.md#the-graphical-client), on
+- [Try it against made-up trolls](using/practice.md), on
   a relay on your own computer
 - [Why it was designed this way](phase-3-design.md#8-the-trust-roadmap-2026-12-15)
 - [All documentation](README.md)

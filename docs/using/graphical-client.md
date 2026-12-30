@@ -1,0 +1,132 @@
+# The graphical client
+
+A tour of the screens. [Getting started](README.md) covers the first
+start.
+
+![Subscribed groups on the left, the threads of comp.lang.lisp in the
+middle, and a nested thread on the right](../images/kremvax-gui.png)
+
+## Replies to you
+
+**Replies to you** (top left) lists the threads where someone answered
+one of your posts, posted in a thread you started, or mentioned you, in
+any group, whether you subscribe to it or not, with how many you haven't
+read. Opening one shows the whole thread. Your reading mode and mutes
+apply to them, since anyone can tag you.
+
+## Likes
+
+**Likes** (under it) lists your posts that people like, in any group,
+with who likes them. The small number is how many of your posts have new
+likes; opening the list clears it, and choosing a post opens its thread
+there.
+
+## Groups
+
+**Groups** (left): **Subscribed** lists your groups; subscribe by typing
+a name such as `comp.lang.lisp`. The count is how many posts you haven't
+read.
+
+**Browse** shows every group seen on your relays as a tree, with its
+posts and people in the last 30 days. Branches such as `comp` start
+folded and count everything under them; the chevron unfolds one. Browse
+scans your relays the first time you open it (scanning only reads), and
+**Scan relays** looks again. Top-level names such as `comp` are only
+headings, and new threads go in a group under one.
+
+A single word such as `asknostr` is a hashtag of other Nostr clients:
+Browse leaves those out, but you can subscribe to one by typing it.
+
+Choosing a group shows its threads without subscribing, with
+**Subscribe**, and **Scan** to look again in that group and the groups
+under it. Sync doesn't keep such a group up to date, and its header says
+so; replies to you arrive either way.
+
+## Threads
+
+**Threads** (middle): newest activity first. A dot marks threads with
+posts you haven't read, a check mark the people you trust, and a crossed
+circle the people you don't.
+
+Threads you muted, or started by someone you muted, wait behind a line
+at the end that shows them.
+
+Above the list, **People you don't know: Show, Collapse, Hide** is the
+reading mode. Collapse folds each run of posts by people you don't know
+into one line with **Show**; Hide leaves them out, and the thread's
+header counts them, with **Show them**. People you trust, and the people
+they (or you) reply to in a thread, are always shown, so a newcomer
+someone answered stays. In both, threads started by people you don't
+know wait behind a line at the end of the list, a number beside Replies
+counts what is hidden, and a crossed eye in the groups list and in
+Browse counts it too.
+
+## The thread
+
+**The thread** (right): the whole discussion as a tree. Posts are marked
+read as they scroll into view. A reply that changes the subject shows
+the new one; a deleted post keeps its place as a placeholder; quotes
+inside a quote are folded behind **Show older quotes**; your own posts
+say "not sent yet" until a relay has them.
+
+The heart on a post likes it, publicly, and clicking it again takes that
+back; the tooltip says who likes the post. People you muted don't count,
+nor do people you don't know when the reading mode hides them.
+
+The **⋯** menu on a post trusts, doesn't trust or mutes its author, or
+mutes the thread. People you trust are marked **trusted** beside their
+name, and people you trust through them **trusted via bob**, with the
+whole path (you → alice → bob → carol) in a tooltip. **Don't trust**
+marks someone **not trusted**: nobody's vouch counts for them, and their
+own trust list stops counting for you.
+
+The marks go by key, so someone who copies a trusted person's name and
+profile doesn't get them: their posts say **not the NAME you trust**
+instead, and the thread list puts a warning sign beside them. Trusting a
+second person by a name you already trust warns you.
+
+A muted person's replies shrink to one line that keeps its place, with
+**Show**. The notice at the top can undo a trust, a don't-trust or a
+mute.
+
+## Settings
+
+Settings lists everyone you trust, with a field to paste the `npub`
+someone gave you; how far trust spreads (1, 2 or 3 hops); the reading
+mode; everyone you trust through others, each with **Don't trust**; the
+people you don't trust; and everything you muted.
+
+## All posts and Tree
+
+**All posts** and **Tree** (top right of the thread) are two ways to
+read it. The tree has one line for each post, showing who answers whom
+and how the post starts, over the one you are reading. Click a line, or
+press the up and down keys. There, a post is marked read when you get to
+it. Kremvax remembers which you used last.
+
+## Writing
+
+**New thread** and **Reply** open a form in the right-hand column. A
+reply starts with the post it answers quoted.
+
+## Sync
+
+**Sync** sends what you wrote and fetches new posts.
+
+The client also syncs at startup, every five minutes, and right after
+you post; Settings turns that off.
+
+The line at the bottom says how the last sync went and what it covered
+(it says so when you aren't subscribed to any groups), and **Details**
+shows each relay's result, anything not sent yet, and anything one of
+your relays missed while another took it. Kremvax keeps offering that
+relay what it missed for a week.
+
+## Read more
+
+- [Web of trust](../web-of-trust.md): how the trust marks and the reading
+  mode work
+- [Practice on a private relay](practice.md), with sample groups and
+  made-up spammers
+- [The command-line tool](command-line.md)
+- [All documentation](../README.md)

@@ -72,5 +72,5 @@ Kremvax, and it doesn't work with the Emacs client.
 
 ## Read more
 
-- [Getting started](../../README.md#the-graphical-client)
+- [Getting started](../using/README.md)
 - [All documentation](../README.md)

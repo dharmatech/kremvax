@@ -87,5 +87,5 @@ them.
 ## Read more
 
 - [Installing Kremvax](README.md)
-- [Getting started](../../README.md#the-graphical-client)
+- [Getting started](../using/README.md)
 - [All documentation](../README.md)

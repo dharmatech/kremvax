@@ -101,8 +101,8 @@ cargo run --release -p kremvax-gui -- --home /tmp/kremvax-test
 On the first screen, remove the public relays and add
 `ws://127.0.0.1:7777`. Then subscribe to `comp.lang.lisp`, or find the
 groups under **Browse**. `sample-showcase` prints the keys of two
-people; trust them in Settings to see the trust marks. The README's
-[Trying it](../README.md#trying-it) section describes the screens.
+people; trust them in Settings to see the trust marks.
+[The graphical client](using/graphical-client.md) describes the screens.
 
 To try it with other people, keep the public relays. Posts there are
 public. Put test posts in `test.kremvax`, and talk about Kremvax in
