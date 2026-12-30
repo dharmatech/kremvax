@@ -414,9 +414,10 @@ first post, and lets a front end go to a post's parent.
 thread. `excerpt` is the start of what the author wrote, on one line of at
 most 240 characters, with `…` after it when there is more: without what
 they quote or the `NAME wrote:` before it, without the marks of
-`*emphasis*` and code, with each mention as `@name` and each link to a post
-as `↗ a post`. A post that only quotes gives the start of its quote, after a `>`. It is null when the post
-is deleted. `new_subject` is set only where the subject isn't that of the
+`*emphasis*` and code, with `•` or its number before each item of a list,
+with each mention as `@name` and each link to a post as `↗ a post`. A post
+that only quotes gives the start of its quote, after a `>`. It is null when
+the post is deleted. `new_subject` is set only where the subject isn't that of the
 post it answers, and leaves out the old one in `(was: …)`. `subject` is
 the whole of it, on every reply whose subject isn't the thread's.
 

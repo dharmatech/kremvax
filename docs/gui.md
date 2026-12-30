@@ -257,6 +257,10 @@ library's `text::markdown` turns a body into Markdown in which:
 - the conventions become Markdown: `*em*`, `**strong**`, `` `code` ``,
   `>` quotes (nested, and code inside quotes), fenced code, bare URLs as
   autolinks;
+- lists become Markdown lists. Two numbered lists in a row are written with
+  `.` and `)`, or the parser would join them. GPUI Kit draws the numbers of
+  a list inside another as letters (A., then a.), and we leave it at that
+  (dharmatech, 2026-12-30);
 - a mention (`nostr:npub1…` or `nostr:nprofile1…`, issue #7) becomes a
   link to `nostr:npub1…` whose text the GUI chooses: `@name` from the
   mentioned person's profile, then ✓ if the user trusts them, or "(not
@@ -268,7 +272,7 @@ library's `text::markdown` turns a body into Markdown in which:
   post you don't have yet`. Over it, a tooltip gives the group and how
   the post starts;
 - every other ASCII punctuation character is escaped, so `<b>`, `# x`,
-  `1.`, `|`, `$x$`, `~~` and `[a](b)` show as typed;
+  `|`, `$x$`, `~~` and `[a](b)` show as typed;
 - line breaks are hard breaks and repeated spaces are kept.
 
 The GUI also turns off the text view's HTML parsing

@@ -248,10 +248,28 @@ naturally in any client:
 
 - Blank lines separate paragraphs.
 - Lines starting with `>` quote earlier text.
+- Lines starting with `-` or `*`, or with a number and `.` or `)`, then a
+  space and some text, are items of a list.
 - `*emphasis*`, `**strong**` and `` `code` ``.
 - Code blocks fenced with three backticks.
 - Bare URLs. A URL ending in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`
   MAY be shown as an inline image.
+
+Lists follow Markdown, with these differences, so that what was typed as
+text still reads as typed:
+
+- What belongs to an item, such as more text or a nested list, is indented
+  at least two spaces more than its marker, under a number too. A line
+  that isn't indented ends the list, even with no blank line before it.
+- A list can start right under a line of text, but a numbered one only
+  with 1: a sentence can wrap just before "1984.".
+- Numbers count up from the first. An item whose number that would change
+  starts a new list, unless all the numbers are the same, as in `1.`,
+  `1.`, `1.`.
+- A line starting with `+` is text, and so is a number with zeros before
+  it.
+- Clients MAY limit how deep lists nest, and SHOULD show what is deeper as
+  text. Kremvax stops at eight.
 
 Clients MUST NOT interpret HTML.
 

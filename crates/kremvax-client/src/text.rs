@@ -2,13 +2,13 @@
 //!
 //! A body is plain text that follows a few long-standing conventions:
 //! blank lines between paragraphs, `>` at the start of quoted lines,
-//! `*emphasis*`, `**strong**`, `` `code` ``, code blocks fenced with three
-//! backticks, bare URLs, mentions: `nostr:npub1…` and `nostr:nprofile1…`
-//! links naming a person, and links to other posts: `nostr:nevent1…` and
-//! `nostr:note1…` (NIP-21, NIP-27). [`parse`] finds exactly those and
-//! nothing else: a line starting with `#` is not a heading, `1.` does not
-//! start a list, and HTML is never interpreted. Every line break the author
-//! typed is kept.
+//! lists whose items start with `-`, `*` or a number, `*emphasis*`,
+//! `**strong**`, `` `code` ``, code blocks fenced with three backticks,
+//! bare URLs, mentions: `nostr:npub1…` and `nostr:nprofile1…` links naming
+//! a person, and links to other posts: `nostr:nevent1…` and `nostr:note1…`
+//! (NIP-21, NIP-27). [`parse`] finds exactly those and nothing else: a line
+//! starting with `#` is not a heading, and HTML is never interpreted. Every
+//! line break the author typed is kept.
 //!
 //! [`to_markdown`] writes a parsed body as CommonMark in which everything
 //! else shows exactly as typed, for clients that draw text with a Markdown
@@ -23,13 +23,21 @@ use std::ops::Range;
 
 use nostr_sdk::prelude::{EventId, FromBech32, Kind, Nip19, Nip19Event, PublicKey, ToBech32};
 
-/// A paragraph, a quote or a code block.
+/// A paragraph, a quote, a list or a code block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     /// Lines of text. The line breaks are the author's.
     Paragraph(Vec<Line>),
     /// Lines that started with `>`, parsed again without it.
     Quote(Vec<Block>),
+    /// Items that started with `-` or `*`, or with a number, each parsed
+    /// again without it.
+    List {
+        /// The first item's number, if they have numbers. The others count
+        /// up from it.
+        start: Option<u32>,
+        items: Vec<Vec<Block>>,
+    },
     /// A fenced code block, shown exactly as written.
     Code { lang: Option<String>, text: String },
 }
@@ -79,7 +87,7 @@ pub struct Style {
 /// Find the conventions in a body.
 pub fn parse(body: &str) -> Vec<Block> {
     let lines: Vec<&str> = body.lines().collect();
-    blocks(&lines, &mut Finds::default(), false)
+    blocks(&lines, &mut Finds::default(), Place::default())
 }
 
 /// The mentions in a body, in order: where each link is, as a byte range
@@ -137,7 +145,7 @@ pub struct PostRef {
 pub fn post_refs(body: &str) -> Vec<PostRef> {
     let lines: Vec<&str> = body.lines().collect();
     let mut found = Finds::default();
-    blocks(&lines, &mut found, false);
+    blocks(&lines, &mut found, Place::default());
     found
         .posts
         .into_iter()
@@ -171,7 +179,7 @@ pub fn post_links(body: &str) -> Vec<(Range<usize>, EventId)> {
 pub fn names(body: &str) -> Vec<Name> {
     let lines: Vec<&str> = body.lines().collect();
     let mut found = Finds::default();
-    blocks(&lines, &mut found, false);
+    blocks(&lines, &mut found, Place::default());
     found
         .names
         .into_iter()
@@ -196,7 +204,7 @@ pub fn names(body: &str) -> Vec<Name> {
 pub fn older_quotes(body: &str) -> Vec<Range<usize>> {
     let lines: Vec<&str> = body.lines().collect();
     let mut found = Finds::default();
-    blocks(&lines, &mut found, false);
+    blocks(&lines, &mut found, Place::default());
     let start = |s: &str| s.as_ptr() as usize - body.as_ptr() as usize;
     found
         .older
@@ -259,9 +267,23 @@ pub fn name_mentions(body: &str, name: impl Fn(&PublicKey) -> String) -> String 
     out
 }
 
+/// What the lines being parsed are inside of.
+#[derive(Debug, Clone, Copy, Default)]
+struct Place {
+    /// In a `>` quote.
+    quoted: bool,
+    /// In so many lists, one inside the other.
+    lists: usize,
+}
+
+/// Lists go this deep, and what looks like a deeper one is text. Anyone can
+/// write a line of a thousand dashes, and each level takes stack.
+const DEEPEST_LIST: usize = 8;
+
 /// Parse lines into blocks, adding to `found` where they name someone, and
-/// the older quotes. The lines are inside a `>` quote if `in_quote`.
-fn blocks<'a>(lines: &[&'a str], found: &mut Finds<'a>, in_quote: bool) -> Vec<Block> {
+/// the older quotes.
+fn blocks<'a>(lines: &[&'a str], found: &mut Finds<'a>, place: Place) -> Vec<Block> {
+    let item = |line: &'a str| list_item(line).filter(|_| place.lists < DEEPEST_LIST);
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -285,8 +307,12 @@ fn blocks<'a>(lines: &[&'a str], found: &mut Finds<'a>, in_quote: bool) -> Vec<B
                 i += 1;
             }
             let older = found.older.len();
-            let quote = blocks(&inner, found, true);
-            if in_quote && is_long(&quote) {
+            let within = Place {
+                quoted: true,
+                ..place
+            };
+            let quote = blocks(&inner, found, within);
+            if place.quoted && is_long(&quote) {
                 // It goes with everything in it.
                 found.older.truncate(older);
                 let above = lines[..start].iter().rfind(|l| !l.trim().is_empty());
@@ -299,13 +325,22 @@ fn blocks<'a>(lines: &[&'a str], found: &mut Finds<'a>, in_quote: bool) -> Vec<B
                 });
             }
             out.push(Block::Quote(quote));
+        } else if item(line).is_some() {
+            out.push(list(lines, &mut i, found, place));
         } else {
             let mut para = Vec::new();
             while let Some(&l) = lines.get(i) {
-                if l.trim().is_empty() || fence_open(l).is_some() || quoted(l).is_some() {
+                // Right under text, only a list's first number starts one:
+                // a sentence can wrap just before `1984.`.
+                let starts_list = item(l).is_some_and(|i| i.number.is_none_or(|n| n == 1));
+                if l.trim().is_empty()
+                    || fence_open(l).is_some()
+                    || quoted(l).is_some()
+                    || starts_list
+                {
                     break;
                 }
-                para.push(spans(l.trim_end(), found, in_quote));
+                para.push(spans(l.trim_end(), found, place.quoted));
                 i += 1;
             }
             out.push(Block::Paragraph(para));
@@ -314,8 +349,133 @@ fn blocks<'a>(lines: &[&'a str], found: &mut Finds<'a>, in_quote: bool) -> Vec<B
     out
 }
 
+/// The list whose first item is at `lines[*i]`, moving `i` past it.
+///
+/// What belongs to an item is indented at least two spaces more than its
+/// marker, blank lines or not. That is less than CommonMark asks for under
+/// a number, where two spaces are an easy mistake. A line that isn't
+/// indented ends the list, where CommonMark would take it as the rest of
+/// the item.
+fn list<'a>(lines: &[&'a str], i: &mut usize, found: &mut Finds<'a>, place: Place) -> Block {
+    let written = |from: usize| (from..lines.len()).find(|&n| !lines[n].trim().is_empty());
+    let within = Place {
+        lists: place.lists + 1,
+        ..place
+    };
+    let mut items = Vec::new();
+    let mut start = None;
+    let mut last = None;
+    while let Some(n) = written(*i)
+        && let Some(item) = list_item(lines[n])
+        && (items.is_empty() || continues(start, last, items.len(), item.number))
+    {
+        let mut inner = vec![item.text];
+        *i = n + 1;
+        while let Some(n) = written(*i)
+            && indentation(lines[n]) >= item.indent + 2
+        {
+            inner.extend(lines[*i..=n].iter().map(|l| dedent(l, item.width)));
+            *i = n + 1;
+        }
+        if items.is_empty() {
+            start = item.number;
+        }
+        last = item.number;
+        items.push(blocks(&inner, found, within));
+    }
+    Block::List { start, items }
+}
+
+/// Whether an item with this `number`, or none, goes on with a list of
+/// `count` items, whose first and last have these. The numbers shown count
+/// up from the first, so an item they would change starts a list of its
+/// own. Only when all of them are the same, the Markdown habit of writing
+/// `1.` each time, do they count up instead.
+fn continues(first: Option<u32>, last: Option<u32>, count: usize, number: Option<u32>) -> bool {
+    match (first, last, number) {
+        (None, None, None) => true,
+        (Some(first), Some(last), Some(number)) => {
+            let same = first == last;
+            (same && number == first) || ((!same || count == 1) && number == last + 1)
+        }
+        _ => false,
+    }
+}
+
+/// The first line of a list item.
+struct Item<'a> {
+    /// The number it starts with, unless it is a bullet.
+    number: Option<u32>,
+    /// How far its marker is indented, and how far its text, in columns.
+    indent: usize,
+    width: usize,
+    text: &'a str,
+}
+
+/// A line that starts a list item: `-`, `*`, `1.` or `1)`, a space, and
+/// some text. A `+` is not a marker: in a list of pros and cons it says
+/// something that a bullet wouldn't.
+fn list_item(line: &str) -> Option<Item<'_>> {
+    let rest = unindent(line)?;
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (number, marker) = match digits {
+        0 if rest.starts_with(['-', '*']) => (None, 1),
+        // `007.` would lose its zeros.
+        1..=9 if digits == 1 || !rest.starts_with('0') => {
+            rest[digits..].strip_prefix(['.', ')'])?;
+            (Some(rest[..digits].parse().ok()?), digits + 1)
+        }
+        _ => return None,
+    };
+    let text = rest[marker..].trim_start_matches([' ', '\t']);
+    let start = line.len() - text.len();
+    if text.trim().is_empty() || rest.len() - text.len() == marker || is_rule(rest) {
+        return None;
+    }
+    Some(Item {
+        number,
+        indent: line.len() - rest.len(),
+        width: columns(&line[..start]),
+        text,
+    })
+}
+
+/// `- - -` or `* * *`, a line across the page in Markdown.
+fn is_rule(line: &str) -> bool {
+    ['-', '*'].iter().any(|mark| {
+        line.chars().filter(|c| c == mark).count() >= 3
+            && line.chars().all(|c| c == *mark || c.is_whitespace())
+    })
+}
+
+/// How many columns some text takes, with tabs stopping at every fourth.
+fn columns(text: &str) -> usize {
+    text.chars().fold(0, |at, c| match c {
+        '\t' => at + 4 - at % 4,
+        _ => at + 1,
+    })
+}
+
+/// How far a line is indented, in columns.
+fn indentation(line: &str) -> usize {
+    columns(&line[..line.len() - line.trim_start_matches([' ', '\t']).len()])
+}
+
+/// A line without the first `width` columns of its indentation, or without
+/// all of it if there is less.
+fn dedent(line: &str, width: usize) -> &str {
+    let mut at = 0;
+    for (i, c) in line.char_indices() {
+        if at >= width || !matches!(c, ' ' | '\t') {
+            return &line[i..];
+        }
+        at += if c == '\t' { 4 - at % 4 } else { 1 };
+    }
+    &line[line.len()..]
+}
+
 /// Up to three spaces of indentation, as CommonMark allows before a quote
-/// marker or a fence.
+/// marker, a list item or a fence.
 fn unindent(line: &str) -> Option<&str> {
     let rest = line.trim_start_matches(' ');
     (line.len() - rest.len() <= 3).then_some(rest)
@@ -723,9 +883,8 @@ pub fn literal(line: &str) -> String {
 
 /// Parsed blocks as CommonMark. See [`markdown`].
 pub fn to_markdown(blocks: &[Block], name: &dyn Fn(Linked) -> String) -> String {
-    blocks
-        .iter()
-        .map(|b| block_markdown(b, name))
+    (0..blocks.len())
+        .map(|i| block_markdown(blocks, i, name))
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -772,13 +931,17 @@ fn fold(
                     _ => out.push(link),
                 }
                 if open(n) {
-                    out.push(block_markdown(block, name));
+                    out.push(block_markdown(blocks, i, name));
                 }
             }
             Block::Quote(inner) => {
                 out.push(quote_markdown(&fold(inner, name, open, true, next)));
             }
-            _ => out.push(block_markdown(block, name)),
+            Block::List { start, items } => {
+                let items = items.iter().map(|b| fold(b, name, open, quoted, next));
+                out.push(list_markdown(*start, items, delimiter(blocks, i)));
+            }
+            _ => out.push(block_markdown(blocks, i, name)),
         }
     }
     out.join("\n\n")
@@ -809,6 +972,7 @@ fn line_count(blocks: &[Block]) -> usize {
         .map(|block| match block {
             Block::Paragraph(lines) => lines.iter().map(wrapped).sum(),
             Block::Quote(inner) => line_count(inner),
+            Block::List { items, .. } => items.iter().map(|item| line_count(item)).sum(),
             Block::Code { text, .. } => text.lines().count(),
         })
         .sum()
@@ -856,14 +1020,52 @@ fn quote_markdown(inner: &str) -> String {
         .join("\n")
 }
 
-fn block_markdown(block: &Block, name: &dyn Fn(Linked) -> String) -> String {
-    match block {
+/// Items, already Markdown, as a list.
+fn list_markdown(
+    start: Option<u32>,
+    items: impl Iterator<Item = String>,
+    delimiter: char,
+) -> String {
+    items
+        .enumerate()
+        .map(|(i, item)| {
+            let marker = match start {
+                Some(n) => format!("{}{delimiter} ", n as usize + i),
+                None => "- ".to_string(),
+            };
+            let indent = " ".repeat(marker.len());
+            let lines = item.lines().enumerate().map(|(n, line)| match n {
+                0 => format!("{marker}{line}"),
+                _ if line.is_empty() => String::new(),
+                _ => format!("{indent}{line}"),
+            });
+            lines.collect::<Vec<_>>().join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What goes after the numbers of the list at `blocks[i]`. A Markdown parser
+/// takes two lists in a row as one unless this differs.
+fn delimiter(blocks: &[Block], i: usize) -> char {
+    let before = blocks[..i].iter().rev();
+    let lists = before.take_while(|b| matches!(b, Block::List { .. }));
+    if lists.count() % 2 == 0 { '.' } else { ')' }
+}
+
+/// `blocks[i]` as CommonMark.
+fn block_markdown(blocks: &[Block], i: usize, name: &dyn Fn(Linked) -> String) -> String {
+    match &blocks[i] {
         Block::Paragraph(lines) => lines
             .iter()
             .map(|l| line_markdown(l, name))
             .collect::<Vec<_>>()
             .join("\\\n"),
         Block::Quote(inner) => quote_markdown(&to_markdown(inner, name)),
+        Block::List { start, items } => {
+            let items = items.iter().map(|item| to_markdown(item, name));
+            list_markdown(*start, items, delimiter(blocks, i))
+        }
         Block::Code { lang, text } => {
             let fence = "`".repeat(longest_run(text, '`').max(2) + 1);
             let lang = lang.as_deref().unwrap_or("");
@@ -1053,6 +1255,15 @@ fn own_words(blocks: &[Block], max: usize, name: &impl Fn(Linked) -> String, out
                     add_words(out, &line);
                 }
             }
+            Block::List { start, items } => {
+                for (n, item) in items.iter().enumerate() {
+                    match start {
+                        Some(start) => add_words(out, &format!("{}.", *start as usize + n)),
+                        None => add_words(out, "•"),
+                    }
+                    own_words(item, max, name, out);
+                }
+            }
             Block::Code { text, .. } => add_words(out, text),
             Block::Quote(_) => {}
         }
@@ -1143,8 +1354,8 @@ mod tests {
     }
 
     #[test]
-    fn html_headings_and_lists_are_plain_text() {
-        let body = "<b>hi</b> <script>alert(1)</script>\n# not a heading\n1. not a list\n- nor this\n---\n| a | b |\n[link](http://x.org)";
+    fn html_headings_and_tables_are_plain_text() {
+        let body = "<b>hi</b> <script>alert(1)</script>\n# not a heading\n+ not a list\n-nor this\n---\n| a | b |\n[link](http://x.org)";
         let blocks = parse(body);
         let Block::Paragraph(lines) = &blocks[0] else {
             panic!("{blocks:?}")
@@ -1292,6 +1503,202 @@ mod tests {
                 text: "x".into()
             }]
         );
+    }
+
+    /// A list of one-line items.
+    fn list(start: Option<u32>, items: &[&str]) -> Block {
+        Block::List {
+            start,
+            items: items.iter().map(|i| vec![para(&[&[text(i)]])]).collect(),
+        }
+    }
+
+    #[test]
+    fn lists_have_bullets_or_numbers() {
+        assert_eq!(
+            parse("- one\n* two\n\n-\tthree\n\nafter"),
+            vec![
+                list(None, &["one", "two", "three"]),
+                para(&[&[text("after")]])
+            ]
+        );
+        assert_eq!(
+            parse("1. one\n2) two\n\n3. three"),
+            vec![list(Some(1), &["one", "two", "three"])]
+        );
+        // The conventions work in an item.
+        assert_eq!(
+            parse("- *a* `b`"),
+            vec![Block::List {
+                start: None,
+                items: vec![vec![para(&[&[
+                    styled("a", false, true),
+                    text(" "),
+                    Span::Code("b".into())
+                ]])]],
+            }]
+        );
+        // A bullet, then a number: two lists.
+        assert_eq!(
+            parse("- a\n1. b"),
+            vec![list(None, &["a"]), list(Some(1), &["b"])]
+        );
+    }
+
+    #[test]
+    fn a_list_can_follow_text_without_an_empty_line() {
+        let text_then = |rest: Block| vec![para(&[&[text("Ask:")]]), rest];
+        assert_eq!(parse("Ask:\n- a\n- b"), text_then(list(None, &["a", "b"])));
+        assert_eq!(parse("Ask:\n1. a"), text_then(list(Some(1), &["a"])));
+        // But a number other than 1 there is how the line wrapped.
+        assert_eq!(
+            parse("It began in\n1984. Then"),
+            vec![para(&[&[text("It began in")], &[text("1984. Then")]])]
+        );
+        // Text that isn't indented ends the list, with no empty line either.
+        assert_eq!(
+            parse("- a\n- b\nSo there."),
+            vec![list(None, &["a", "b"]), para(&[&[text("So there.")]])]
+        );
+    }
+
+    #[test]
+    fn items_hold_what_is_indented_under_them() {
+        assert_eq!(
+            parse("- one\n  more\n\n  still one\n  > said\n  ```\n  x\n\n    y\n  ```\n- two"),
+            vec![Block::List {
+                start: None,
+                items: vec![
+                    vec![
+                        para(&[&[text("one")], &[text("more")]]),
+                        para(&[&[text("still one")]]),
+                        Block::Quote(vec![para(&[&[text("said")]])]),
+                        Block::Code {
+                            lang: None,
+                            text: "x\n\n  y".into()
+                        },
+                    ],
+                    vec![para(&[&[text("two")]])],
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn lists_nest() {
+        let nested = |start, inner| {
+            vec![Block::List {
+                start,
+                items: vec![
+                    vec![para(&[&[text("a")]]), inner],
+                    vec![para(&[&[text("c")]])],
+                ],
+            }]
+        };
+        // Two spaces are enough, also under a number; so are three, four or
+        // a tab.
+        for indent in ["  ", "   ", "    ", "\t"] {
+            for (first, last, start) in [("-", "-", None), ("1.", "2.", Some(1))] {
+                let body = format!("{first} a\n{indent}- b\n{last} c");
+                assert_eq!(parse(&body), nested(start, list(None, &["b"])), "{body:?}");
+                let body = format!("{first} a\n\n{indent}1. b\n{last} c");
+                assert_eq!(
+                    parse(&body),
+                    nested(start, list(Some(1), &["b"])),
+                    "{body:?}"
+                );
+            }
+        }
+        // One space is not.
+        assert_eq!(parse("- a\n - b"), vec![list(None, &["a", "b"])]);
+    }
+
+    /// Anyone can write a post that nests without end.
+    #[test]
+    fn lists_nest_only_so_deep() {
+        fn depth(blocks: &[Block]) -> usize {
+            let inner = |b: &Block| match b {
+                Block::List { items, .. } => 1 + items.iter().map(|i| depth(i)).max().unwrap_or(0),
+                Block::Quote(inner) => depth(inner),
+                _ => 0,
+            };
+            blocks.iter().map(inner).max().unwrap_or(0)
+        }
+        let body = format!("{}x", "- ".repeat(20_000));
+        assert_eq!(depth(&parse(&body)), DEEPEST_LIST);
+        assert!(markdown(&body).ends_with('x'));
+        let staircase: String = (0..500)
+            .map(|n| format!("{}- {n}\n", "  ".repeat(n)))
+            .collect();
+        assert_eq!(depth(&parse(&staircase)), DEEPEST_LIST);
+        assert!(markdown(&staircase).contains("499"));
+    }
+
+    #[test]
+    fn numbers_show_as_typed() {
+        let starts = |body: &str| -> Vec<(Option<u32>, usize)> {
+            let of = |b: &Block| match b {
+                Block::List { start, items } => (*start, items.len()),
+                _ => panic!("{b:?}"),
+            };
+            parse(body).iter().map(of).collect()
+        };
+        assert_eq!(starts("3. c\n4. d"), [(Some(3), 2)]);
+        // All the same is how Markdown leaves the counting to the reader.
+        assert_eq!(starts("1. a\n1. b\n1. c"), [(Some(1), 3)]);
+        // What counting would change starts anew.
+        assert_eq!(starts("1. a\n3. c\n4. d"), [(Some(1), 1), (Some(3), 2)]);
+        assert_eq!(
+            starts("1. a\n2. b\n2. c\n3. d"),
+            [(Some(1), 2), (Some(2), 2)]
+        );
+        assert_eq!(starts("1. a\n1. b\n2. c"), [(Some(1), 2), (Some(2), 1)]);
+        assert_eq!(starts("0. a\n1. b"), [(Some(0), 2)]);
+    }
+
+    #[test]
+    fn what_only_looks_like_a_list_is_text() {
+        for body in [
+            "-- \nEd",
+            "-5 degrees",
+            "*starred* word",
+            "- ",
+            "-",
+            "- - -",
+            "* * *",
+            "+ for\n+ against",
+            "1.5 million",
+            "007. Bond",
+            "1234567890. Too long",
+            "1.",
+            "    - indented by four",
+        ] {
+            assert!(
+                !parse(body).iter().any(|b| matches!(b, Block::List { .. })),
+                "{body:?}"
+            );
+        }
+        assert_eq!(
+            parse("```\n- code\n```"),
+            vec![Block::Code {
+                lang: None,
+                text: "- code".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn mentions_in_lists_are_found_where_they_are() {
+        let a = key();
+        let link = format!("nostr:{}", npub(&a));
+        let body = format!("- é {link}\n\t1. {link}\n> * {link}\n");
+        let found = mentions(&body);
+        assert_eq!(found.len(), 3);
+        for (range, pubkey) in found {
+            assert_eq!((&body[range], pubkey), (link.as_str(), a));
+        }
+        let quoted: Vec<bool> = names(&body).iter().map(|n| n.quoted).collect();
+        assert_eq!(quoted, [false, false, true]);
     }
 
     #[test]
@@ -1551,6 +1958,8 @@ mod tests {
         text: String,
         kinds: Vec<&'static str>,
         links: Vec<String>,
+        /// The first number of each list, if it has numbers.
+        starts: Vec<Option<u32>>,
     }
 
     fn walk(node: &Node, out: &mut Rendered) {
@@ -1582,7 +1991,14 @@ mod tests {
             }
             Node::Html(_) => "HTML",
             Node::Heading(_) => "HEADING",
-            Node::List(_) | Node::ListItem(_) => "LIST",
+            Node::List(l) => {
+                out.starts.push(l.start);
+                "list"
+            }
+            Node::ListItem(i) => {
+                assert_eq!(i.checked, None);
+                "item"
+            }
             Node::Table(_) | Node::TableRow(_) | Node::TableCell(_) => "TABLE",
             Node::ThematicBreak(_) => "RULE",
             Node::Image(_) => "IMAGE",
@@ -1594,7 +2010,11 @@ mod tests {
         out.kinds.push(kind);
         if let Some(children) = node.children() {
             for (i, child) in children.iter().enumerate() {
-                if i > 0 && matches!(node, Node::Root(_) | Node::Blockquote(_)) {
+                let between = matches!(
+                    node,
+                    Node::Root(_) | Node::Blockquote(_) | Node::List(_) | Node::ListItem(_)
+                );
+                if i > 0 && between {
                     out.text.push_str("\n\n");
                 }
                 walk(child, out);
@@ -1623,6 +2043,7 @@ mod tests {
                     }
                 }
                 Block::Quote(inner) => out.extend(urls_in(inner)),
+                Block::List { items, .. } => out.extend(items.iter().flat_map(|i| urls_in(i))),
                 Block::Code { .. } => {}
             }
         }
@@ -1638,7 +2059,8 @@ mod tests {
             "<b>bold?</b> <img src=x onerror=alert(1)> <!-- comment -->",
             "<div>\nblock html\n</div>",
             "# Heading\n## Another\nSetext\n===",
-            "1. one\n2) two\n- three\n+ four\n* five",
+            "+ one\n+ two",
+            "in\n1984. Then\n2) two",
             "---\n***\n___",
             "| a | b |\n|---|---|\n| 1 | 2 |",
             "[link](http://x.org) ![img](http://x.org/a.png) [ref][1]\n[1]: http://y.org",
@@ -1648,7 +2070,7 @@ mod tests {
             "&amp; &lt; &#65; &copy;",
             "\\* already \\escaped \\\\ backslash",
             "www.example.com and user@example.com",
-            "- [ ] task\n- [x] done",
+            "+ [ ] task",
             "    indented four\n\tand a tab",
             "trailing backslash\\\nnext",
             "a  b   c",
@@ -1727,6 +2149,51 @@ mod tests {
             r.text,
             "Hi you and all, see https://x.org/a_b?c=(d).\n\nquoted code\n\necho <hi> *"
         );
+    }
+
+    /// What a Markdown parser makes of a list is what [`parse`] did.
+    #[test]
+    fn markdown_renders_lists() {
+        let kinds = |r: &Rendered| {
+            let shown = |k: &&&str| !["text", "paragraph", "root"].contains(*k);
+            r.kinds.iter().filter(shown).copied().collect::<Vec<_>>()
+        };
+        let r = render("Ask:\n- one\n  more\n  1. *in*\n\n- [ ] two\nEnd");
+        assert_eq!(
+            kinds(&r),
+            ["list", "item", "break", "list", "item", "emphasis", "item"]
+        );
+        assert_eq!(r.starts, [None, Some(1)]);
+        assert_eq!(r.text, "Ask:\n\none\nmore\n\nin\n\n[ ] two\n\nEnd");
+
+        // Lists in a row stay apart, each with its own numbers.
+        let r = render("1. a\n3. c\n7. g\n8. h\n- x\n9. i");
+        assert_eq!(r.starts, [Some(1), Some(3), Some(7), None, Some(9)]);
+        assert_eq!(kinds(&r).iter().filter(|k| **k == "item").count(), 6);
+
+        // Quotes in lists, lists in quotes, and code with an empty line.
+        let r = render("> - a\n>   > b\n> - c\n\n10. ```\n    x\n\n      y\n    ```\n11. z");
+        assert_eq!(
+            kinds(&r),
+            [
+                "quote",
+                "list",
+                "item",
+                "quote",
+                "item",
+                "list",
+                "item",
+                "codeblock",
+                "item"
+            ]
+        );
+        assert_eq!(r.starts, [None, Some(10)]);
+        assert_eq!(r.text, "a\n\nb\n\nc\n\nx\n\n  y\n\nz");
+
+        // An item can start with what would be syntax, and stays text.
+        let r = render("- # a\n- | b |\n- -- c\n- <b>");
+        assert_eq!(kinds(&r), ["list", "item", "item", "item", "item"]);
+        assert_eq!(r.text, "# a\n\n| b |\n\n-- c\n\n<b>");
     }
 
     #[test]
@@ -1844,6 +2311,8 @@ mod tests {
             format!("bob wrote:\n{old}>\n> > short\n> ok\n\n{old}"),
             format!("> alice wrote:\n> > > 1\n> > > 2\n> > > 3\n> > > 4\n> > ok\n{old}"),
             format!("> > {}\n> Yes.", "word ".repeat(80)),
+            "> - bob wrote:\n>   > 1\n>   > 2\n>   > 3\n>   > 4\n> - ok\n> > - 1\n> > - 2\n> > - 3\n> >   4"
+                .to_string(),
         ] {
             let links = fold_all(&body).matches("Show older quotes").count();
             assert_eq!(older_quotes(&body).len(), links, "{body}");
@@ -1867,6 +2336,10 @@ mod tests {
         assert_eq!(of("I like this:\n> A line\n\nYes."), "I like this: Yes.");
         assert_eq!(of("bob writes:\n> Why?\n\nWhy *not*?"), "Why not?");
         assert_eq!(of("Try\n```lisp\n(car x)\n```"), "Try (car x)");
+        assert_eq!(
+            of("New:\n- *lists*\n  1. nested\n- likes\n\n3. c\n4. d"),
+            "New: • lists 1. nested • likes 3. c 4. d"
+        );
         let key = Keys::generate().public_key();
         assert_eq!(
             of(&format!("Ask {} first.", mention_url(&key))),

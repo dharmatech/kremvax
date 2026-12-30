@@ -30,6 +30,8 @@ There's plenty more to read at https://interlisp.org/
 | `***both***` | ***both*** |
 | `` `code` `` | `code` |
 | `>` at the start of a line | a quote; `>>` is a quote inside a quote |
+| `- item` or `* item` | an item of a list |
+| `1. item` | an item of a numbered list |
 | ```` ``` ```` on the lines before and after | a code block |
 | `https://interlisp.org/` | a link |
 | `@name` | a mention of someone you trust, who is told about it |
@@ -38,6 +40,11 @@ There's plenty more to read at https://interlisp.org/
 - **Lines** break where you break them, and a blank line starts a new
   paragraph.
 - **Emphasis** has to end on the line it starts on.
+- **Lists** can go inside each other: indent the inner one by two spaces or
+  more. Indent the second line of an item too, or it ends the list.
+- **Numbers** stay as you type them, and a list can start at any number. If
+  you type `1.` for every item, Kremvax counts for you. In a list inside
+  another they show as letters (A, B, C), so "see step 2" won't match.
 - **Code blocks** can name their language after the first backticks, as in
   ```` ```lisp ````. The name shows in the corner; the code isn't colored.
 - **Links** need their `http://` or `https://`.
@@ -48,7 +55,8 @@ There's plenty more to read at https://interlisp.org/
 
 | Markdown | For now |
 |---|---|
-| Lists: `- item`, `1. item`, `- [ ] task` | They read well as text, but long items don't line up |
+| Task lists: `- [ ] task` | An item of a list, with the brackets as typed |
+| Lists with `+` | Use `-` or `*` |
 | Headings: `# Title` | |
 | Links with their own text: `[text](https://…)` | The address in it is a link |
 | Images: `![text](https://…)` | The address in it is a link. Kremvax doesn't load images, because that tells their host who is reading |

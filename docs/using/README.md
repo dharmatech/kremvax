@@ -27,8 +27,8 @@ check it is yours before anything is saved.
 ## Writing a post
 
 A post is plain text with a small part of Markdown: `*emphasis*`,
-`**strong**`, `` `code` ``, `>` quotes, code blocks between lines of three
-backticks, and links. [Formatting in posts](formatting.md) lists what
+`**strong**`, `` `code` ``, `>` quotes, lists, code blocks between lines of
+three backticks, and links. [Formatting in posts](formatting.md) says what
 works and what shows as typed.
 
 ## Where to go next
