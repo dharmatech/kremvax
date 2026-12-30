@@ -53,6 +53,13 @@
 //! after another, and the tree: one line for each post, showing who
 //! answers whom, with one post under it to read. Click a line, or move
 //! with the up and down keys. A post is read once it has been shown there.
+//!
+//! A post can link to another ("Copy link" in a post's menu, pasted into a
+//! new one). The link shows the subject and author of the reader's own copy,
+//! and clicking it opens that post in its thread. Back, in the thread's
+//! header, and Alt+Left return to what was open before, where the reader
+//! left it. A link to a post that isn't stored here says so, and clicking it
+//! asks first, in a notice, before a download.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -72,17 +79,19 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kremvax_client::text::Linked;
 use kremvax_client::{
-    Author, BrowseList, EventId, GroupName, GroupNode, GroupSummary, Kremvax, LikesOfYou, Missed,
-    Mute, Muted, OutboxEntry, PostView, PublicKey, ReadingMode, RepliesToYou, Result, ScanReport,
-    Shown, SyncReport, ThreadLayout, ThreadSummary, ThreadView, Timestamp, text, view,
+    Author, BrowseList, Downloaded, EventId, Fetched, GroupName, GroupNode, GroupSummary, Kremvax,
+    LikesOfYou, Missed, Mute, Muted, OutboxEntry, PostView, PublicKey, ReadingMode, RepliesToYou,
+    Result, ScanReport, Shown, SyncReport, ThreadLayout, ThreadSummary, ThreadView, Timestamp,
+    text, view,
 };
 
 use crate::backend::Backend;
 use crate::compose::{Compose, ComposeEvent};
 use crate::settings::{Settings, SettingsEvent};
 use crate::tree::{self, Guide};
-use crate::ui;
+use crate::ui::{self, SteadyClicks};
 
 /// How often background sync runs.
 const AUTO_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -121,6 +130,8 @@ const TREE_HEIGHT: f32 = 300.0;
 /// The least height of the tree, and of the post under it.
 const TREE_MIN_HEIGHT: f32 = 60.0;
 const POST_MIN_HEIGHT: f32 = 120.0;
+/// How many threads Back can return through.
+const PLACES: usize = 50;
 
 pub struct Workspace {
     backend: Backend,
@@ -153,6 +164,10 @@ pub struct Workspace {
     open: Option<OpenThread>,
     /// The post to scroll to in the thread being opened.
     go_to: Option<EventId>,
+    /// What was open before, the latest last, as the reader left it.
+    places: Vec<Place>,
+    /// The post being downloaded.
+    downloading: Option<EventId>,
     /// How the open thread is shown.
     layout: ThreadLayout,
     tree_scroll: UniformListScrollHandle,
@@ -161,6 +176,8 @@ pub struct Workspace {
     /// How high the reader likes the tree.
     tree_height: Pixels,
     pane: Pane,
+    /// Lets clicks on links in posts go through.
+    clicks: SteadyClicks,
     subscribe: Entity<InputState>,
     sync: SyncState,
     notice: Option<Notice>,
@@ -183,7 +200,19 @@ enum Showing {
 struct Notice {
     text: String,
     tone: Tone,
-    undo: Option<Undo>,
+    button: Option<NoticeButton>,
+}
+
+/// What a notice offers, besides being dismissed.
+#[derive(Clone)]
+enum NoticeButton {
+    Undo(Undo),
+    /// Ask the relays for a post a link leads to.
+    Download(EventId),
+    /// The same, once they were asked and didn't have it.
+    TryAgain(EventId),
+    /// Open a post that was downloaded.
+    Open(EventId),
 }
 
 /// How a notice is colored.
@@ -302,6 +331,13 @@ fn unsent(kremvax: &Kremvax) -> Result<(Vec<OutboxEntry>, Vec<Missed>)> {
     Ok((kremvax.outbox()?, kremvax.missed()?))
 }
 
+/// A thread the reader left, for Back.
+struct Place {
+    open: OpenThread,
+    /// How it was shown.
+    layout: ThreadLayout,
+}
+
 /// The thread being read.
 struct OpenThread {
     view: ThreadView,
@@ -377,6 +413,18 @@ impl OpenThread {
     fn remeasure(&self, id: EventId) {
         if let Some(ix) = self.line_of(id) {
             self.list.remeasure_items(ix..ix + 1);
+        }
+    }
+
+    /// Put the chosen post at the top of all the posts, and mark it, to be
+    /// found where the list can't put it at the top.
+    fn show_chosen(&mut self) {
+        self.focus = Some(self.chosen);
+        if let Some(item_ix) = self.line_of(self.chosen) {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
         }
     }
 
@@ -458,14 +506,33 @@ struct Seen {
 impl Workspace {
     pub fn new(backend: Backend, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscribe = cx.new(|cx| InputState::new(window, cx).placeholder("Group name"));
-        let subscriptions =
-            vec![
-                cx.subscribe_in(&subscribe, window, |this, _, e: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = e {
-                        this.subscribe(window, cx);
-                    }
-                }),
-            ];
+        let subscriptions = vec![
+            cx.subscribe_in(&subscribe, window, |this, _, e: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = e {
+                    this.subscribe(window, cx);
+                }
+            }),
+            // Not a key binding, which would need something in the
+            // window to have the keyboard.
+            cx.observe_keystrokes(|this, event, window, cx| {
+                let Modifiers {
+                    alt,
+                    control,
+                    shift,
+                    platform,
+                    ..
+                } = event.keystroke.modifiers;
+                let alone = |key: bool, others: [bool; 3]| key && !others.contains(&true);
+                let back = match event.keystroke.key.as_str() {
+                    "[" if cfg!(target_os = "macos") => alone(platform, [alt, control, shift]),
+                    "left" => alone(alt, [platform, control, shift]),
+                    _ => false,
+                };
+                if back && event.action.is_none() {
+                    this.go_back(window, cx);
+                }
+            }),
+        ];
         let layout = backend.kremvax().thread_layout();
         let mut this = Self {
             backend,
@@ -487,11 +554,14 @@ impl Workspace {
             thread_scroll: UniformListScrollHandle::new(),
             open: None,
             go_to: None,
+            places: Vec::new(),
+            downloading: None,
             layout,
             tree_scroll: UniformListScrollHandle::new(),
             tree_focus: cx.focus_handle(),
             tree_height: px(TREE_HEIGHT),
             pane: Pane::Thread,
+            clicks: SteadyClicks::default(),
             subscribe,
             sync: SyncState::default(),
             notice: None,
@@ -526,7 +596,7 @@ impl Workspace {
         self.notice = Some(Notice {
             text: ui::sentence(&error.to_string()),
             tone: Tone::Error,
-            undo: None,
+            button: None,
         });
         cx.notify();
     }
@@ -948,11 +1018,11 @@ impl Workspace {
                     this.notice = Some(Notice {
                         text,
                         tone: Tone::Info,
-                        undo: Some(Undo {
+                        button: Some(NoticeButton::Undo(Undo {
                             change: Change::Mute(mute),
                             on: !on,
                             label,
-                        }),
+                        })),
                     });
                     this.mutes_changed(cx);
                 }
@@ -1021,7 +1091,7 @@ impl Workspace {
                         } else {
                             Tone::Info
                         },
-                        undo: Some(undo),
+                        button: Some(NoticeButton::Undo(undo)),
                     });
                     this.trust_changed(cx);
                 }
@@ -1115,7 +1185,7 @@ impl Workspace {
                     this.notice = Some(Notice {
                         text,
                         tone: Tone::Info,
-                        undo: Some(undo),
+                        button: Some(NoticeButton::Undo(undo)),
                     });
                     if was_listed {
                         this.trust_changed(cx);
@@ -1286,17 +1356,7 @@ impl Workspace {
         if let Some(open) = &mut self.open {
             match layout {
                 ThreadLayout::Tree => open.chosen = open.post_in_view(),
-                ThreadLayout::All => {
-                    // Marked, to be found where the list can't put it at
-                    // the top.
-                    open.focus = Some(open.chosen);
-                    if let Some(item_ix) = open.line_of(open.chosen) {
-                        open.list.scroll_to(ListOffset {
-                            item_ix,
-                            offset_in_item: px(0.),
-                        });
-                    }
-                }
+                ThreadLayout::All => open.show_chosen(),
             }
         }
         self.focus_tree(window, cx);
@@ -1386,6 +1446,145 @@ impl Workspace {
         self.open_thread(post, cx);
     }
 
+    /// Go back to what was open before, where the reader left it.
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A draft or Settings is in front of the thread; Cancel leads back.
+        if !matches!(self.pane, Pane::Thread) {
+            return;
+        }
+        let Some(Place { mut open, layout }) = self.places.pop() else {
+            return;
+        };
+        if self.layout == ThreadLayout::All && layout == ThreadLayout::Tree {
+            open.show_chosen();
+        }
+        let id = open.view.id;
+        self.go_to = None;
+        self.open = Some(open);
+        self.focus_tree(window, cx);
+        self.chosen_changed(cx);
+        // Something may have come in since.
+        self.open_thread(id, cx);
+    }
+
+    /// Follow the link to `to` in the post `from`. A post that isn't stored
+    /// here is not asked for until the reader says so: a click then takes
+    /// no time, and asks nothing of the relays.
+    fn follow(&mut self, from: EventId, to: EventId, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self
+            .open
+            .as_ref()
+            .and_then(|open| open.row(from))
+            .is_some_and(|row| row.post.linked(&to).is_some());
+        if here {
+            self.open_at(to, cx);
+            self.focus_tree(window, cx);
+            return;
+        }
+        self.notice = Some(if self.downloading.is_some() {
+            Notice {
+                text: "A post is being downloaded. Try this one after it.".into(),
+                tone: Tone::Info,
+                button: None,
+            }
+        } else {
+            Notice {
+                text: "You don't have this post. Downloading it will ask your relays.".into(),
+                tone: Tone::Info,
+                button: Some(NoticeButton::Download(to)),
+            }
+        });
+        cx.notify();
+    }
+
+    /// Ask the relays for a post and its thread, in the background.
+    fn download(&mut self, id: EventId, cx: &mut Context<Self>) {
+        if self.downloading.is_some() {
+            return;
+        }
+        self.downloading = Some(id);
+        self.notice = Some(Notice {
+            text: "Downloading the post and its thread…".into(),
+            tone: Tone::Info,
+            button: None,
+        });
+        cx.notify();
+        let from = self.open.as_ref().map(|open| open.view.id);
+        let task = self.backend.run(
+            cx,
+            move |k| async move { k.download(&id).await },
+            move |this, result, cx| {
+                this.downloading = None;
+                match result {
+                    Ok(got) => this.downloaded(id, from, &got, cx),
+                    Err(e) => this.report(e, cx),
+                }
+            },
+        );
+        task.detach();
+    }
+
+    /// Open the post that was downloaded, unless the reader has left the
+    /// thread they asked for it in, `from`; or say why it isn't here.
+    fn downloaded(
+        &mut self,
+        id: EventId,
+        from: Option<EventId>,
+        got: &Downloaded,
+        cx: &mut Context<Self>,
+    ) {
+        let (text, tone, button) = match got.fetched {
+            Fetched::Post { .. } => {
+                self.refresh_groups(cx);
+                self.refresh_browse(cx);
+                self.refresh_threads(cx);
+                let open = self.open.as_ref().map(|open| open.view.id);
+                if matches!(self.pane, Pane::Thread) && open == from {
+                    self.notice = None;
+                    self.open_at(id, cx);
+                    cx.notify();
+                    return;
+                }
+                // Its links to the post can say what they lead to now.
+                if let Some(open) = open {
+                    self.open_thread(open, cx);
+                }
+                (
+                    "The post you asked for is here now.".to_string(),
+                    Tone::Info,
+                    Some(NoticeButton::Open(id)),
+                )
+            }
+            Fetched::ThreadMissing => (
+                "The post is here now, but none of your relays has the thread it's in, so it \
+                 can't be shown."
+                    .to_string(),
+                Tone::Warning,
+                Some(NoticeButton::TryAgain(id)),
+            ),
+            Fetched::NotAPost => (
+                "That link leads to something else on Nostr, not to a post Kremvax can show."
+                    .to_string(),
+                Tone::Warning,
+                None,
+            ),
+            Fetched::NotFound => (
+                "None of your relays has this post.".to_string(),
+                Tone::Warning,
+                Some(NoticeButton::TryAgain(id)),
+            ),
+        };
+        let mut text = text;
+        if !matches!(got.fetched, Fetched::Post { .. }) {
+            let silent: Vec<String> = got.unanswered().map(|url| url.to_string()).collect();
+            if !silent.is_empty() {
+                ui::add_sentence(&mut text, &format!("No answer from {}.", silent.join(", ")));
+            }
+        }
+        self.notice = Some(Notice { text, tone, button });
+        cx.notify();
+    }
+
     /// Show the thread `id` belongs to. When it is the thread already
     /// open, keep the reading position.
     fn open_thread(&mut self, id: EventId, cx: &mut Context<Self>) {
@@ -1400,7 +1599,7 @@ impl Workspace {
                     .map(|p| {
                         p.body.as_deref().map(|b| Body {
                             markdown: body_markdown(p, b, |_| false),
-                            excerpt: p.excerpt(|pk| mention(p, pk)).unwrap_or_default(),
+                            excerpt: p.excerpt(|to| link_text(p, to)).unwrap_or_default(),
                         })
                     })
                     .collect();
@@ -1455,15 +1654,35 @@ impl Workspace {
                 None,
             ),
         };
-        let items = thread_items(&view, &opened, show_hidden);
+        let (mut opened, mut show_hidden) = (opened, show_hidden);
+        let mut items = thread_items(&view, &opened, show_hidden);
         let go_to = self
             .go_to
             .take()
             .filter(|id| view.posts.iter().any(|p| p.id == *id));
         if let Some(post) = go_to {
-            let place = items
-                .iter()
-                .position(|item| matches!(item, Item::Post(i) if view.posts[*i].id == post));
+            let line = |items: &[Item]| {
+                items
+                    .iter()
+                    .position(|item| matches!(item, Item::Post(i) if view.posts[*i].id == post))
+            };
+            if line(&items).is_none() {
+                // The reading mode hides what the reader asks for: open the
+                // line it is behind, or show everyone's posts if none is.
+                let behind = items.iter().find_map(|item| match item {
+                    Item::Hidden { posts, .. } => posts
+                        .iter()
+                        .any(|i| view.posts[*i].id == post)
+                        .then(|| view.posts[posts[0]].id),
+                    Item::Post(_) => None,
+                });
+                match behind {
+                    Some(first) => _ = opened.insert(first),
+                    None => show_hidden = true,
+                }
+                items = thread_items(&view, &opened, show_hidden);
+            }
+            let place = line(&items);
             top = place.map(|item_ix| ListOffset {
                 item_ix,
                 offset_in_item: px(0.),
@@ -1480,7 +1699,9 @@ impl Workspace {
         if let Some(top) = top {
             list.scroll_to(top);
         }
-        self.open = Some(OpenThread {
+        // Reading the same thread again, as after a sync, goes nowhere.
+        let moved = go_to.is_some() || self.open.as_ref().is_some_and(|o| o.view.id != view.id);
+        let old = self.open.replace(OpenThread {
             view,
             rows: Rc::new(rows),
             items: Rc::new(RefCell::new(items)),
@@ -1493,6 +1714,20 @@ impl Workspace {
             focus: go_to.or(focus),
             chosen,
         });
+        if let Some(mut open) = old
+            && moved
+        {
+            if self.layout == ThreadLayout::All {
+                open.chosen = open.post_in_view();
+            }
+            if self.places.len() == PLACES {
+                self.places.remove(0);
+            }
+            self.places.push(Place {
+                open,
+                layout: self.layout,
+            });
+        }
         if let Some(open) = &self.open {
             for (id, _) in &open.quotes {
                 open.redraw_body(*id);
@@ -1558,7 +1793,7 @@ impl Workspace {
                         this.notice = Some(Notice {
                             text: "Subscribed. Sync to fetch the group's posts.".into(),
                             tone: Tone::Info,
-                            undo: None,
+                            button: None,
                         });
                     }
                 }
@@ -1696,7 +1931,7 @@ impl Workspace {
                         } else {
                             Tone::Warning
                         },
-                        undo: None,
+                        button: None,
                     });
                     this.refresh_groups(cx);
                     this.refresh_browse(cx);
@@ -1807,13 +2042,7 @@ impl Workspace {
                         .text_sm()
                         .child(notice.text.clone()),
                 )
-                .children(notice.undo.clone().map(|undo| {
-                    Button::new("undo")
-                        .ghost()
-                        .xsmall()
-                        .label("Undo")
-                        .on_click(cx.listener(move |this, _, _, cx| this.apply(undo.clone(), cx)))
-                }))
+                .children(self.render_notice_button(notice, cx))
                 .child(
                     Button::new("dismiss")
                         .ghost()
@@ -1825,6 +2054,34 @@ impl Workspace {
                         })),
                 )
                 .into_any_element(),
+        )
+    }
+
+    fn render_notice_button(&self, notice: &Notice, cx: &mut Context<Self>) -> Option<Button> {
+        let button = notice.button.clone()?;
+        let (id, label) = match &button {
+            NoticeButton::Undo(_) => ("undo", "Undo"),
+            NoticeButton::Download(_) => ("download", "Download"),
+            NoticeButton::TryAgain(_) => ("download", "Try again"),
+            // Opening it would throw away the draft being written.
+            NoticeButton::Open(_) if matches!(self.pane, Pane::Compose { .. }) => return None,
+            NoticeButton::Open(_) => ("open", "Open"),
+        };
+        let drawn = Button::new(id).xsmall().label(label);
+        let drawn = match button {
+            NoticeButton::Undo(_) => drawn.ghost(),
+            _ => drawn.primary(),
+        };
+        Some(
+            drawn.on_click(cx.listener(move |this, _, window, cx| match &button {
+                NoticeButton::Undo(undo) => this.apply(undo.clone(), cx),
+                NoticeButton::Download(id) | NoticeButton::TryAgain(id) => this.download(*id, cx),
+                NoticeButton::Open(id) => {
+                    this.notice = None;
+                    this.open_at(*id, cx);
+                    this.focus_tree(window, cx);
+                }
+            })),
         )
     }
 
@@ -2961,7 +3218,27 @@ impl Workspace {
             .gap_1()
             .border_b_1()
             .border_color(theme.border)
-            .child(ui::hint(ui::group_path(open.view.group.as_str()), cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .children(self.places.last().map(|place| {
+                        let tip = format!("Back to \"{}\"", place.open.view.subject);
+                        let keys = if cfg!(target_os = "macos") {
+                            "⌘["
+                        } else {
+                            "Alt+Left"
+                        };
+                        Button::new("back")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::ArrowLeft)
+                            .label("Back")
+                            .tooltip(format!("{tip} ({keys})"))
+                            .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
+                    }))
+                    .child(ui::hint(ui::group_path(open.view.group.as_str()), cx)),
+            )
             .child(
                 div()
                     .text_xl()
@@ -2996,7 +3273,7 @@ impl Workspace {
         let seen = open.seen.clone();
         let revealed = open.revealed.clone();
         let focus = open.focus;
-        let thread = ThreadContext::new(&open.view);
+        let thread = ThreadContext::new(&open.view, &self.clicks);
         let workspace = cx.entity().downgrade();
         let posts = list(open.list.clone(), move |ix, window, cx| {
             let Some(item) = items.borrow().get(ix).cloned() else {
@@ -3061,7 +3338,7 @@ impl Workspace {
 
         let post = open.row(open.chosen).map(|row| {
             let shown = open.revealed.borrow().contains(&row.post.id);
-            let thread = ThreadContext::new(&open.view);
+            let thread = ThreadContext::new(&open.view, &self.clicks);
             let workspace = cx.entity().downgrade();
             // Its own id, so that each post starts at its top.
             div()
@@ -3521,6 +3798,11 @@ impl Render for Workspace {
         let status = self.render_status_bar(cx);
         v_flex()
             .size_full()
+            // The back button some mice have.
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| this.go_back(window, cx)),
+            )
             .child(top)
             .children(notice)
             .child(
@@ -3563,19 +3845,22 @@ fn unread_badge(n: usize, cx: &App) -> Div {
         .child(n.to_string())
 }
 
-/// What a post's menu needs to know about its thread.
+/// What drawing a post needs to know about its thread, for its menu, and
+/// about the mouse, for its links.
 struct ThreadContext {
     id: EventId,
     subject: String,
     muted: Option<Muted>,
+    clicks: SteadyClicks,
 }
 
 impl ThreadContext {
-    fn new(view: &ThreadView) -> Self {
+    fn new(view: &ThreadView, clicks: &SteadyClicks) -> Self {
         Self {
             id: view.id,
             subject: view.subject.clone(),
             muted: view.muted,
+            clicks: clicks.clone(),
         }
     }
 }
@@ -3702,18 +3987,29 @@ fn render_post(
                 .iter()
                 .map(|m| (m.person.pubkey, ui::mention_tip(&m.person).into()))
                 .collect();
+            let post_tips: Vec<(EventId, String)> = post
+                .links
+                .iter()
+                .map(|link| (link.id, ui::post_tip(link.to.as_ref())))
+                .collect();
             let (workspace, id) = (workspace.clone(), post.id);
-            TextView::markdown(
+            let text = TextView::markdown(
                 SharedString::from(format!("body-{}", post.id.to_hex())),
                 md.clone(),
             )
             .markdown_extensions(MarkdownExtensions::default().raw_html(false))
             .selectable(true)
-            // A mention says over it whom it names; a URL, where it goes. An
-            // older quote's link says it all itself.
+            // A mention says over it whom it names; a link to a post, how
+            // that post starts; a URL, where it goes. An older quote's link
+            // says it all itself.
             .link_tooltip(move |url, window, cx| {
                 if text::folded(url).is_some() {
                     return cx.new(|_| EmptyView).into();
+                }
+                if let Some(to) = text::linked_post(url) {
+                    let tip = post_tips.iter().find(|(id, _)| *id == to);
+                    let tip = tip.map(|(_, tip)| tip.clone()).unwrap_or_default();
+                    return ui::wide_tooltip(tip, window, cx);
                 }
                 let tip = text::mentioned(url)
                     .and_then(|pk| tips.iter().find(|(k, _)| *k == pk))
@@ -3721,14 +4017,16 @@ fn render_post(
                 Tooltip::new(tip).build(window, cx)
             })
             // A mention is not for another program to open.
-            .on_link_click(move |url, _, _, cx| {
+            .on_link_click(move |url, _, window, cx| {
                 if let Some(quote) = text::folded(url) {
                     let _ = workspace.update(cx, |this, cx| this.toggle_quote(id, quote, cx));
+                } else if let Some(to) = text::linked_post(url) {
+                    let _ = workspace.update(cx, |this, cx| this.follow(id, to, window, cx));
                 } else if text::mentioned(url).is_none() {
                     cx.open_url(url);
                 }
-            })
-            .into_any_element()
+            });
+            thread.clicks.over(text).into_any_element()
         }
         None => div()
             .italic()
@@ -3802,7 +4100,18 @@ fn likes(post: &PostView, workspace: &WeakEntity<Workspace>, cx: &App) -> Option
 /// A post's body as Markdown, with its older quotes folded but for those
 /// that are `open`.
 fn body_markdown(post: &PostView, body: &str, open: impl Fn(usize) -> bool) -> String {
-    text::markdown_folded(body, |pubkey| mention(post, pubkey), open)
+    text::markdown_folded(body, |to| link_text(post, to), open)
+}
+
+/// How `post`'s text shows a link in it to a person or a post.
+fn link_text(post: &PostView, to: Linked) -> String {
+    match to {
+        Linked::Person(pubkey) => mention(post, &pubkey),
+        Linked::Post(id) => match post.linked(&id) {
+            Some(to) => ui::post_label(to),
+            None => ui::NOT_HERE.to_string(),
+        },
+    }
 }
 
 /// How `post`'s text shows a mention of `pubkey`.
@@ -3914,9 +4223,9 @@ fn trust_tag(post: &PostView, cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// The ⋯ menu on a post: trust or stop trusting its author, not trust
-/// them, and mute or unmute them (unless it's the user's), then mute or
-/// unmute the thread.
+/// The ⋯ menu on a post: copy a link to it, trust or stop trusting its
+/// author, not trust them, and mute or unmute them (unless it's the
+/// user's), then mute or unmute the thread.
 fn post_menu(
     post: &PostView,
     thread: &ThreadContext,
@@ -3935,6 +4244,7 @@ fn post_menu(
         post.author.distrusted,
     );
     let (thread_id, thread_muted) = (thread.id, thread.muted == Some(Muted::Thread));
+    let link = (!post.deleted()).then(|| text::post_url(&post.id, &pubkey));
     let subject = format!("\"{}\"", thread.subject);
     Button::new(SharedString::from(format!("menu-{}", post.id.to_hex())))
         .ghost()
@@ -3942,6 +4252,12 @@ fn post_menu(
         .icon(IconName::Ellipsis)
         .tooltip("More")
         .dropdown_menu(move |mut menu, _, _| {
+            if let Some(link) = link.clone() {
+                let copy = PopupMenuItem::new("Copy link").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                });
+                menu = menu.item(copy).separator();
+            }
             if !mine {
                 let (workspace, name) = (workspace.clone(), name.clone());
                 let label = if trusted {
@@ -4006,14 +4322,20 @@ mod tests {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
+    use gpui_kit::base::TextSelection;
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Entity, TestAppContext, Window};
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Context, Entity, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, PlatformInput, TestAppContext, Window, point, px,
+    };
     use kremvax_client::nostr_sdk::prelude::MockRelay;
-    use kremvax_client::{EventId, GroupName, Kremvax, Paths, ThreadLayout};
+    use kremvax_client::{
+        Downloaded, EventId, Fetched, GroupName, Kremvax, Paths, ReadingMode, ThreadLayout, text,
+    };
     use tempfile::TempDir;
 
-    use super::{OpenThread, Workspace};
+    use super::{NAME_LINE, Notice, NoticeButton, OpenThread, Workspace};
     use crate::backend::{Backend, runtime};
 
     /// The third post of the thread, which quotes a quote.
@@ -4027,6 +4349,9 @@ mod tests {
         workspace: Entity<Workspace>,
         backend: Backend,
         posts: [EventId; 4],
+        /// Who wrote the thread, and could write more.
+        kay: Kremvax,
+        _relay: MockRelay,
         _dir: TempDir,
     }
 
@@ -4036,7 +4361,7 @@ mod tests {
             // doesn't know of.
             cx.executor().allow_parking();
             let dir = tempfile::tempdir().unwrap();
-            let (you, posts) = runtime().block_on(async {
+            let (you, posts, kay, relay) = runtime().block_on(async {
                 let relay = MockRelay::run().await.unwrap();
                 let relays = [relay.url().await];
                 let home = |name: &str| Paths::in_dir(dir.path().join(name));
@@ -4061,7 +4386,7 @@ mod tests {
                 for id in [first, second, third, fourth] {
                     assert!(posts.contains(&id));
                 }
-                (you, posts.try_into().unwrap())
+                (you, posts.try_into().unwrap(), kay, relay)
             });
             let backend = Backend::from(you);
             cx.update(gpui_kit::init);
@@ -4077,6 +4402,8 @@ mod tests {
                 workspace: workspace.unwrap(),
                 backend,
                 posts,
+                kay,
+                _relay: relay,
                 _dir: dir,
             }
         }
@@ -4115,6 +4442,64 @@ mod tests {
         fn thread<R>(&mut self, read: impl FnOnce(&OpenThread) -> R) -> Option<R> {
             self.workspace
                 .read_with(self.cx, |this, _| this.open.as_ref().map(read))
+        }
+
+        /// A post of the user's that links to each of `to`, in a thread of
+        /// its own.
+        fn linking(&self, to: &[EventId]) -> EventId {
+            let kay = self.kay.public_key();
+            let links: Vec<String> = to.iter().map(|id| text::post_url(id, &kay)).collect();
+            let body = links.join(" ");
+            let group = GroupName::parse("comp.lang.lisp").unwrap();
+            let k = self.backend.kremvax();
+            let post = k.post_thread(&group, "Links", &body);
+            runtime().block_on(post).unwrap().id
+        }
+
+        /// Open a thread as a click in the thread list does.
+        fn read(&mut self, thread: EventId) {
+            self.update(|this, _, cx| this.open_thread(thread, cx));
+            self.wait_until(|s| s.opened() == Some(thread));
+        }
+
+        fn follow(&mut self, from: EventId, to: EventId) {
+            self.update(|this, window, cx| this.follow(from, to, window, cx));
+        }
+
+        fn click(&mut self, button: &'static str) {
+            self.cx
+                .update_window(self.window, |_, window, cx| window.click(button, cx))
+                .unwrap();
+            self.cx.run_until_parked();
+        }
+
+        fn opened(&mut self) -> Option<EventId> {
+            self.thread(|open| open.view.id)
+        }
+
+        /// How many places Back can go to.
+        fn places(&mut self) -> usize {
+            self.workspace
+                .read_with(self.cx, |this, _| this.places.len())
+        }
+
+        fn notice(&mut self) -> Option<(String, Option<&'static str>)> {
+            self.workspace.read_with(self.cx, |this, _| {
+                let Notice { text, button, .. } = this.notice.as_ref()?;
+                let button = button.as_ref().map(|b| match b {
+                    NoticeButton::Undo(_) => "undo",
+                    NoticeButton::Download(_) => "download",
+                    NoticeButton::TryAgain(_) => "try again",
+                    NoticeButton::Open(_) => "open",
+                });
+                Some((text.clone(), button))
+            })
+        }
+
+        /// What the text of a post in the open thread says, as Markdown.
+        fn markdown(&mut self, id: EventId) -> String {
+            let body = |open: &OpenThread| open.row(id).unwrap().markdown.borrow().clone();
+            self.thread(body).flatten().unwrap().to_string()
         }
 
         fn chosen(&mut self) -> Option<EventId> {
@@ -4233,5 +4618,255 @@ mod tests {
         assert_eq!(shown(&mut screen), (true, true));
         screen.update(|this, _, cx| this.toggle_quote(quoting, 0, cx));
         assert_eq!(shown(&mut screen), (false, false));
+    }
+
+    #[gpui_kit::test]
+    fn a_link_opens_its_post_and_back_returns(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        let links = screen.linking(&[posts[2], posts[0]]);
+        screen.read(links);
+        assert!(screen.markdown(links).contains("[↗ Macros · "));
+        assert_eq!(screen.places(), 0);
+
+        screen.follow(links, posts[2]);
+        screen.wait_until(|s| s.opened() == Some(posts[0]));
+        assert_eq!(screen.thread(|open| open.focus), Some(Some(posts[2])));
+        assert_eq!(screen.chosen(), Some(posts[2]));
+        assert_eq!(screen.places(), 1);
+        assert_eq!(screen.notice(), None);
+
+        // From there to another thread and back, twice, by key and button.
+        screen.read(links);
+        assert_eq!(screen.places(), 2);
+        screen.press("alt-left");
+        assert_eq!(screen.opened(), Some(posts[0]), "at once");
+        assert_eq!(screen.thread(|open| open.focus), Some(Some(posts[2])));
+        // The thread is read again meanwhile, which goes nowhere.
+        screen.update(|this, _, cx| this.open_thread(posts[0], cx));
+        screen.update(|_, _, _| {});
+        screen.click("back");
+        assert_eq!(screen.opened(), Some(links));
+        assert_eq!(screen.places(), 0);
+        screen.press("alt-left");
+        assert_eq!(screen.opened(), Some(links), "nothing to go back to");
+    }
+
+    #[gpui_kit::test]
+    fn back_finds_the_thread_as_it_was_left(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        // A link in the thread to a post in the same one.
+        let reply = {
+            let k = screen.backend.kremvax();
+            let link = text::post_url(&posts[1], &screen.kay.public_key());
+            let body = format!("As in {link}");
+            runtime()
+                .block_on(k.post_reply(&posts[3], None, &body))
+                .unwrap()
+                .id
+        };
+        screen.update(|this, window, cx| this.set_layout(ThreadLayout::Tree, window, cx));
+        screen.read(posts[0]);
+        let quoting = screen
+            .thread(|open| {
+                let quotes = |body: &str| body == QUOTING;
+                let mut rows = open.rows.iter();
+                let row = rows.find(|r| r.post.body.as_deref().is_some_and(quotes));
+                row.unwrap().post.id
+            })
+            .unwrap();
+        screen.update(|this, _, cx| {
+            this.toggle_quote(quoting, 0, cx);
+            this.choose(reply, cx);
+        });
+        screen.follow(reply, posts[1]);
+        screen.wait_until(|s| s.chosen() == Some(posts[1]));
+        assert_eq!(screen.places(), 1);
+
+        screen.press("alt-left");
+        assert_eq!(screen.chosen(), Some(reply));
+        assert!(screen.markdown(quoting).contains("[Hide older quotes]"));
+
+        // Left in the tree, found among all the posts: at the same one.
+        screen.follow(reply, posts[1]);
+        screen.wait_until(|s| s.chosen() == Some(posts[1]));
+        screen.update(|this, window, cx| this.set_layout(ThreadLayout::All, window, cx));
+        screen.press("alt-left");
+        assert_eq!(screen.thread(|open| open.focus), Some(Some(reply)));
+
+        // A draft in front of the thread is not to be lost to it.
+        screen.follow(reply, posts[1]);
+        screen.wait_until(|s| s.places() == 1);
+        screen.update(|this, window, cx| this.new_thread(window, cx));
+        screen.press("alt-left");
+        assert_eq!(screen.places(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_link_to_a_post_the_reading_mode_hides_shows_it(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        let links = screen.linking(&[posts[2]]);
+        for mode in [ReadingMode::Collapse, ReadingMode::Trusted] {
+            screen.backend.kremvax().set_reading_mode(mode).unwrap();
+            screen.read(posts[0]);
+            let line = |s: &mut Screen| s.thread(|open| open.line_of(posts[2])).flatten();
+            assert_eq!(line(&mut screen), None, "{mode:?}");
+            screen.read(links);
+            screen.follow(links, posts[2]);
+            screen.wait_until(|s| s.opened() == Some(posts[0]));
+            assert!(line(&mut screen).is_some(), "{mode:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_post_not_here_is_downloaded_only_when_asked_for(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let (first, reply) = runtime().block_on(async {
+            let group = GroupName::parse("comp.lang.scheme").unwrap();
+            let kay = &screen.kay;
+            let first = kay.post_thread(&group, "Continuations", "One").await;
+            let first = first.unwrap().id;
+            let reply = kay.post_reply(&first, None, "Two").await.unwrap().id;
+            kay.sync().await.unwrap();
+            (first, reply)
+        });
+        let links = screen.linking(&[reply]);
+        screen.read(links);
+        assert!(screen.markdown(links).contains("[⇣ a post you don"));
+
+        screen.follow(links, reply);
+        let (_, button) = screen.notice().unwrap();
+        assert_eq!(button, Some("download"));
+        screen.wait_until(|_| true);
+        assert_eq!(screen.opened(), Some(links));
+        let stored = |s: &Screen| {
+            let k = s.backend.kremvax();
+            runtime().block_on(k.linked_post(&reply)).unwrap().is_some()
+        };
+        assert!(!stored(&screen), "not asked for yet");
+
+        screen.click("download");
+        // It may be done already.
+        assert!(screen.notice().is_none_or(|(_, button)| button.is_none()));
+        screen.wait_until(|s| s.opened() == Some(first));
+        assert_eq!(screen.chosen(), Some(reply));
+        assert_eq!(screen.notice(), None);
+
+        // The link says what it leads to now.
+        screen.press("alt-left");
+        assert_eq!(screen.opened(), Some(links));
+        screen.wait_until(|s| s.markdown(links).contains("[↗ Continuations · "));
+    }
+
+    #[gpui_kit::test]
+    fn a_download_does_not_pull_the_reader_away(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        let nowhere = EventId::from_byte_array([9; 32]);
+        let links = screen.linking(&[posts[2], nowhere]);
+        screen.read(links);
+        let got = |fetched| Downloaded {
+            fetched,
+            relays: Vec::new(),
+        };
+        let here = got(Fetched::Post { thread: posts[0] });
+        screen.update(|this, _, cx| this.downloaded(posts[2], Some(posts[0]), &here, cx));
+        assert_eq!(screen.opened(), Some(links));
+        assert_eq!(screen.notice().unwrap().1, Some("open"));
+        // Opening it would lose a draft, so that isn't offered over one.
+        screen.update(|this, window, cx| this.new_thread(window, cx));
+        let offered = |s: &mut Screen| {
+            s.cx.update_window(s.window, |_, window, _| window.try_find("open").is_some())
+                .unwrap()
+        };
+        screen.update(|_, _, _| {});
+        assert!(!offered(&mut screen));
+        screen.update(|this, _, cx| {
+            this.pane = super::Pane::Thread;
+            cx.notify();
+        });
+        assert!(offered(&mut screen));
+        screen.click("open");
+        screen.wait_until(|s| s.opened() == Some(posts[0]));
+        assert_eq!(screen.notice(), None);
+
+        // A post no relay has can be asked for again.
+        screen.read(links);
+        screen.follow(links, nowhere);
+        screen.click("download");
+        screen.wait_until(|s| s.notice().is_some_and(|n| n.1 == Some("try again")));
+        let (text, _) = screen.notice().unwrap();
+        assert_eq!(text, "None of your relays has this post.");
+        assert_eq!(screen.opened(), Some(links));
+    }
+
+    /// The mouse is seldom held perfectly still. A link in a post opens all
+    /// the same, and a drag from it still selects text.
+    #[gpui_kit::test]
+    fn a_click_on_a_link_may_move_a_little(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        let links = screen.linking(&[posts[2]]);
+        let press = |s: &mut Screen, by: f32| {
+            s.update(|_, _, _| {});
+            // The link starts the post's text, under the line with its author.
+            let post = s.thread(|open| open.list.bounds_for_item(0)).flatten();
+            let at = post.unwrap().origin + point(px(28.), px(NAME_LINE + 22.));
+            s.cx.update_window(s.window, |_, window, cx| {
+                let to = at + point(px(by), px(0.));
+                let button = MouseButton::Left;
+                let mut send = |event: PlatformInput| {
+                    window.dispatch_event(event, cx);
+                    window.render_frame(cx);
+                };
+                let moved = |position, pressed_button| {
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button,
+                        ..Default::default()
+                    })
+                };
+                send(moved(at, None));
+                send(PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at,
+                    click_count: 1,
+                    ..Default::default()
+                }));
+                // A mouse tells of each step on the way.
+                for step in 1..=4 {
+                    let part = point(px(by * step as f32 / 4.), px(0.));
+                    send(moved(at + part, Some(button)));
+                }
+                send(PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: to,
+                    click_count: 1,
+                    ..Default::default()
+                }));
+            })
+            .unwrap();
+            s.cx.run_until_parked();
+        };
+        for by in [0., 1., 3., 6.] {
+            screen.read(links);
+            press(&mut screen, by);
+            screen.wait_until(|s| s.opened() == Some(posts[0]));
+        }
+        screen.read(links);
+        press(&mut screen, 60.);
+        for _ in 0..20 {
+            screen.wait_until(|_| true);
+        }
+        assert_eq!(screen.opened(), Some(links), "that was a selection");
+        let selected = |s: &mut Screen| {
+            s.cx.update_window(s.window, |_, window, cx| {
+                TextSelection::selected_text(window, cx)
+            })
+            .unwrap()
+        };
+        assert!(!selected(&mut screen).is_empty());
     }
 }

@@ -219,9 +219,12 @@ impl Kremvax {
                 subject: subject_tag(f.post)
                     .map(str::to_string)
                     .unwrap_or_else(|| display_subject(f.root)),
-                excerpt: text::excerpt(&f.post.content, LIKED_EXCERPT, |pk| match names.get(pk) {
-                    Some(person) => format!("@{}", person.name),
-                    None => format!("@{}", short_npub(pk)),
+                excerpt: text::excerpt(&f.post.content, LIKED_EXCERPT, |linked| match linked {
+                    text::Linked::Person(pk) => match names.get(&pk) {
+                        Some(person) => format!("@{}", person.name),
+                        None => format!("@{}", short_npub(&pk)),
+                    },
+                    text::Linked::Post(_) => text::A_POST.to_string(),
                 }),
                 created_at: f.post.created_at,
                 liked_at: f.latest,

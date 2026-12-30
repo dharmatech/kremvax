@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use kremvax_client::nostr_sdk::prelude::{Metadata, PublicKey, ToBech32};
+use kremvax_client::text::{A_POST, Linked};
 use kremvax_client::{
     Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Mentionable, Muted,
     MutedEntry, OutboxEntry, ReadingMode, RelayReport, RepliesToYou, ReplyToYou, ScanReport, Shown,
@@ -752,11 +753,14 @@ impl From<&ThreadView> for Show {
                     subject: p.changed_subject.clone(),
                     new_subject: v.new_subject(p).map(str::to_string),
                     body: p.body.clone(),
-                    excerpt: p.excerpt(|pk| {
-                        match p.mentions.iter().find(|m| m.person.pubkey == *pk) {
-                            Some(m) => format!("@{}", m.person.name),
-                            None => format!("@{}", view::short_npub(pk)),
+                    excerpt: p.excerpt(|linked| match linked {
+                        Linked::Person(pk) => {
+                            match p.mentions.iter().find(|m| m.person.pubkey == pk) {
+                                Some(m) => format!("@{}", m.person.name),
+                                None => format!("@{}", view::short_npub(&pk)),
+                            }
                         }
+                        Linked::Post(_) => A_POST.to_string(),
                     }),
                     older_quotes: p.body.as_deref().map(OlderQuote::all).unwrap_or_default(),
                     missing_parent: p.missing_parent,
@@ -1342,6 +1346,7 @@ mod tests {
             pending: false,
             muted: false,
             hidden,
+            links: vec![],
             mentions: Vec::new(),
             likes: kremvax_client::Likes {
                 count: usize::from(n),

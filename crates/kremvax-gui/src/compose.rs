@@ -17,7 +17,8 @@ use gpui_kit::component::{ActiveTheme, Disableable, ThemeStyled as _, h_flex, v_
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kremvax_client::{
-    Author, Draft, EventId, GroupName, Posted, PublicKey, ReplyDefaults, compose, text, view,
+    Author, Draft, EventId, GroupName, LinkedPost, Posted, PublicKey, ReplyDefaults, compose, text,
+    view,
 };
 
 use crate::backend::Backend;
@@ -53,6 +54,11 @@ pub struct Compose {
     named: HashMap<PublicKey, Author>,
     /// Keys looked up already, or being looked up.
     asked: HashSet<PublicKey>,
+    /// The posts the links in the body lead to, for their chips; `None` for
+    /// one that isn't stored here.
+    linked: HashMap<EventId, Option<LinkedPost>>,
+    /// Posts looked up already, or being looked up.
+    asked_posts: HashSet<EventId>,
     _subscriptions: Vec<Subscription>,
     _task: Option<Task<()>>,
 }
@@ -157,6 +163,8 @@ impl Compose {
             matches_scroll: UniformListScrollHandle::new(),
             named: HashMap::new(),
             asked: HashSet::new(),
+            linked: HashMap::new(),
+            asked_posts: HashSet::new(),
             backend,
             kind,
             group,
@@ -169,8 +177,8 @@ impl Compose {
         }
     }
 
-    /// After an edit, or a move of the caret: show the mentions in the
-    /// body as chips, and list whom the `@word` being typed could mean.
+    /// After an edit, or a move of the caret: show the mentions and the
+    /// links to posts in the body as chips, and list whom the `@word` being typed could mean.
     fn body_changed(
         &mut self,
         body: Entity<TextareaState>,
@@ -198,8 +206,9 @@ impl Compose {
         }
     }
 
-    /// Draw each mention in the body as a chip, once it is known whom it
-    /// names. `value` is the body and `selection` what is selected in it.
+    /// Draw each mention and each link to a post in the body as a chip, once
+    /// it is known whom it names or where it leads. `value` is the body and
+    /// `selection` what is selected in it.
     fn draw_chips(
         &mut self,
         value: &SharedString,
@@ -207,12 +216,23 @@ impl Compose {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut content = InputContent::new(value.clone());
+        let mut chips: Vec<(Range<usize>, InlineToken)> = Vec::new();
         for (range, pubkey) in text::mentions(value) {
-            let Some(author) = self.named.get(&pubkey) else {
-                self.look_up(pubkey, window, cx);
-                continue;
-            };
+            match self.named.get(&pubkey) {
+                Some(author) => chips.push((range.clone(), chip(author, &value[range]))),
+                None => self.look_up(pubkey, window, cx),
+            }
+        }
+        for (range, id) in text::post_links(value) {
+            match self.linked.get(&id) {
+                Some(post) => {
+                    chips.push((range.clone(), post_chip(&id, post.as_ref(), &value[range])))
+                }
+                None => self.look_up_post(id, window, cx),
+            }
+        }
+        let mut content = InputContent::new(value.clone());
+        for (range, chip) in chips {
             // A chip can't be drawn around the caret.
             let cut = |at: usize| range.start < at && at < range.end;
             if cut(selection.start) || cut(selection.end) {
@@ -220,10 +240,7 @@ impl Compose {
             }
             // Refused for a link that ends inside a character, such as one
             // with a combining accent typed after it: leave it as text.
-            if let Ok(with) = content
-                .clone()
-                .with_token(range.clone(), chip(author, &value[range]))
-            {
+            if let Ok(with) = content.clone().with_token(range.clone(), chip) {
                 content = with;
             }
         }
@@ -247,6 +264,27 @@ impl Compose {
                 move |this: &mut Self, result, window, cx| match result {
                     Ok(author) => {
                         this.named.insert(pubkey, author);
+                        this.body_changed(this.body.clone(), window, cx);
+                    }
+                    Err(e) => eprintln!("kremvax-gui: {e}"),
+                },
+            )
+            .detach();
+    }
+
+    /// Find out what a link in the body leads to, for its chip.
+    fn look_up_post(&mut self, id: EventId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.asked_posts.insert(id) {
+            return;
+        }
+        self.backend
+            .run_in(
+                window,
+                cx,
+                move |k| async move { k.linked_post(&id).await },
+                move |this: &mut Self, result, window, cx| match result {
+                    Ok(post) => {
+                        this.linked.insert(id, post);
                         this.body_changed(this.body.clone(), window, cx);
                     }
                     Err(e) => eprintln!("kremvax-gui: {e}"),
@@ -516,7 +554,7 @@ impl Render for Compose {
                 "Plain text. Leave a blank line between paragraphs. Start a line with > to quote. \
                  *emphasis*, **strong** and `code` work, and ``` on its own line starts and ends \
                  a block of code. @name mentions someone you trust; paste an npub to mention \
-                 anyone else.",
+                 anyone else. To link to a post, choose Copy link in its ⋯ menu and paste it here.",
                 cx,
             ))
             .children(self.error.clone().map(|e| ui::error_text(e, cx)))
@@ -553,7 +591,15 @@ fn chip(author: &Author, link: &str) -> InlineToken {
     InlineToken::new(author.npub(), link.to_string()).with_label(ui::mention_label(author))
 }
 
-/// A chip as it is drawn: with the tooltip a mention in a post has.
+/// A link to a post in the text, over `link`, the `nostr:` link it stands
+/// for. `None` stands for a post that isn't stored here.
+fn post_chip(id: &EventId, post: Option<&LinkedPost>, link: &str) -> InlineToken {
+    let label = post.map_or_else(|| ui::NOT_HERE.to_string(), ui::post_label);
+    InlineToken::new(id.to_hex(), link.to_string()).with_label(label)
+}
+
+/// A chip as it is drawn: with the tooltip a mention or a link to a post
+/// has in a post.
 fn chip_with_tip(
     token: &InlineTokenContext,
     compose: &WeakEntity<Compose>,
@@ -565,6 +611,15 @@ fn chip_with_tip(
         .max_w_full()
         .child(InputToken::new(token))
         .tooltip(move |window, cx| {
+            if let Some(id) = text::linked_post(&link) {
+                let compose = compose.upgrade();
+                let post = compose.and_then(|c| c.read(cx).linked.get(&id).cloned().flatten());
+                let tip = match post {
+                    Some(post) => ui::post_tip(Some(&post)),
+                    None => "Anyone who has the post can open this link.".to_string(),
+                };
+                return ui::wide_tooltip(tip, window, cx);
+            }
             let tip = text::mentioned(&link)
                 .and_then(|pubkey| {
                     let compose = compose.upgrade()?;
@@ -584,7 +639,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
     use kremvax_client::nostr_sdk::prelude::{MockRelay, PublicKey, ToBech32 as _};
-    use kremvax_client::{EventId, GroupName, Kremvax, Paths, ProfileUpdate, ReplyDefaults};
+    use kremvax_client::{EventId, GroupName, Kremvax, Paths, ProfileUpdate, ReplyDefaults, text};
     use tempfile::TempDir;
 
     use super::Compose;
@@ -808,6 +863,29 @@ mod tests {
         assert_eq!(form.text(), format!("> Ask {joy}.\n\n{joy}x"));
         form.press("backspace");
         assert_eq!(form.chips(), ["@Bill Joy", "@Bill Joy"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_link_to_a_post_is_a_chip(cx: &mut TestAppContext) {
+        let mut form = Form::open(cx, |_| String::new());
+        let k = form.form.read_with(form.cx, |form, _| form.backend.clone());
+        let k = k.kremvax();
+        let group = GroupName::parse("comp.lang.lisp").unwrap();
+        let post = runtime()
+            .block_on(k.post_thread(&group, "Macros", "One"))
+            .unwrap()
+            .id;
+        let here = text::post_url(&post, &k.public_key());
+        let nowhere = text::post_url(&EventId::from_byte_array([9; 32]), &form.joy);
+        let joy = link(&form.joy);
+        form.typed(&format!("See {here}, {nowhere} and {joy}."));
+        form.wait_until(|form| form.linked.len() == 2 && !form.named.is_empty());
+        let chips = form.chips();
+        assert_eq!(chips.len(), 3, "{chips:?}");
+        assert!(chips[0].starts_with("↗ Macros · "), "{chips:?}");
+        assert_eq!(chips[1], "⇣ a post you don't have yet");
+        assert_eq!(chips[2], "@Bill Joy");
+        assert_eq!(form.text(), format!("See {here}, {nowhere} and {joy}."));
     }
 
     #[gpui_kit::test]

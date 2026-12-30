@@ -15,6 +15,7 @@ mod explore;
 pub mod identity;
 mod like;
 mod likes_of_you;
+mod links;
 mod mention;
 pub mod mute;
 pub mod paths;
@@ -44,6 +45,7 @@ pub use crate::config::{Config, ThreadLayout};
 pub use crate::error::{Error, Result};
 pub use crate::explore::{ScanOptions, ScanReport};
 pub use crate::like::LIKERS_NAMED;
+pub use crate::links::{Downloaded, Fetched};
 pub use crate::mention::{Mentionable, typing};
 pub use crate::mute::{Mute, Muted, MutedEntry};
 pub use crate::paths::Paths;
@@ -52,8 +54,8 @@ pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport, lookup_profile};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{
-    Author, BrowseList, GroupSummary, LikedPost, Likes, LikesOfYou, Mention, Missed, PostView,
-    Posted, RepliesToYou, ReplyToYou, ThreadSummary, ThreadView, Voucher,
+    Author, BrowseList, GroupSummary, LikedPost, Likes, LikesOfYou, LinkedPost, Mention, Missed,
+    PostLink, PostView, Posted, RepliesToYou, ReplyToYou, ThreadSummary, ThreadView, Voucher,
 };
 
 use crate::like::Counted;
@@ -491,6 +493,14 @@ impl Kremvax {
             .filter(|e| !deleted.contains(&e.id))
             .map(|e| (e.id, text::mentions(&e.content)))
             .collect();
+        let links: HashMap<EventId, Vec<(Range<usize>, EventId)>> = events
+            .iter()
+            .filter(|e| !deleted.contains(&e.id))
+            .map(|e| (e.id, text::post_links(&e.content)))
+            .collect();
+        let linked = self
+            .linked_among(&web, &mutes, links.values().flatten().map(|(_, id)| *id))
+            .await?;
         let me = self.public_key();
         let reading = Reading::new(self.reading_mode(), me, &web, &mutes);
         let known = reading.known(&events);
@@ -549,6 +559,16 @@ impl Kremvax {
                         .map(|(range, pk)| Mention {
                             range: range.clone(),
                             person: names[pk].clone(),
+                        })
+                        .collect(),
+                    links: links
+                        .get(&event.id)
+                        .into_iter()
+                        .flatten()
+                        .map(|(range, id)| PostLink {
+                            range: range.clone(),
+                            id: *id,
+                            to: linked.get(id).cloned(),
                         })
                         .collect(),
                     likes: likes
@@ -814,7 +834,7 @@ impl Kremvax {
         compose::check_subject(subject)?;
         let written = self.write_mentions(check_body(body)?).await?;
         let event = kremvax_core::thread(group, subject, &written.body)
-            .tags(written.mentioned.iter().map(|pk| Tag::public_key(*pk)))
+            .tags(written.tags(None)?)
             .finalize(&self.keys)?;
         self.publish_locally(&event).await?;
         self.posted(event, written).await
@@ -856,11 +876,7 @@ impl Kremvax {
         }
         let written = self.write_mentions(body).await?;
         // The parent's author is tagged already, as the reply's `p`.
-        let tags = written
-            .mentioned
-            .iter()
-            .filter(|pk| **pk != parent_event.pubkey)
-            .map(|pk| Tag::public_key(*pk));
+        let tags = written.tags(Some(&parent_event.pubkey))?;
         // No relay hint: the store does not record where events were seen.
         let event = kremvax_core::reply(&root, &parent_event, &written.body, subject, None)
             .map_err(|e| Error::Nostr(e.to_string()))?
@@ -890,7 +906,7 @@ impl Kremvax {
     /// Each `@word` outside code and quotes that names someone the user
     /// trusts becomes a mention, and so does a key typed or pasted; the
     /// people mentioned are tagged, so they can find the post (see the
-    /// `mention` module). An `@word` that names nobody the user trusts is
+    /// `mention` module). The posts it links to are cited. An `@word` that names nobody the user trusts is
     /// left as text, and one that names several of them, equally near,
     /// stops the post.
     pub async fn post_draft(&self, draft: &Draft, reply_to: Option<&EventId>) -> Result<Posted> {

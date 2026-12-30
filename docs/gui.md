@@ -209,6 +209,28 @@ body is a chip, also one pasted or in the quote of a reply: after each
 change, `draw_chips` finds the links in the text again and looks up
 whoever is new. A link broken by a letter typed against it is text again.
 
+### Links to posts
+
+[post-links.md](post-links.md) says what links between posts do and how it
+was decided. **Copy link**, in a post's ⋯ menu, copies `text::post_url`.
+Pasted into the compose form it is drawn as a chip, by `draw_chips` as
+mentions are. In a post, `PostView::links` says what each link leads to
+(`LinkedPost`), or nothing when that isn't stored here.
+
+- **A click** (`Workspace::follow`) opens the post in its thread, as
+  choosing a post in Likes does. If the reading mode hides the post, the
+  line it is behind is opened, or everyone's posts are shown.
+- **Back** (`Workspace::go_back`) returns to the thread open before, however
+  the reader left it. `show_thread` puts the whole `OpenThread` it replaces
+  in `Workspace::places`, up to 50, so Back draws it at once as it was, and
+  then reads it again for what came in since. Alt+Left (Cmd+[ on a Mac) is
+  watched for with `observe_keystrokes` rather than bound as an action,
+  which would need something in the window to have the keyboard.
+- **A post that isn't here** is offered in the notice strip, with
+  **Download**. `Kremvax::download` runs in the background, one at a time.
+  When it is done the post opens, unless the reader has left the thread or
+  is writing: then a notice says it is here.
+
 ## Runtime bridge
 
 nostr-sdk needs tokio; GPUI has its own executor on the main thread.
@@ -238,6 +260,10 @@ library's `text::markdown` turns a body into Markdown in which:
   trusted)", and "(not the NAME you trust)" for a copy of a trusted
   person's name, as a post's header says them. Over it, a tooltip gives
   the short npub and how trust reaches them; a click does nothing yet;
+- a link to a post (`nostr:nevent1…` or `nostr:note1…`) becomes a link to
+  `nostr:note1…` that says `↗ Macros · Alan Kay ✓, 2026-12-23`, or `⇣ a
+  post you don't have yet`. Over it, a tooltip gives the group and how
+  the post starts;
 - every other ASCII punctuation character is escaped, so `<b>`, `# x`,
   `1.`, `|`, `$x$`, `~~` and `[a](b)` show as typed;
 - line breaks are hard breaks and repeated spaces are kept.
@@ -251,8 +277,8 @@ Older quotes are folded (`text::markdown_folded`; section 4 of
 [thread-tree.md](thread-tree.md) says why): a quote inside a quote that takes
 more than three lines of about 80 characters becomes a link, **Show older
 quotes**. Its URL is `kremvax-quote:` and the quote's number in the post.
-No post can hold such a link of its own, since only `http`, `https` and
-mentions become links. A click opens the quote or folds it again
+No post can hold such a link of its own, since only `http`, `https`,
+mentions and links to posts become links. A click opens the quote or folds it again
 (`Workspace::toggle_quote`), which writes the post's Markdown anew. What is
 open (`OpenThread::quotes`) is the same in both views and lasts while the
 thread is open, syncs included.
@@ -265,6 +291,19 @@ key, never text the author wrote: anyone can copy a name, and a label of
 the author's choosing would let a post call someone else's key by a
 trusted person's name. Sync fetches the profiles of people mentioned in
 new posts, so they are named even when they have written nothing here.
+
+### Clicks on links
+
+GPUI Kit's text view (1.1, and 1.2.0 as read in its source) takes a press
+that moves by even one pixel as selecting text, and then opens no link.
+dharmatech noticed: links needed several clicks where buttons needed one. So
+`ui::SteadyClicks` goes around each post's text and keeps moves from it until
+they add up to more than 6 pixels, less than a letter's width. A selection
+still starts where the button was pressed. Checked on 2026-12-29 with XTest,
+moving the pointer between press and release: without it, a link opened with
+no movement and never with one pixel; with it, always up to 5.5 pixels, and
+not at 30, which selects. It goes for every link in a post: URLs, links to
+posts, and Show older quotes.
 
 ## Fonts
 
