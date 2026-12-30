@@ -59,7 +59,7 @@ posts you write now.
 Good to know before you start:
 
 - **Linux and macOS.** Download it for Linux ([Installing](docs/installing/README.md)),
-  or build it from source (see [Trying it](#trying-it)).
+  or [build it from source](docs/installing/from-source.md).
   The Mac build is new: it passes the tests on GitHub's Mac machines,
   but nobody has tried it on a real Mac yet.
   [docs/macos.md](docs/macos.md) says how to build it and what to check.
@@ -159,10 +159,8 @@ cargo run -p kremvax-client --example local-relay 7777
 
 ### The graphical client
 
-It needs `libxkbcommon-x11-dev` to build on Debian and Ubuntu
-(`sudo apt install libxkbcommon-x11-dev`). On a Mac it needs the Xcode
-Command Line Tools (`xcode-select --install`); see
-[docs/macos.md](docs/macos.md).
+[Building from source](docs/installing/from-source.md) says what it
+needs to build, and how to install it.
 
 ```sh
 cargo run --release -p kremvax-gui
@@ -580,11 +578,11 @@ cd tools/khatru-relay && go build && ./khatru-relay -path /tmp/khatru-db
 
 Building needs Rust 1.100.1, pinned in `rust-toolchain.toml` (rustup
 installs it automatically). The GPUI Kit crates also need
-`libxkbcommon-x11-dev` on Debian and Ubuntu, so plain `cargo build` and
-`cargo test` leave them out; build them with `-p`. On a Mac, building
-anything needs the Xcode Command Line Tools. CI runs clippy and the tests
-on Linux and macOS for every push and pull request, and checks
-formatting.
+`libxkbcommon-x11-dev` and `libfontconfig-dev` on Debian and Ubuntu, so
+plain `cargo build` and `cargo test` leave them out; build them with
+`-p`. On a Mac, building anything needs the Xcode Command Line Tools. CI
+runs clippy and the tests on Linux and macOS for every push and pull
+request, and checks formatting.
 
 ```sh
 cargo test

@@ -4,7 +4,8 @@ Short pages that link to each other. Start with whatever interests you.
 
 ## Using Kremvax
 
-- [Installing](installing/README.md): download it for Linux, or build it
+- [Installing](installing/README.md): download it for Linux, or
+  [build it from source](installing/from-source.md)
   ([experimental Flatpak](installing/flatpak.md))
 - [Getting started](../README.md#trying-it): make an identity, and find
   your way around

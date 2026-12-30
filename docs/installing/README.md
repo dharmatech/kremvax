@@ -3,7 +3,7 @@
 On Linux, the recommended way is to download Kremvax ready to run: the
 graphical client and the command-line tool, in one archive. Anywhere
 else, or for the newest code,
-[build it from source](../../README.md#trying-it).
+[build it from source](from-source.md).
 
 ## Download it
 
@@ -31,7 +31,8 @@ one.
 
 64-bit Intel and AMD computers, with Ubuntu 22.04, Debian 12, Fedora 36
 or anything newer. Other distributions work if they have glibc 2.35 or
-later; Alpine doesn't use glibc, so build from source there.
+later; Alpine doesn't use glibc, so [build from source](from-source.md)
+there.
 
 If `kremvax-gui` says it can't find `libxkbcommon-x11.so.0`:
 
