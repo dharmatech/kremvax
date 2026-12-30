@@ -21,6 +21,14 @@ right](docs/images/kremvax-gui.png)
 are a made-up sample, from the `sample-showcase` example on a local
 relay.*
 
+**Watch it in use.** Both videos show earlier versions, from December
+2026. Kremvax has since gained likes, mentions, replies to you, and a
+view of a thread as a tree.
+
+- [The graphical client](https://youtu.be/5kWfXyxurDI) (4½ minutes)
+- [The Emacs client](https://youtu.be/IvONSGowBrE) (12½ minutes), which
+  is [a project of its own](https://github.com/dharmatech/kremvax.el)
+
 **[Documentation](docs/README.md)**: how to use Kremvax, how to build on
 it, and why it is the way it is.
 
