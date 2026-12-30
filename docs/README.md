@@ -28,6 +28,8 @@ Short pages that link to each other. Start with whatever interests you.
 - [JSON output](json-output.md): use the command-line tool from another
   program, as the [Emacs client](https://github.com/dharmatech/kremvax.el)
   does
+- [Working on the code](developing.md): where things live, and how to
+  build and test them
 - [Inside the graphical client](gui.md)
 
 ## Design notes
