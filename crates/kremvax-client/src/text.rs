@@ -554,6 +554,10 @@ fn tokens<'a>(line: &'a str, found: &mut Finds<'a>, quoted: bool) -> Vec<Token> 
     while let Some(c) = line[i..].chars().next() {
         let rest = &line[i..];
         let prev = line[..i].chars().next_back();
+        // Links and names start here if anywhere. Each of them is looked for
+        // as far as it could go, so looking inside a word, at every letter of
+        // a long one, would take forever.
+        let at_word = !prev.is_some_and(char::is_alphanumeric);
         if c == '`' {
             let n = run_len(rest, '`');
             if let Some(len) = code_len(&rest[n..], n) {
@@ -588,24 +592,23 @@ fn tokens<'a>(line: &'a str, found: &mut Finds<'a>, quoted: bool) -> Vec<Token> 
                 text.push_str(&rest[..n]);
             }
             i += n;
-        } else if let Some(len) = url_len(rest).filter(|_| !prev.is_some_and(char::is_alphanumeric))
-        {
+        } else if let Some(len) = at_word.then(|| url_len(rest)).flatten() {
             push_text(&mut out, &mut text);
             out.push(Token::Url(rest[..len].to_string()));
             i += len;
-        } else if let Some((len, pubkey)) =
-            mention_len(rest).filter(|_| !prev.is_some_and(char::is_alphanumeric))
-        {
+        } else if let Some((len, pubkey)) = at_word.then(|| mention_len(rest)).flatten() {
             push_text(&mut out, &mut text);
             found_here(&rest[..len], Named::Link(pubkey));
             out.push(Token::Mention(pubkey));
             i += len;
-        } else if let Some(post) = post_len(rest).filter(|post| match prev {
-            None => true,
+        } else if let Some(post) = at_word
+            .then(|| post_len(rest))
+            .flatten()
             // Not the end of an address, as in `njump.me/nevent1…`.
-            Some(c) if post.bare => c.is_whitespace() || "([<\"'*".contains(c),
-            Some(c) => !c.is_alphanumeric(),
-        }) {
+            .filter(|post| {
+                !post.bare || prev.is_none_or(|c| c.is_whitespace() || "([<\"'*".contains(c))
+            })
+        {
             let link = &rest[..post.len];
             posts.push(FoundPost {
                 text: link,
@@ -621,9 +624,7 @@ fn tokens<'a>(line: &'a str, found: &mut Finds<'a>, quoted: bool) -> Vec<Token> 
                 out.push(Token::Post(post.id));
             }
             i += post.len;
-        } else if let Some((len, what)) =
-            name_len(rest).filter(|_| !prev.is_some_and(char::is_alphanumeric))
-        {
+        } else if let Some((len, what)) = at_word.then(|| name_len(rest)).flatten() {
             // Text when reading; only writing makes it a mention.
             found_here(&rest[..len], what);
             text.push_str(&rest[..len]);
@@ -682,19 +683,18 @@ fn url_len(s: &str) -> Option<usize> {
     let mut end = s
         .find(|c: char| c.is_whitespace() || c.is_control() || "<>\"`".contains(c))
         .unwrap_or(s.len());
-    loop {
-        let url = &s[..end];
-        let Some(last) = url.chars().next_back() else {
-            break;
-        };
-        let unbalanced = |open: char, close: char| {
-            last == close && url.matches(close).count() > url.matches(open).count()
-        };
-        if ".,:;!?'*".contains(last) || unbalanced('(', ')') || unbalanced('[', ']') {
-            end -= last.len_utf8();
-        } else {
-            break;
+    // How many more brackets it closes than it opens.
+    let count = |c: char| s[..end].matches(c).count();
+    let mut round = count(')').saturating_sub(count('('));
+    let mut square = count(']').saturating_sub(count('['));
+    while let Some(last) = s[..end].chars().next_back() {
+        match last {
+            ')' if round > 0 => round -= 1,
+            ']' if square > 0 => square -= 1,
+            c if ".,:;!?'*".contains(c) => {}
+            _ => break,
         }
+        end -= last.len_utf8();
     }
     (end > scheme).then_some(end)
 }
@@ -800,6 +800,9 @@ fn key_len(s: &str) -> Option<(usize, PublicKey)> {
 fn resolve(tokens: Vec<Token>) -> Line {
     let mut paired = vec![false; tokens.len()];
     let mut open: Vec<usize> = Vec::new();
+    // How many of those are `*`, and how many `**`: looking through all of
+    // them for one that isn't there adds up.
+    let mut waiting = [0, 0];
     for (i, token) in tokens.iter().enumerate() {
         let Token::Marker {
             size,
@@ -809,7 +812,7 @@ fn resolve(tokens: Vec<Token>) -> Line {
         else {
             continue;
         };
-        if *can_close {
+        if *can_close && waiting[size - 1] > 0 {
             let opener = open
                 .iter()
                 .rposition(|&j| matches!(tokens[j], Token::Marker { size: s, .. } if s == *size));
@@ -817,11 +820,16 @@ fn resolve(tokens: Vec<Token>) -> Line {
                 paired[open[pos]] = true;
                 paired[i] = true;
                 // Markers opened inside the pair and never closed stay text.
-                open.truncate(pos);
+                for j in open.drain(pos..) {
+                    if let Token::Marker { size, .. } = tokens[j] {
+                        waiting[size - 1] -= 1;
+                    }
+                }
                 continue;
             }
         }
         if *can_open {
+            waiting[size - 1] += 1;
             open.push(i);
         }
     }
@@ -886,8 +894,10 @@ pub fn literal(line: &str) -> String {
 
 /// Parsed blocks as CommonMark. See [`markdown`].
 pub fn to_markdown(blocks: &[Block], name: &dyn Fn(Linked) -> String) -> String {
-    (0..blocks.len())
-        .map(|i| block_markdown(blocks, i, name))
+    blocks
+        .iter()
+        .zip(delimiters(blocks))
+        .map(|(block, delimiter)| block_markdown(block, delimiter, name))
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -919,7 +929,7 @@ fn fold(
     next: &mut usize,
 ) -> String {
     let mut out: Vec<String> = Vec::new();
-    for (i, block) in blocks.iter().enumerate() {
+    for (i, (block, delimiter)) in blocks.iter().zip(delimiters(blocks)).enumerate() {
         match block {
             Block::Quote(inner) if quoted && is_long(inner) => {
                 let n = *next;
@@ -934,7 +944,7 @@ fn fold(
                     _ => out.push(link),
                 }
                 if open(n) {
-                    out.push(block_markdown(blocks, i, name));
+                    out.push(block_markdown(block, delimiter, name));
                 }
             }
             Block::Quote(inner) => {
@@ -942,9 +952,9 @@ fn fold(
             }
             Block::List { start, items } => {
                 let items = items.iter().map(|b| fold(b, name, open, quoted, next));
-                out.push(list_markdown(*start, items, delimiter(blocks, i)));
+                out.push(list_markdown(*start, items, delimiter));
             }
-            _ => out.push(block_markdown(blocks, i, name)),
+            _ => out.push(block_markdown(block, delimiter, name)),
         }
     }
     out.join("\n\n")
@@ -1048,17 +1058,21 @@ fn list_markdown(
         .join("\n")
 }
 
-/// What goes after the numbers of the list at `blocks[i]`. A Markdown parser
-/// takes two lists in a row as one unless this differs.
-fn delimiter(blocks: &[Block], i: usize) -> char {
-    let before = blocks[..i].iter().rev();
-    let lists = before.take_while(|b| matches!(b, Block::List { .. }));
-    if lists.count() % 2 == 0 { '.' } else { ')' }
+/// What goes after the numbers of each block that is a list. A Markdown
+/// parser takes two lists in a row as one unless this differs.
+fn delimiters(blocks: &[Block]) -> impl Iterator<Item = char> {
+    blocks.iter().scan(')', |last, block| {
+        *last = match block {
+            Block::List { .. } if *last == ')' => '.',
+            _ => ')',
+        };
+        Some(*last)
+    })
 }
 
-/// `blocks[i]` as CommonMark.
-fn block_markdown(blocks: &[Block], i: usize, name: &dyn Fn(Linked) -> String) -> String {
-    match &blocks[i] {
+/// A block as CommonMark. The numbers of a list have `delimiter` after them.
+fn block_markdown(block: &Block, delimiter: char, name: &dyn Fn(Linked) -> String) -> String {
+    match block {
         Block::Paragraph(lines) => lines
             .iter()
             .map(|l| line_markdown(l, name))
@@ -1067,7 +1081,7 @@ fn block_markdown(blocks: &[Block], i: usize, name: &dyn Fn(Linked) -> String) -
         Block::Quote(inner) => quote_markdown(&to_markdown(inner, name)),
         Block::List { start, items } => {
             let items = items.iter().map(|item| to_markdown(item, name));
-            list_markdown(*start, items, delimiter(blocks, i))
+            list_markdown(*start, items, delimiter)
         }
         Block::Code { lang, text } => {
             let fence = "`".repeat(longest_run(text, '`').max(2) + 1);
@@ -1684,6 +1698,28 @@ mod tests {
         let body = format!("{}{link}", "> ".repeat(DEEPEST_QUOTE + 5));
         assert!(names(&body).iter().all(|n| n.quoted));
         assert_eq!(names(&body).len(), 1);
+    }
+
+    /// Reading a post takes about as long as it is, whatever it holds. Each
+    /// of these once took from seconds to minutes, on every sync.
+    #[test]
+    fn no_post_takes_forever() {
+        for body in [
+            "npub1".repeat(12_000),
+            "nevent1".repeat(9_000),
+            "nostr:npub1".repeat(6_000),
+            format!("http://x{}", ")".repeat(60_000)),
+            format!("http://x{}", ").]".repeat(20_000)),
+            format!("{}{}", "*a ".repeat(10_000), "a** ".repeat(8_000)),
+            "1. a\n5. b\n".repeat(6_000),
+        ] {
+            let start = std::time::Instant::now();
+            names(&body);
+            markdown(&body);
+            // It takes well under a second, also on a slow machine.
+            let took = start.elapsed().as_secs();
+            assert!(took < 5, "{:?}… took {took} s", &body[..20]);
+        }
     }
 
     #[test]
