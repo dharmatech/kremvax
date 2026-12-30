@@ -11,6 +11,7 @@ Short pages that link to each other. Start with whatever interests you.
   one you have
 - [The graphical client](using/graphical-client.md): a tour of the
   screens
+- [Formatting in posts](using/formatting.md): which Markdown works
 - [The command-line tool](using/command-line.md)
 - [Practice on a private relay](using/practice.md), with sample groups
   and made-up spammers

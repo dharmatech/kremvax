@@ -247,6 +247,9 @@ in 3.0 s on a 30 Hz display).
 
 ## Post bodies
 
+[Formatting in posts](using/formatting.md) is the list for users: change it
+along with what follows.
+
 GPUI Kit's text view parses full GitHub-flavored Markdown with math and
 HTML. Kremvax bodies are plain text with a few conventions, so the
 library's `text::markdown` turns a body into Markdown in which:

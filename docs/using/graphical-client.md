@@ -107,7 +107,8 @@ it. Kremvax remembers which you used last.
 ## Writing
 
 **New thread** and **Reply** open a form in the right-hand column. A
-reply starts with the post it answers quoted.
+reply starts with the post it answers quoted. [Formatting in
+posts](formatting.md) says which Markdown works.
 
 ## Sync
 
@@ -126,6 +127,7 @@ relay what it missed for a week.
 
 - [Web of trust](../web-of-trust.md): how the trust marks and the reading
   mode work
+- [Formatting in posts](formatting.md): which Markdown works
 - [Practice on a private relay](practice.md), with sample groups and
   made-up spammers
 - [The command-line tool](command-line.md)

@@ -9,7 +9,7 @@ It is inspired by Usenet, [Org Social](https://org-social.org/) and
 - discussion, not microblogging
 - conversations shown as real, nested thread trees
 - groups arranged in a hierarchy you can explore, such as `comp.lang.lisp`
-- text first, using light Markdown conventions
+- text first, using [light Markdown conventions](docs/using/formatting.md)
 - local first: everything you have fetched can be read and answered offline
 - no central server: signed events are carried by many independent relays
 

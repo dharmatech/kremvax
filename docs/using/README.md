@@ -26,15 +26,15 @@ check it is yours before anything is saved.
 
 ## Writing a post
 
-Post bodies follow the plain-text conventions of [the spec](../spec.md)
-(section 4.4): `*emphasis*`, `**strong**`, `` `code` ``, `>` quotes,
-fenced code blocks and bare links. Nothing else is interpreted: HTML,
-headings and lists show as typed. Image links are not loaded, because
-loading an image tells its host who is reading.
+A post is plain text with a small part of Markdown: `*emphasis*`,
+`**strong**`, `` `code` ``, `>` quotes, code blocks between lines of three
+backticks, and links. [Formatting in posts](formatting.md) lists what
+works and what shows as typed.
 
 ## Where to go next
 
 - [The graphical client](graphical-client.md): a tour of the screens
+- [Formatting in posts](formatting.md): which Markdown works
 - [The command-line tool](command-line.md)
 - [Practice on a private relay](practice.md), with sample groups and
   made-up spammers, before you post in public
