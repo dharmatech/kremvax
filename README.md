@@ -25,9 +25,11 @@ relay.*
 2026. Kremvax has since gained likes, mentions, replies to you, and a
 view of a thread as a tree.
 
-- [The graphical client built in rust and GPUI](https://youtu.be/5kWfXyxurDI) (4½ minutes)
-- [The Emacs client](https://youtu.be/IvONSGowBrE) (12½ minutes), which
-  is [a project of its own](https://github.com/dharmatech/kremvax.el)
+- The graphical client built in rust and GPUI (4½ minutes)
+  - https://youtu.be/5kWfXyxurDI
+- The Emacs client (12½ minutes)
+  - https://youtu.be/IvONSGowBrE
+  - https://github.com/dharmatech/kremvax.el
 
 **[Documentation](docs/README.md)**: how to use Kremvax, how to build on
 it, and why it is the way it is.
