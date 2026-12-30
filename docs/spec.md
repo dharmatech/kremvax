@@ -268,8 +268,10 @@ text still reads as typed:
   `1.`, `1.`.
 - A line starting with `+` is text, and so is a number with zeros before
   it.
-- Clients MAY limit how deep lists nest, and SHOULD show what is deeper as
-  text. Kremvax stops at eight.
+
+Clients SHOULD limit how deep quotes and lists nest, since anyone can write
+a line of a thousand `>`, and SHOULD show what is deeper as text. Kremvax
+stops at 20 quotes and eight lists.
 
 Clients MUST NOT interpret HTML.
 

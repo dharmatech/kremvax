@@ -551,10 +551,11 @@ impl Render for Compose {
             )
             .children(self.render_matches(window, cx))
             .child(ui::hint(
-                "Plain text. Leave a blank line between paragraphs. Start a line with > to quote. \
-                 *emphasis*, **strong** and `code` work, and ``` on its own line starts and ends \
-                 a block of code. @name mentions someone you trust; paste an npub to mention \
-                 anyone else. To link to a post, choose Copy link in its ⋯ menu and paste it here.",
+                "Plain text. Leave a blank line between paragraphs. Start a line with > to quote, \
+                 or with - or 1. for a list. *emphasis*, **strong** and `code` work, and ``` on \
+                 its own line starts and ends a block of code. @name mentions someone you trust; \
+                 paste an npub to mention anyone else. To link to a post, choose Copy link in its \
+                 ⋯ menu and paste it here.",
                 cx,
             ))
             .children(self.error.clone().map(|e| ui::error_text(e, cx)))
