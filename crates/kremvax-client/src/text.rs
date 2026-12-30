@@ -270,20 +270,23 @@ pub fn name_mentions(body: &str, name: impl Fn(&PublicKey) -> String) -> String 
 /// What the lines being parsed are inside of.
 #[derive(Debug, Clone, Copy, Default)]
 struct Place {
-    /// In a `>` quote.
-    quoted: bool,
+    /// In so many `>` quotes, one inside the other.
+    quotes: usize,
     /// In so many lists, one inside the other.
     lists: usize,
 }
 
-/// Lists go this deep, and what looks like a deeper one is text. Anyone can
-/// write a line of a thousand dashes, and each level takes stack.
+/// Quotes and lists go this deep, and what looks like a deeper one is text.
+/// Anyone can write a line of a thousand `>` or dashes, and each level takes
+/// stack: here, in the Markdown parser and where a client draws it.
+const DEEPEST_QUOTE: usize = 20;
 const DEEPEST_LIST: usize = 8;
 
 /// Parse lines into blocks, adding to `found` where they name someone, and
 /// the older quotes.
 fn blocks<'a>(lines: &[&'a str], found: &mut Finds<'a>, place: Place) -> Vec<Block> {
     let item = |line: &'a str| list_item(line).filter(|_| place.lists < DEEPEST_LIST);
+    let quoted = |line: &'a str| quoted(line).filter(|_| place.quotes < DEEPEST_QUOTE);
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -308,11 +311,11 @@ fn blocks<'a>(lines: &[&'a str], found: &mut Finds<'a>, place: Place) -> Vec<Blo
             }
             let older = found.older.len();
             let within = Place {
-                quoted: true,
+                quotes: place.quotes + 1,
                 ..place
             };
             let quote = blocks(&inner, found, within);
-            if place.quoted && is_long(&quote) {
+            if place.quotes > 0 && is_long(&quote) {
                 // It goes with everything in it.
                 found.older.truncate(older);
                 let above = lines[..start].iter().rfind(|l| !l.trim().is_empty());
@@ -340,7 +343,7 @@ fn blocks<'a>(lines: &[&'a str], found: &mut Finds<'a>, place: Place) -> Vec<Blo
                 {
                     break;
                 }
-                para.push(spans(l.trim_end(), found, place.quoted));
+                para.push(spans(l.trim_end(), found, place.quotes > 0));
                 i += 1;
             }
             out.push(Block::Paragraph(para));
@@ -1632,6 +1635,55 @@ mod tests {
             .collect();
         assert_eq!(depth(&parse(&staircase)), DEEPEST_LIST);
         assert!(markdown(&staircase).contains("499"));
+    }
+
+    /// Anyone can write a post of nothing but `>`. A program that follows
+    /// each of them down runs out of stack, and stops.
+    #[test]
+    fn quotes_nest_only_so_deep() {
+        fn depth(blocks: &[Block]) -> usize {
+            let inner = |b: &Block| match b {
+                Block::Quote(inner) => 1 + depth(inner),
+                Block::List { items, .. } => items.iter().map(|i| depth(i)).max().unwrap_or(0),
+                _ => 0,
+            };
+            blocks.iter().map(inner).max().unwrap_or(0)
+        }
+        // The deepest quote there is, and one deeper, which shows its `>`.
+        let nested = |n: usize| format!("{}x", "> ".repeat(n));
+        assert_eq!(depth(&parse(&nested(DEEPEST_QUOTE))), DEEPEST_QUOTE);
+        assert!(!render(&nested(DEEPEST_QUOTE)).text.contains('>'));
+        assert_eq!(depth(&parse(&nested(DEEPEST_QUOTE + 1))), DEEPEST_QUOTE);
+        assert_eq!(render(&nested(DEEPEST_QUOTE + 1)).text, "> x");
+
+        let stairs: String = (0..300)
+            .map(|n| format!("{}{n}\n", ">".repeat(n)))
+            .collect();
+        for body in [
+            format!("{}x", ">".repeat(60_000)),
+            nested(30_000),
+            format!("{}\n", ">".repeat(5_000)).repeat(12),
+            stairs,
+            format!("{}x", "- > ".repeat(15_000)),
+            format!("{}x", "> 1. ".repeat(12_000)),
+        ] {
+            let blocks = parse(&body);
+            assert!(depth(&blocks) <= DEEPEST_QUOTE);
+            // Everything a client does with a body gets through it.
+            names(&body);
+            post_refs(&body);
+            older_quotes(&body);
+            excerpt(&body, 240, called);
+            for open in [false, true] {
+                let md = markdown_folded(&body, called, |_| open);
+                markdown::to_mdast(&md, &parse_options()).expect("parses");
+            }
+        }
+        // What is too deep to be a quote is still quoted: it tells nobody.
+        let link = format!("nostr:{}", npub(&key()));
+        let body = format!("{}{link}", "> ".repeat(DEEPEST_QUOTE + 5));
+        assert!(names(&body).iter().all(|n| n.quoted));
+        assert_eq!(names(&body).len(), 1);
     }
 
     #[test]
