@@ -19,8 +19,7 @@ right](docs/images/kremvax-gui.png)
 
 *The graphical client reading a thread in `comp.lang.lisp`. The posts
 are a made-up sample, from the `sample-showcase` example on a local
-relay. Its names are a tribute to some computing pioneers, who never
-wrote any of it.*
+relay.*
 
 **[Documentation](docs/README.md)**: how to use Kremvax, how to build on
 it, and why it is the way it is.
