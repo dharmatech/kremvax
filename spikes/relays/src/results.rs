@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use nostr_sdk::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::ask::{Failure, How, Outcome};
+use crate::ask::{Failure, How, Negentropy, Outcome};
 use crate::local::Result;
 
 /// Every relay checked so far, by URL.
@@ -33,6 +33,9 @@ pub struct Checked {
     /// Whether the relay offers negentropy, once a check found out.
     #[serde(default)]
     pub negentropy: Option<bool>,
+    /// When it last gave no answer at all to negentropy, in Unix time.
+    #[serde(default)]
+    pub silent_at: Option<u64>,
     /// The posts sent to it that it took, with the Unix time.
     #[serde(default)]
     pub sent: BTreeMap<String, u64>,
@@ -151,7 +154,19 @@ impl Results {
         at: Timestamp,
     ) {
         let checked = self.relay_mut(url);
-        checked.negentropy = outcome.negentropy.or(checked.negentropy);
+        match outcome.negentropy {
+            Some(Negentropy::Silent) => {
+                checked.silent_at = Some(at.as_secs());
+                // Silence says less than an earlier success, and more than
+                // an earlier no.
+                checked.negentropy = checked.negentropy.filter(|works| *works);
+            }
+            Some(said) => {
+                checked.silent_at = None;
+                checked.negentropy = Some(said == Negentropy::Works);
+            }
+            None => {}
+        }
         let answer = match &outcome.result {
             Ok(answer) => answer,
             Err(failure) => {
@@ -212,6 +227,15 @@ impl Failed {
 /// `wss://relay.example` and `wss://relay.example/` are one relay.
 fn key(url: &RelayUrl) -> &str {
     url.as_str_without_trailing_slash()
+}
+
+impl Checked {
+    /// Whether to try negentropy: unless the relay doesn't offer it, or
+    /// was silent less than a day ago.
+    pub fn try_negentropy(&self, now: Timestamp) -> bool {
+        let lately = |at: u64| now.as_secs().saturating_sub(at) < 24 * 60 * 60;
+        self.negentropy != Some(false) && !self.silent_at.is_some_and(lately)
+    }
 }
 
 impl Known {

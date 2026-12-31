@@ -76,12 +76,22 @@ impl std::fmt::Display for Failure {
     }
 }
 
+/// What came of asking by negentropy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Negentropy {
+    Works,
+    /// The relay said something else, such as that it is switched off.
+    NotOffered,
+    /// It said nothing at all. It may be busy, or need longer.
+    Silent,
+}
+
 /// One check: what was found, and what it cost.
 #[derive(Debug, Clone)]
 pub struct Outcome {
     pub result: Result<Answer, Failure>,
-    /// Whether the relay offers negentropy, if this check found out.
-    pub negentropy: Option<bool>,
+    /// What came of negentropy, if this check tried it.
+    pub negentropy: Option<Negentropy>,
     /// Questions asked, a comparison counting as one.
     pub questions: usize,
     pub bytes_up: usize,
@@ -97,6 +107,16 @@ pub struct Waits {
     pub negentropy: Duration,
     /// Between requests, when there are up to [`FEW`] and when there are more.
     pub between: (Duration, Duration),
+}
+
+impl Waits {
+    /// Gives negentropy much longer, for a relay that was silent.
+    pub fn patient() -> Self {
+        Self {
+            negentropy: Duration::from_secs(30),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Waits {
@@ -205,7 +225,7 @@ struct Asking<'a> {
     question: &'a Question,
     waits: &'a Waits,
     questions: usize,
-    negentropy: Option<bool>,
+    negentropy: Option<Negentropy>,
 }
 
 impl Asking<'_> {
@@ -223,6 +243,7 @@ impl Asking<'_> {
     /// Ask by negentropy. `None` if the relay doesn't offer it.
     async fn compare(&mut self) -> Result<Option<Answer>, Failure> {
         self.questions += 1;
+        let before = self.relay.stats().bytes_received();
         let opts = SyncOptions::default()
             .initial_timeout(self.waits.negentropy)
             .idle_timeout(self.waits.answer)
@@ -236,7 +257,7 @@ impl Asking<'_> {
             .await;
         match compared {
             Ok(found) => {
-                self.negentropy = Some(true);
+                self.negentropy = Some(Negentropy::Works);
                 Ok(Some(Answer {
                     how: How::Negentropy,
                     lacks: self
@@ -255,9 +276,15 @@ impl Asking<'_> {
                 // would be rude.
                 ErrorKind::Rejected => Err(Failure::Refused(e.to_string())),
                 // It doesn't know the question. Some relays say so in a
-                // way the library doesn't recognize, and it waits in vain.
-                _ => {
-                    self.negentropy = Some(false);
+                // way the library doesn't recognize, and it waits in vain:
+                // then only what came in meanwhile tells it from silence.
+                kind => {
+                    let silent =
+                        kind == ErrorKind::Timeout && self.relay.stats().bytes_received() == before;
+                    self.negentropy = Some(match silent {
+                        true => Negentropy::Silent,
+                        false => Negentropy::NotOffered,
+                    });
                     Ok(None)
                 }
             },

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::*;
 use kremvax_core::reply;
-use kremvax_relays::ask::{self, Failure, How};
+use kremvax_relays::ask::{self, Failure, How, Negentropy, Waits};
 use kremvax_relays::local::Local;
 use kremvax_relays::report;
 use kremvax_relays::results::Results;
@@ -31,7 +31,10 @@ async fn negentropy_finds_what_each_side_lacks() {
     assert_eq!(answer.how, How::Negentropy);
     assert_eq!(answer.lacks, ids(&events[..3]));
     assert_eq!(answer.extra, Some(ids(&events[28..])));
-    assert_eq!((outcome.negentropy, outcome.questions), (Some(true), 1));
+    assert_eq!(
+        (outcome.negentropy, outcome.questions),
+        (Some(Negentropy::Works), 1)
+    );
     assert!(outcome.bytes_down < 2_000, "{}", outcome.bytes_down);
     // It didn't hand over what the relay lacks, or fetch what we lack.
     let after = check(&relay.url().await, &local).await.result.unwrap();
@@ -59,13 +62,11 @@ async fn a_relay_without_negentropy_is_asked_by_id() {
     let (_dir, paths, _k) = home(&events).await;
     let local = Local::load(&paths).unwrap();
     // One that says so, one that says it oddly, and one that says nothing.
-    for answer in [
-        switched_off(),
-        Some(json!([
-            "NOTICE",
-            "failed to parse envelope: unknown envelope label"
-        ])),
-        None,
+    let odd = json!(["NOTICE", "failed to parse envelope: unknown envelope label"]);
+    for (answer, found) in [
+        (switched_off(), Negentropy::NotOffered),
+        (Some(odd), Negentropy::NotOffered),
+        (None, Negentropy::Silent),
     ] {
         let (url, seen) = scripted(Script {
             events: events.clone(),
@@ -74,7 +75,7 @@ async fn a_relay_without_negentropy_is_asked_by_id() {
         })
         .await;
         let outcome = check(&url, &local).await;
-        assert_eq!(outcome.negentropy, Some(false));
+        assert_eq!(outcome.negentropy, Some(found));
         let answer = outcome.result.unwrap();
         assert_eq!(answer.how, How::ById);
         assert!(answer.lacks.is_empty());
@@ -282,7 +283,7 @@ async fn the_report_follows_what_happened() {
     let local = Local::load(&paths).unwrap();
     let mut results = Results::load(&file).unwrap();
     assert_eq!(show(&local, &results, 0), "not checked yet");
-    let plan = report::plan(&url, &local, &results.relay(&url), &waits(), now);
+    let plan = report::plan(&url, &local, &results.relay(&url), true, &waits(), now);
     assert!(plan.contains("first: 1 comparison"), "{plan}");
     assert!(plan.contains("last checked: never"), "{plan}");
 
@@ -351,4 +352,48 @@ async fn the_users_own_posts_are_counted_once_someone_replied() {
     );
     assert!(shown.contains("all of yours are there"), "{shown}");
     drop(dir);
+}
+
+#[tokio::test]
+async fn silence_is_not_a_no() {
+    let events = threads(&Keys::generate(), 6);
+    let (_dir, paths, _k) = home(&events).await;
+    let local = Local::load(&paths).unwrap();
+    let (url, _) = scripted(Script {
+        events: events.clone(),
+        ..Script::default()
+    })
+    .await;
+    let (now, hour) = (Timestamp::now(), Duration::from_secs(3_600));
+    let mut results = Results::default();
+    // An earlier version took silence for a no.
+    results.relay_mut(&url).negentropy = Some(false);
+    assert!(!results.relay(&url).try_negentropy(now));
+
+    note(&mut results, &url, &local, now).await;
+    let known = results.relay(&url);
+    assert_eq!(
+        (known.negentropy, known.silent_at),
+        (None, Some(now.as_secs()))
+    );
+    let shown = report::relay(&local, &known, now + hour).join("\n");
+    assert!(shown.starts_with("has all 6"), "{shown}");
+    assert!(
+        shown.ends_with("negentropy: no answer, 1 hour ago"),
+        "{shown}"
+    );
+    // Left alone for a day, unless asked to.
+    assert!(!known.try_negentropy(now + hour));
+    assert!(known.try_negentropy(now + 24 * hour));
+    let plan = report::plan(&url, &local, &known, false, &waits(), now);
+    assert!(!plan.contains("comparison"), "{plan}");
+    let plan = report::plan(&url, &local, &known, true, &Waits::patient(), now);
+    assert!(plan.contains("waiting up to 30 seconds"), "{plan}");
+
+    // An answer settles it.
+    let relay = relay_with(&events).await;
+    let outcome = check(&relay.url().await, &local).await;
+    results.record(&url, &local.question().ids, true, &outcome, now);
+    let known = results.relay(&url);
+    assert_eq!((known.negentropy, known.silent_at), (Some(true), None));
 }

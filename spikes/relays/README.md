@@ -37,7 +37,9 @@ under `--home DIR`.
    requests go out a second apart, more go out ten seconds apart.
 
 A relay that turned out not to offer negentropy is asked by id from then
-on. A relay that refuses either question is left alone.
+on. One that gave no answer at all to it is asked by id for a day, since it
+may only have been busy: `check RELAY --negentropy` tries again, and waits
+up to 30 seconds. A relay that refuses either question is left alone.
 
 Many relays send at most 500 posts to a request, and some fewer, without
 saying so. So posts that don't come are asked about once more before they

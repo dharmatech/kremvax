@@ -129,10 +129,11 @@ pub fn relay(local: &Local, checked: &Checked, now: Timestamp) -> Vec<String> {
         ));
     }
     lines.extend(stopped(checked, now));
-    match checked.negentropy {
-        Some(true) => lines.push("negentropy: works".to_string()),
-        Some(false) => lines.push("negentropy: not offered".to_string()),
-        None => {}
+    match (checked.negentropy, checked.silent_at) {
+        (_, Some(at)) => lines.push(format!("negentropy: no answer, {}", ago(at, now))),
+        (Some(true), _) => lines.push("negentropy: works".to_string()),
+        (Some(false), _) => lines.push("negentropy: not offered".to_string()),
+        (None, None) => {}
     }
     lines
 }
@@ -153,6 +154,7 @@ pub fn plan(
     url: &RelayUrl,
     local: &Local,
     checked: &Checked,
+    negentropy: bool,
     waits: &Waits,
     now: Timestamp,
 ) -> String {
@@ -161,7 +163,7 @@ pub fn plan(
         name(url),
         plural(local.posts.len(), "post")
     );
-    out.push_str(&asking(&local.posts, checked, waits));
+    out.push_str(&asking(&local.posts, checked, negentropy, waits));
     out.push_str("  no posts are sent\n");
     match &checked.answer {
         None => out.push_str("  last checked: never\n"),
@@ -177,10 +179,11 @@ pub fn plan(
     out
 }
 
-/// What asking about these posts takes.
+/// What asking about these posts takes, trying `negentropy` or not.
 fn asking<'a>(
     posts: impl IntoIterator<Item = &'a Event>,
     checked: &Checked,
+    negentropy: bool,
     waits: &Waits,
 ) -> String {
     let cost = ask::cost_by_id(posts, waits);
@@ -195,10 +198,16 @@ fn asking<'a>(
     }
     by_id.push_str(",\n    and usually another for any posts that look missing");
     let compare = "1 comparison (negentropy), usually a few KB in all";
-    match checked.negentropy {
-        Some(true) => format!("  {compare}\n"),
-        Some(false) => format!("  {by_id}\n"),
-        None => format!("  first: {compare}\n  if it doesn't offer that: {by_id}\n"),
+    if !negentropy {
+        return format!("  {by_id}\n");
+    }
+    match (checked.negentropy, checked.silent_at) {
+        (Some(true), None) => format!("  {compare}\n"),
+        _ => format!(
+            "  first: {compare},\n    waiting up to {} for the answer\n  \
+             if none comes, or it doesn't offer that: {by_id}\n",
+            wait(waits.negentropy)
+        ),
     }
 }
 
@@ -209,6 +218,7 @@ pub fn send_plan(
     parcel: &Parcel,
     everyone: bool,
     checked: &Checked,
+    negentropy: bool,
     waits: &Waits,
 ) -> String {
     let whose = if everyone { "the" } else { "your" };
@@ -227,7 +237,7 @@ pub fn send_plan(
         ));
     }
     out.push_str("Ask first which of them it lacks. Nothing is sent yet:\n");
-    out.push_str(&asking(parcel.events(), checked, waits));
+    out.push_str(&asking(parcel.events(), checked, negentropy, waits));
     out
 }
 

@@ -20,8 +20,11 @@ usage: kremvax-relays [--home DIR] COMMAND
 An experiment: which of your relays have the posts Kremvax holds?
 
   status         Show what earlier checks found. Asks no relay anything.
-  check RELAY    Ask a relay which of the posts it has. Shows what that
+  check RELAY [--negentropy]
+                 Ask a relay which of the posts it has. Shows what that
                  costs the relay first, and waits for your yes.
+                 --negentropy tries that again with a relay that gave no
+                 answer to it before, and waits up to 30 seconds.
 
 RELAY is one in your Kremvax settings, such as relay.example, or a backup
 relay. Kremvax itself doesn't use backup relays; only this program does.
@@ -47,7 +50,10 @@ file of their own.
 
 enum Command {
     Status,
-    Check(String),
+    Check {
+        relay: String,
+        negentropy: bool,
+    },
     Add(String),
     Remove(String),
     Send {
@@ -93,12 +99,13 @@ fn parse(args: &[String]) -> Option<(Option<PathBuf>, Command)> {
         [flag, dir, rest @ ..] if flag == "--home" => (Some(PathBuf::from(dir)), rest),
         rest => (None, rest),
     };
-    let (mut names, mut everyone) = (Vec::new(), false);
+    let (mut names, mut everyone, mut negentropy) = (Vec::new(), false, false);
     let (mut every, mut most) = (None, None);
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--everyone" => everyone = true,
+            "--negentropy" => negentropy = true,
             "--every" => every = Some(rest.next()?.parse::<u32>().ok().filter(|s| *s > 0)?),
             "--most" => most = Some(rest.next()?.parse::<u32>().ok().filter(|n| *n > 0)?),
             option if option.starts_with('-') => return None,
@@ -106,7 +113,7 @@ fn parse(args: &[String]) -> Option<(Option<PathBuf>, Command)> {
         }
     }
     let command = match names[..] {
-        ["send", relay, group] => Command::Send {
+        ["send", relay, group] if !negentropy => Command::Send {
             relay: relay.into(),
             group: group.into(),
             options: Sending {
@@ -119,8 +126,12 @@ fn parse(args: &[String]) -> Option<(Option<PathBuf>, Command)> {
             },
         },
         _ if everyone || every.is_some() || most.is_some() => return None,
+        ["check", relay] => Command::Check {
+            relay: relay.into(),
+            negentropy,
+        },
+        _ if negentropy => return None,
         ["status"] => Command::Status,
-        ["check", relay] => Command::Check(relay.into()),
         ["add", relay] => Command::Add(relay.into()),
         ["remove", relay] => Command::Remove(relay.into()),
         _ => return None,
@@ -137,14 +148,14 @@ async fn run(home: Option<PathBuf>, command: Command) -> Result<bool> {
     let program = Program { paths, file };
     match command {
         Command::Status => print!("{}", report::status(&local, &results, Timestamp::now())),
-        Command::Check(relay) => {
+        Command::Check { relay, negentropy } => {
             let relays = [local.relays.clone(), results.backup_urls()].concat();
             let url = find(
                 &relays,
                 &relay,
                 "relays in your Kremvax settings or backup relays",
             )?;
-            return program.check(&url, &local, results).await;
+            return program.check(&url, negentropy, &local, results).await;
         }
         Command::Add(relay) => {
             let url = parse_relay_url(&full(&relay))?;
@@ -205,26 +216,35 @@ struct Program {
 }
 
 impl Program {
-    async fn check(&self, url: &RelayUrl, local: &Local, mut results: Results) -> Result<bool> {
+    async fn check(
+        &self,
+        url: &RelayUrl,
+        insist: bool,
+        local: &Local,
+        mut results: Results,
+    ) -> Result<bool> {
         if local.posts.is_empty() {
             println!(
                 "You have no posts to check for. Subscribe to a group in Kremvax and sync first."
             );
             return Ok(true);
         }
-        let waits = Waits::default();
-        let known = results.relay(url);
+        let waits = match insist {
+            true => Waits::patient(),
+            false => Waits::default(),
+        };
+        let (known, now) = (results.relay(url), Timestamp::now());
+        let negentropy = insist || known.try_negentropy(now);
         print!(
             "{}",
-            report::plan(url, local, &known, &waits, Timestamp::now())
+            report::plan(url, local, &known, negentropy, &waits, now)
         );
         if !yes("Go ahead?")? {
             println!("Nothing was asked.");
             return Ok(true);
         }
         let question = local.question();
-        let try_negentropy = known.negentropy != Some(false);
-        let outcome = ask::check(url, &question, try_negentropy, &waits, progress).await;
+        let outcome = ask::check(url, &question, negentropy, &waits, progress).await;
         let now = Timestamp::now();
         results.record(url, &question.ids, true, &outcome, now);
         results.save(&self.file)?;
@@ -266,17 +286,17 @@ impl Program {
         }
         let waits = Waits::default();
         let known = results.relay(url);
+        let negentropy = known.try_negentropy(Timestamp::now());
         print!(
             "{}",
-            report::send_plan(url, group, &parcel, everyone, &known, &waits)
+            report::send_plan(url, group, &parcel, everyone, &known, negentropy, &waits)
         );
         if !yes("Ask it?")? {
             println!("Nothing was asked or sent.");
             return Ok(true);
         }
         let question = local.question_about(&parcel);
-        let try_negentropy = known.negentropy != Some(false);
-        let outcome = ask::check(url, &question, try_negentropy, &waits, progress).await;
+        let outcome = ask::check(url, &question, negentropy, &waits, progress).await;
         results.record(url, &question.ids, false, &outcome, Timestamp::now());
         results.save(&self.file)?;
         println!("\n{}", report::spent(&outcome));
