@@ -4427,6 +4427,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "kremvax-relays"
+version = "0.1.0-alpha.25"
+dependencies = [
+ "dirs 6.0.0",
+ "futures",
+ "kremvax-client",
+ "kremvax-core",
+ "nostr-sdk",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

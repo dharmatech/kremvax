@@ -8,6 +8,7 @@ members = [
     "spikes/protocol",
     "spikes/sample-thread",
     "spikes/gui-gpui",
+    "spikes/relays",
 ]
 # kremvax-gui and gui-gpui need libxkbcommon-x11-dev to link, so plain
 # `cargo build` and `cargo test` leave them out. Build them with `-p`, as in
