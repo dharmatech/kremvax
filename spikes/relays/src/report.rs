@@ -294,11 +294,12 @@ pub fn sending(
     out
 }
 
-/// `Asked 1 question: 879 bytes up, 51 bytes down.`
+/// `Asked 1 question, done in 0.1 seconds: 879 bytes up, 51 bytes down.`
 pub fn spent(outcome: &Outcome) -> String {
     format!(
-        "Asked {}: {} up, {} down.",
+        "Asked {}, done in {:.1} seconds: {} up, {} down.",
         plural(outcome.questions, "question"),
+        outcome.took.as_secs_f64(),
         size(outcome.bytes_up),
         size(outcome.bytes_down)
     )

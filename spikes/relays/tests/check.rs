@@ -27,6 +27,8 @@ async fn negentropy_finds_what_each_side_lacks() {
     assert_eq!(local.posts.len(), 28);
 
     let outcome = check(&relay.url().await, &local).await;
+    let spent = report::spent(&outcome);
+    assert!(spent.starts_with("Asked 1 question, done in 0."), "{spent}");
     let answer = outcome.result.unwrap();
     assert_eq!(answer.how, How::Negentropy);
     assert_eq!(answer.lacks, ids(&events[..3]));
@@ -79,6 +81,10 @@ async fn a_relay_without_negentropy_is_asked_by_id() {
         let answer = outcome.result.unwrap();
         assert_eq!(answer.how, How::ById);
         assert!(answer.lacks.is_empty());
+        // Silence is waited out before asking by id.
+        if found == Negentropy::Silent {
+            assert!(outcome.took >= waits().negentropy);
+        }
         // One comparison and one request, and never a post of ours.
         assert_eq!(outcome.questions, 2);
         assert_eq!((count(&seen, "NEG-OPEN"), count(&seen, "REQ")), (1, 1));

@@ -94,6 +94,8 @@ pub struct Outcome {
     pub negentropy: Option<Negentropy>,
     /// Questions asked, a comparison counting as one.
     pub questions: usize,
+    /// From being connected to the last answer, with the pauses between.
+    pub took: Duration,
     pub bytes_up: usize,
     pub bytes_down: usize,
 }
@@ -196,6 +198,7 @@ pub async fn check(
                 result: Err(failure),
                 negentropy: None,
                 questions: 0,
+                took: Duration::ZERO,
                 bytes_up: 0,
                 bytes_down: 0,
             };
@@ -208,11 +211,14 @@ pub async fn check(
         questions: 0,
         negentropy: None,
     };
+    let started = Instant::now();
     let result = asking.run(try_negentropy, progress).await;
+    let took = started.elapsed();
     let outcome = Outcome {
         result,
         negentropy: asking.negentropy,
         questions: asking.questions,
+        took,
         bytes_up: relay.stats().bytes_sent(),
         bytes_down: relay.stats().bytes_received(),
     };
