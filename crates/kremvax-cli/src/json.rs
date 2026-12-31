@@ -15,8 +15,9 @@ use kremvax_client::text::{A_POST, Linked};
 use kremvax_client::traffic::{self, Question, Step};
 use kremvax_client::{
     Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Mentionable, Muted,
-    MutedEntry, OutboxEntry, ReadingMode, RelayReport, RepliesToYou, ReplyToYou, ScanReport, Shown,
-    SyncReport, ThreadSummary, ThreadView, Timestamp, TrustedEntry, Voucher, view,
+    MutedEntry, OlderReport, OutboxEntry, ReadingMode, RelayReport, RepliesToYou, ReplyToYou,
+    ScanReport, Shown, SyncReport, ThreadSummary, ThreadView, Timestamp, TrustedEntry, Voucher,
+    view,
 };
 use serde::Serialize;
 
@@ -31,8 +32,10 @@ use serde::Serialize;
 /// says which quotes to fold), `read_marks` (`show --peek`, and
 /// `mark-read`), `excerpts` (`show` gives each post's `excerpt` and
 /// `new_subject`), `mentionable` (the `mentionable` command), `new_posts`
-/// (`sync` counts the posts to read), and `traffic` (the `traffic` command,
-/// and `--traffic` on `sync` and `browse --scan`).
+/// (`sync` counts the posts to read), `traffic` (the `traffic` command,
+/// and `--traffic` on `sync` and `browse --scan`), and `older_threads`
+/// (`threads` says whether there may be older ones, and `--older` fetches
+/// them).
 pub const FEATURES: &[&str] = &[
     "json",
     "paths",
@@ -46,6 +49,7 @@ pub const FEATURES: &[&str] = &[
     "mentionable",
     "new_posts",
     "traffic",
+    "older_threads",
 ];
 
 fn hex(id: &EventId) -> String {
@@ -628,6 +632,18 @@ pub struct Threads {
     pub subscribed: bool,
     pub mode: &'static str,
     pub threads: Vec<Thread>,
+    /// Whether a relay may have threads older than those it was asked for.
+    pub may_have_older: bool,
+    /// With `--older`.
+    pub older: Option<Older>,
+}
+
+/// What asking for older threads brought.
+#[derive(Debug, Serialize)]
+pub struct Older {
+    /// Threads in the group stored for the first time.
+    pub threads: usize,
+    pub relays: Vec<Relay>,
 }
 
 /// One line of a thread list.
@@ -658,6 +674,8 @@ impl Threads {
         subscribed: bool,
         mode: ReadingMode,
         threads: &[ThreadSummary],
+        may_have_older: bool,
+        older: Option<&OlderReport>,
     ) -> Self {
         let (shown, hidden): (Vec<_>, Vec<_>) = threads.iter().partition(|t| !t.unknown_starter);
         Self {
@@ -665,6 +683,11 @@ impl Threads {
             subscribed,
             mode: mode.as_str(),
             threads: shown.into_iter().chain(hidden).map(Thread::from).collect(),
+            may_have_older,
+            older: older.map(|r| Older {
+                threads: r.threads,
+                relays: relays(&r.relays, false),
+            }),
         }
     }
 }
@@ -1505,9 +1528,13 @@ mod tests {
                 thread(3, Some(Muted::Author), false),
                 thread(4, None, false),
             ],
+            true,
+            None,
         );
         let v = value(&list);
         assert_eq!(v["group"], "test.kremvax");
+        assert_eq!(v["may_have_older"], true);
+        assert_eq!(v["older"], Value::Null);
         assert_eq!(v["subscribed"], false);
         assert_eq!(v["mode"], "collapse");
         let threads = v["threads"].as_array().unwrap();
@@ -1721,7 +1748,8 @@ mod tests {
                 "excerpts",
                 "mentionable",
                 "new_posts",
-                "traffic"
+                "traffic",
+                "older_threads"
             ])
         );
     }

@@ -16,8 +16,8 @@ use kremvax_client::nostr_sdk::prelude::{PublicKey, ToBech32};
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
     Activity, Author, BrowseList, Draft, Event, EventId, GroupName, GroupNode, Kremvax, Likes,
-    LikesOfYou, Mentionable, Missed, Mute, Muted, MutedEntry, Paths, ProfileUpdate, ReadingMode,
-    RelayReport, ScanReport, Shown, ThreadView, compose, config, trust,
+    LikesOfYou, Mentionable, Missed, Mute, Muted, MutedEntry, OlderReport, Paths, ProfileUpdate,
+    ReadingMode, RelayReport, ScanReport, Shown, ThreadView, compose, config, trust,
 };
 use serde::Serialize;
 
@@ -70,10 +70,13 @@ Reading (works offline):
                               group, the latest like first. That makes them
                               old news; with --peek they stay new. Likes
                               count as in `show`
-  threads GROUP [--all]       List the threads in a group. --all also lists
+  threads GROUP [--all] [--older]
+                              List the threads in a group. --all also lists
                               the threads you muted. ✓ marks people you
                               trust, and ✓ via bob people you trust
-                              through bob
+                              through bob. A new group starts with the
+                              newest 100 threads of each relay, and --older
+                              first fetches the 100 before those you have
   show POST [--all] [--peek]  Show a thread and mark it read. --all also
                               shows the posts of people you muted. With
                               --peek, nothing is marked read
@@ -481,8 +484,9 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         }
         "threads" => {
             let all = take_flag(&mut args, "--all");
+            let older = take_flag(&mut args, "--older");
             let [name] = positional(args, ["group name"])?;
-            threads(&k, &group(&name)?, all, json).await?;
+            threads(&k, &group(&name)?, all, older, json).await?;
         }
         "show" => {
             let all = take_flag(&mut args, "--all");
@@ -1177,7 +1181,7 @@ async fn browse(
 fn print_scan(report: &ScanReport) {
     let names: Vec<String> = report.prefixes.iter().map(|p| p.to_string()).collect();
     if report.everything {
-        print!("Scanned every group rooted at a hashtag (the last 30 days)");
+        print!("Scanned every group rooted at a hashtag");
         match names.as_slice() {
             [] => println!("."),
             _ => println!(", then everything under {}.", names.join(", ")),
@@ -1288,13 +1292,56 @@ fn render_browse(list: &BrowseList) -> String {
     out
 }
 
-async fn threads(k: &Kremvax, group: &GroupName, all: bool, json: bool) -> Res {
+async fn threads(k: &Kremvax, group: &GroupName, all: bool, older: bool, json: bool) -> Res {
+    let fetched = match older {
+        true => Some(k.older_threads(group).await?),
+        false => None,
+    };
+    let unreached = |r: &OlderReport| r.relays.iter().all(|r| !r.connected);
+    let unreached = fetched.as_ref().is_some_and(unreached);
+    let why = "no relay could be reached, so no older threads were fetched";
+    if json {
+        if let Some(report) = fetched.as_ref().filter(|_| unreached) {
+            return Err(self::unreached(why, &report.relays));
+        }
+        let list = json::Threads::new(
+            group,
+            k.subscriptions()?.contains(group),
+            k.reading_mode(),
+            &k.threads(group).await?,
+            k.may_have_older(group)?,
+            fetched.as_ref(),
+        );
+        return print_json(&list);
+    }
+    if let Some(report) = &fetched {
+        print_older(report, unreached);
+        println!();
+    }
+    print_threads(k, group, all).await?;
+    if k.may_have_older(group)? {
+        println!("There may be older threads. Get more with `kremvax threads {group} --older`.");
+    }
+    if unreached {
+        return fail(why);
+    }
+    Ok(())
+}
+
+fn print_older(report: &OlderReport, unreached: bool) {
+    let group = &report.group;
+    match (report.threads, report.more) {
+        (0, _) if unreached => {}
+        (0, true) => println!("No older threads in {group} arrived this time."),
+        (0, false) => println!("Your relays have no older threads in {group}."),
+        (n, _) => println!("Fetched {} in {group}.", plural(n, "older thread")),
+    }
+    print_relays(&report.relays);
+}
+
+async fn print_threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
     let mut threads = k.threads(group).await?;
     let mode = k.reading_mode();
-    if json {
-        let subscribed = k.subscriptions()?.contains(group);
-        return print_json(&json::Threads::new(group, subscribed, mode, &threads));
-    }
     let muted = threads.iter().filter(|t| t.muted.is_some()).count();
     // Threads the reading mode moves to the end: counted, not listed.
     let unknown_threads = threads.iter().filter(|t| t.unknown_starter).count();
