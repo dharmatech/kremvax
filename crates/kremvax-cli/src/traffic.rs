@@ -232,7 +232,8 @@ fn render_relay(relay: &RelayHistory, step: Step, last: &str) -> String {
     };
     let all: Vec<&Period> = relay.periods.iter().chain([&relay.total]).collect();
     // Columns for what happened at all.
-    let scans = relay.total.scans + relay.total.downloads > 0;
+    let scans = relay.total.scans > 0;
+    let downloads = relay.total.downloads > 0;
     let sent = relay.total.traffic.sent.count > 0;
     let failed = relay.total.traffic.total().failed > 0;
     let mut rows = vec![{
@@ -242,7 +243,10 @@ fn render_relay(relay: &RelayHistory, step: Step, last: &str) -> String {
         }]);
         row.extend(cells(["SYNCS"]));
         if scans {
-            row.extend(cells(["OTHER"]));
+            row.extend(cells(["SCANS"]));
+        }
+        if downloads {
+            row.extend(cells(["DOWNLOADS"]));
         }
         row.extend(cells(["CONNECTIONS", "QUESTIONS"]));
         if failed {
@@ -264,7 +268,10 @@ fn render_relay(relay: &RelayHistory, step: Step, last: &str) -> String {
         };
         let mut row = vec![name, period.syncs.to_string()];
         if scans {
-            row.push((period.scans + period.downloads).to_string());
+            row.push(period.scans.to_string());
+        }
+        if downloads {
+            row.push(period.downloads.to_string());
         }
         row.push(period.traffic.connections.to_string());
         row.push(total.count.to_string());
@@ -347,6 +354,27 @@ mod tests {
                 "  ASKED FOR    TIMES  ITEMS  NEW  KB UP  KB DOWN  SECONDS",
                 "  new threads    105      3    0    1.2      3.4      4.2",
                 "  likes          105      0    0    5.0      0.3      4.2",
+            ]
+        );
+    }
+
+    #[test]
+    fn columns_come_with_what_they_count() {
+        let mut total = period(1_765_000_800, 2);
+        total.scans = 1;
+        total.traffic.sent.count = 4;
+        let relay = RelayHistory {
+            relay: "wss://relay.example".into(),
+            periods: vec![total.clone()],
+            total,
+        };
+        let out = render_relay(&relay, Step::Day, "30 days");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines[2..4],
+            [
+                "  DAY (UTC)   SYNCS  SCANS  CONNECTIONS  QUESTIONS  ITEMS  NEW  SENT  KB UP  KB DOWN",
+                "  2025-12-06      2      1            2         28      3    0     4    6.2      3.7",
             ]
         );
     }
