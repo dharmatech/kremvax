@@ -59,7 +59,7 @@
 //! profiles of people who wrote new posts or are mentioned in them, of
 //! everyone trusted, and of the people the user chose not to trust.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use kremvax_core::{GroupName, Post, classify, index_group, liked, reaction_target};
@@ -72,6 +72,7 @@ use crate::store::{
     CHUNK, deletions_filter, group_filter, profiles_filter, reactions_filter, replies_filter,
     tagged_filter,
 };
+use crate::traffic::{Errand, Line, Question, Took, Traffic};
 use crate::trust;
 use crate::view::LikedPost;
 use crate::{Kremvax, text};
@@ -92,6 +93,9 @@ pub const PAGE_CHECK: usize = 20;
 /// [`SyncOptions::max_reactions`], unless set: more than people make
 /// between syncs, and little enough to fetch when it is a flood.
 pub const MAX_REACTIONS: usize = 2_000;
+/// Most events taken in answer to one request, whatever its `limit`:
+/// nostr-sdk's own default.
+const MAX_ANSWER: usize = 10_000;
 /// Most pages fetched for one filter in one sync.
 const MAX_PAGES: usize = 200;
 
@@ -160,6 +164,7 @@ pub struct SyncReport {
     pub likes: Vec<LikedPost>,
     /// One entry per configured relay, in config order.
     pub relays: Vec<RelayReport>,
+    pub took: Took,
 }
 
 impl SyncReport {
@@ -207,10 +212,12 @@ pub struct RelayReport {
     pub problems: Vec<String>,
     /// A scan of every group stopped at its limit, leaving older posts out.
     pub capped: bool,
+    /// What went by: questions, answers and posts sent, in bytes and time.
+    pub traffic: Traffic,
 }
 
 impl RelayReport {
-    fn new(url: RelayUrl, connected: bool) -> Self {
+    pub(crate) fn new(url: RelayUrl, connected: bool) -> Self {
         Self {
             url,
             connected,
@@ -221,6 +228,7 @@ impl RelayReport {
             invalid: 0,
             problems: Vec::new(),
             capped: false,
+            traffic: Traffic::default(),
         }
     }
 }
@@ -285,23 +293,24 @@ impl Kremvax {
     /// subscribed groups, and replies to the user in any group, from each
     /// of them.
     pub async fn sync_with(&self, opts: &SyncOptions) -> Result<SyncReport> {
-        let (client, relays) = self.connect(opts.timeout).await?;
+        let (line, relays) = self.connect(opts.timeout).await?;
         let mut report = SyncReport {
             relays,
             ..SyncReport::default()
         };
-        let result = self.sync_inner(&client, opts, &mut report).await;
-        client.shutdown().await;
+        let result = self.sync_inner(&line.client, opts, &mut report).await;
+        report.took = self.hang_up(line, Errand::Sync, &mut report.relays).await;
         result.map(|()| report)
     }
 
     /// Connect to every configured relay, with one report per relay in
-    /// config order saying whether it worked.
-    pub(crate) async fn connect(&self, timeout: Duration) -> Result<(Client, Vec<RelayReport>)> {
+    /// config order saying whether it worked. [`Kremvax::hang_up`] ends it.
+    pub(crate) async fn connect(&self, timeout: Duration) -> Result<(Line, Vec<RelayReport>)> {
         let relays = self.relays();
         if relays.is_empty() {
             return Err(Error::NoRelays);
         }
+        let started = Instant::now();
         let client = Client::default();
         for url in &relays {
             client.add_relay(url.clone()).await?;
@@ -309,21 +318,28 @@ impl Kremvax {
         // One attempt per relay: an unreachable relay fails at once
         // instead of holding everything up.
         let attempt = client.try_connect().timeout(timeout).await;
-        let reports = relays
-            .iter()
-            .map(|url| {
-                let mut relay = RelayReport::new(url.clone(), attempt.success.contains_key(url));
-                if !relay.connected {
-                    let why = attempt.failed.get(url).map(String::as_str);
-                    relay.problems.push(format!(
-                        "could not connect: {}",
-                        why.unwrap_or("no answer in time")
-                    ));
-                }
-                relay
-            })
-            .collect();
-        Ok((client, reports))
+        let connecting = started.elapsed();
+        let mut reports = Vec::with_capacity(relays.len());
+        for url in &relays {
+            let mut report = RelayReport::new(url.clone(), attempt.success.contains_key(url));
+            if !report.connected {
+                let why = attempt.failed.get(url).map(String::as_str);
+                report.problems.push(format!(
+                    "could not connect: {}",
+                    why.unwrap_or("no answer in time")
+                ));
+            }
+            if let Some(relay) = client.relay(url).await? {
+                report.traffic.watch(relay.stats().clone());
+            }
+            reports.push(report);
+        }
+        let line = Line {
+            client,
+            started,
+            connecting,
+        };
+        Ok((line, reports))
     }
 
     async fn sync_inner(
@@ -586,13 +602,16 @@ impl Kremvax {
             {
                 continue;
             }
+            let started = Instant::now();
             let outcome = client
                 .send_event(event)
                 .to([&relay.url])
                 .ok_timeout(opts.timeout)
                 .await;
+            let accepted = matches!(&outcome, Ok(o) if o.success.contains_key(&relay.url));
+            relay.traffic.offered(accepted, started.elapsed());
             let why = match outcome {
-                Ok(output) if output.success.contains_key(&relay.url) => {
+                Ok(_) if accepted => {
                     relay.accepted += 1;
                     self.state.forget_missed(&relay.url, &post.id)?;
                     continue;
@@ -627,6 +646,7 @@ impl Kremvax {
             .collect();
         for entry in self.state.outbox()? {
             let id = entry.event.id;
+            let started = Instant::now();
             let outcome = if connected.is_empty() {
                 Ok(Output::new(id))
             } else {
@@ -636,6 +656,13 @@ impl Kremvax {
                     .ok_timeout(opts.timeout)
                     .await
             };
+            // All of them were offered it at once, so each has the time the
+            // slowest took.
+            let waited = started.elapsed();
+            for relay in report.relays.iter_mut().filter(|r| r.connected) {
+                let accepted = matches!(&outcome, Ok(o) if o.success.contains_key(&relay.url));
+                relay.traffic.offered(accepted, waited);
+            }
             let reason = match outcome {
                 Ok(output) if !output.success.is_empty() => {
                     let mut missed = Vec::new();
@@ -1121,13 +1148,19 @@ impl RelayPass<'_> {
     /// events nobody asked for.
     async fn request(&mut self, filter: &Filter) -> (usize, Vec<Event>, bool) {
         let started = Instant::now();
-        let request = self
-            .client
-            .fetch_events(ReqTarget::single(self.url, [filter.clone()]))
-            .timeout(self.opts.timeout);
-        match request.await {
-            Ok(events) => {
-                let finished = started.elapsed() < self.opts.timeout;
+        let answer = self.ask(filter).await;
+        let waited = started.elapsed();
+        let finished = answer.is_ok() && waited < self.opts.timeout;
+        let (items, refused) = match &answer {
+            Ok((events, refused)) => (events.len(), *refused),
+            Err(_) => (0, true),
+        };
+        let question = Question::of(filter);
+        self.report
+            .traffic
+            .asked(question, items, finished && !refused, waited);
+        match answer {
+            Ok((events, _)) => {
                 if !finished {
                     self.report
                         .problems
@@ -1147,8 +1180,47 @@ impl RelayPass<'_> {
         }
     }
 
-    /// Check, classify and store fetched events (spec sections 5.1, 5.2).
+    /// [`Client::fetch_events`] for this relay alone, which also says
+    /// whether the relay refused to answer or the question could not be
+    /// sent. nostr-sdk only logs that, and returns what there is.
+    async fn ask(
+        &self,
+        filter: &Filter,
+    ) -> Result<(BTreeSet<Event>, bool), nostr_sdk::error::Error> {
+        let mut answer = self
+            .client
+            .stream_events(ReqTarget::single(self.url, [filter.clone()]))
+            .timeout(self.opts.timeout)
+            .await?;
+        let mut events = BTreeSet::new();
+        let mut refused = false;
+        while let Some((_, item)) = answer.next().await {
+            match item {
+                Ok(event) => {
+                    if events.len() >= MAX_ANSWER && !events.contains(&event) {
+                        return Err(nostr_sdk::error::Error::other("too many fetched events"));
+                    }
+                    events.insert(event);
+                }
+                Err(_) => refused = true,
+            }
+        }
+        Ok((events, refused))
+    }
+
+    /// Check, classify and store the events that answered the last question
+    /// asked (spec sections 5.1, 5.2).
     pub(crate) async fn accept(&mut self, events: Vec<Event>) -> Result<Accepted> {
+        let question = self.report.traffic.last_question();
+        self.accept_from(question, events).await
+    }
+
+    /// [`Self::accept`], when other questions were asked since `question`.
+    pub(crate) async fn accept_from(
+        &mut self,
+        question: Question,
+        events: Vec<Event>,
+    ) -> Result<Accepted> {
         let now = Timestamp::now();
         let latest_allowed = Timestamp::from(now.as_secs() + MAX_FUTURE_SECS);
         let mut got = Accepted::default();
@@ -1191,6 +1263,7 @@ impl RelayPass<'_> {
                 self.report.duplicates += 1;
             }
         }
+        self.report.traffic.stored(question, got.new_events.len());
         Ok(got)
     }
 

@@ -150,7 +150,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.25", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts"] }
+{ "version": "0.1.0-alpha.25", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -170,6 +170,7 @@ of their own:
 | `excerpts` | 0.1.0-alpha.21 | `excerpt` and `new_subject` in each post of `show` |
 | `mentionable` | 0.1.0-alpha.21 | the `mentionable` command |
 | `new_posts` | 0.1.0-alpha.21 | `new_posts` in `sync` |
+| `traffic` | not released yet | the `traffic` command, and `--traffic` on `sync` and `browse --scan` |
 
 ### `groups`
 
@@ -231,7 +232,7 @@ every group you follow, one-word groups too, which are in no tree.
 clients, which Browse no longer lists ([why](design/dotted-groups.md)),
 and stays so that nothing that reads it breaks (section 5). With
 `--scan`, `scan` is the scan report: `everything`, `prefixes`, and
-`relays` as in `sync`.
+`relays` as in `sync`. `--traffic` adds what [`traffic`](#traffic) says.
 
 ### `threads GROUP`
 
@@ -613,6 +614,69 @@ you started. `new_posts` is how many new posts there are to read: those
 be in other groups. A relay's `new` counts everything it brought, likes,
 profiles and deletion requests too. `likes` names your posts with likes that this sync brought
 and that are new, as the `likes` command says.
+
+### `traffic`
+
+`sync --traffic` and `browse --scan --traffic` say how long the sync or
+the scan took, `took_ms` in all and `connecting_ms` of that to connect,
+and add a `traffic` to each relay:
+
+```json
+{
+  "connections": 1,
+  "questions": 34,
+  "unanswered": 0,
+  "items": 21,
+  "new": 0,
+  "bytes_up": 168635,
+  "bytes_down": 23575,
+  "waited_ms": 812,
+  "asked": [
+    {
+      "kind": "threads",
+      "questions": 7, "unanswered": 0, "items": 7, "new": 0,
+      "bytes_up": 1077, "bytes_down": 7763, "waited_ms": 201
+    }
+  ],
+  "sent": { "items": 0, "refused": 0, "bytes_up": 0, "bytes_down": 0, "waited_ms": 0 }
+}
+```
+
+`items` are what the relay sent back, and `new` those stored for the first
+time. `unanswered` questions were refused, or not answered in time.
+`asked` has an entry for each kind of question asked: `threads`,
+`replies`, `likes`, `deletions`, `replies_to_you`, `profiles`,
+`trust_lists`, `posts_by_id`, and in a scan `under_name` and
+`every_group`. `other` is for any other, and more kinds may come. `sent`
+are the user's own posts, likes and so on. The bytes and the time of a
+relay are those of `asked` and `sent` together. They are the bytes of the
+messages, without what the connection adds.
+
+`traffic` gives the statistics kept on this computer, for the last 24
+hours, or with `--daily` the last 30 days:
+
+```json
+{
+  "kept_since": 1767120000,
+  "step": "hour",
+  "since": 1767038400,
+  "relays": [
+    {
+      "relay": "wss://relay.primal.net",
+      "total": { "start": 1767120000, "syncs": 21, "scans": 1, "downloads": 0, … },
+      "periods": [{ "start": 1767120000, "syncs": 12, "scans": 1, "downloads": 0, … }]
+    }
+  ]
+}
+```
+
+`total` and each hour or day in `periods` also have every field of a
+`traffic` above. Hours and days are in UTC, and those without any traffic
+are left out. `syncs` counts those that could not reach the relay too:
+`connections` doesn't. `kept_since` is null while nothing more is kept.
+
+`traffic on`, `traffic off` and `traffic clear` print
+`{ "kept_since": 1767120000, "changed": true }`.
 
 ### Changes: subscribing, relays, muting, trust
 

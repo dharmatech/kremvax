@@ -25,3 +25,5 @@ markdown = "1"
 nostr-sdk = { workspace = true, features = ["local-relay"] }
 tempfile = { workspace = true }
 tokio = { workspace = true }
+# A go-between that counts messages, to check the traffic statistics.
+tokio-tungstenite = "0.28"

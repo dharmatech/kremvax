@@ -22,6 +22,7 @@ use crate::mute::Mutes;
 use crate::store::{CHUNK, deletions_filter, replies_filter};
 use crate::sync::{Found, RelayPass, RelayReport, SyncOptions};
 use crate::text::{self, Linked};
+use crate::traffic::Errand;
 use crate::trust::TrustWeb;
 use crate::view::{LinkedPost, short_npub};
 
@@ -153,9 +154,11 @@ impl Kremvax {
     /// them. It is a few requests to each relay. Sync positions don't move,
     /// and the user isn't subscribed to the group.
     pub async fn download_with(&self, id: &EventId, opts: &SyncOptions) -> Result<Downloaded> {
-        let (client, mut relays) = self.connect(opts.timeout).await?;
-        let fetched = self.download_inner(&client, id, opts, &mut relays).await;
-        client.shutdown().await;
+        let (line, mut relays) = self.connect(opts.timeout).await?;
+        let fetched = self
+            .download_inner(&line.client, id, opts, &mut relays)
+            .await;
+        self.hang_up(line, Errand::Download, &mut relays).await;
         Ok(Downloaded {
             fetched: fetched?,
             relays,

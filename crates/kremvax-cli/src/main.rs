@@ -5,6 +5,7 @@
 //! (see the `json` module). All behavior lives in the library.
 
 mod json;
+mod traffic;
 
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Read, Write};
@@ -43,21 +44,24 @@ Getting started:
   relay remove URL            Remove a relay
 
 Groups:
-  browse [PREFIX] [--scan] [--days N]
+  browse [PREFIX] [--scan [--traffic]] [--days N]
                               List the groups seen so far, or those under
                               PREFIX: threads and posts in the last 30 days
                               and in all, people, and the latest post.
                               --scan first looks for groups on your relays
-                              (it only reads). --days N counts the last N
-                              days instead of 30
+                              (it only reads), and --traffic also shows
+                              what that took, as for sync. --days N counts
+                              the last N days instead of 30
   subscribe GROUP             Follow a group, such as comp.lang.lisp
   unsubscribe GROUP           Stop following a group
   groups                      List the groups you follow
 
 Reading (works offline):
-  sync                        Send your queued posts, then fetch new ones
+  sync [--traffic]            Send your queued posts, then fetch new ones
                               in your groups, and replies to you and likes
-                              of your posts in any group, subscribed or not
+                              of your posts in any group, subscribed or not.
+                              --traffic also shows what it asked of each
+                              relay, and the data and time that took
   replies                     List the replies to you: posts that answer
                               yours, are in threads you started, or mention
                               you, in any group. Your reading mode and
@@ -125,6 +129,16 @@ Trust (your trust list is public: it is published at the next sync):
                               stop counting their trust list (✗). Kept on
                               this machine; never published
   undistrust PERSON           Undo distrust
+
+Traffic (kept on this machine, and only if you ask):
+  traffic [--daily]           Show what Kremvax asked of each relay, and the
+                              data that took, hour by hour for the last 24
+                              hours. --daily shows the last 30 days, day by
+                              day
+  traffic on                  Keep these statistics from now on, for 30 days,
+                              for the graphical client too
+  traffic off                 Stop keeping them
+  traffic clear               Delete those kept so far
 
 POST is an id from `threads` or `show`: the first 8 or more hex digits,
 a full hex id, or a note1/nevent1 id. PERSON is an npub1 key, a POST,
@@ -430,6 +444,10 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         }
         "browse" => {
             let scan = take_flag(&mut args, "--scan");
+            let traffic = take_flag(&mut args, "--traffic");
+            if traffic && !scan {
+                return usage("--traffic needs --scan: without it, browse asks no relay");
+            }
             let days = match take_value(&mut args, "--days")? {
                 None => 30,
                 Some(d) => match d.parse::<u64>() {
@@ -444,12 +462,14 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
                     Some(group(&name)?)
                 }
             };
-            browse(&k, prefix.as_ref(), scan, days, json).await?;
+            browse(&k, prefix.as_ref(), scan, traffic, days, json).await?;
         }
         "sync" => {
+            let traffic = take_flag(&mut args, "--traffic");
             positional(args, [])?;
-            sync(&k, json).await?;
+            sync(&k, traffic, json).await?;
         }
+        "traffic" => traffic::command(&k, args, json)?,
         "replies" => {
             positional(args, [])?;
             replies_to_you(&k, json).await?;
@@ -824,13 +844,13 @@ async fn groups(k: &Kremvax, json: bool) -> Res {
     Ok(())
 }
 
-async fn sync(k: &Kremvax, json: bool) -> Res {
+async fn sync(k: &Kremvax, traffic: bool, json: bool) -> Res {
     let report = k.sync().await?;
     if json {
         if report.relays.iter().all(|r| !r.connected) {
             return Err(unreached("no relay could be reached", &report.relays));
         }
-        return print_json(&json::Sync::from(&report));
+        return print_json(&json::Sync::new(&report, traffic));
     }
     if !report.sent.is_empty() {
         println!(
@@ -877,6 +897,9 @@ async fn sync(k: &Kremvax, json: bool) -> Res {
             "You are not subscribed to any groups, so only replies to you and likes of your \
              posts were fetched."
         );
+    }
+    if traffic {
+        traffic::print_report(&report.relays, report.took);
     }
     if report.relays.iter().all(|r| !r.connected) {
         return fail("no relay could be reached");
@@ -1092,13 +1115,23 @@ fn print_missed(missed: &[Missed]) {
     }
 }
 
-async fn browse(k: &Kremvax, prefix: Option<&GroupName>, scan: bool, days: u64, json: bool) -> Res {
+async fn browse(
+    k: &Kremvax,
+    prefix: Option<&GroupName>,
+    scan: bool,
+    traffic: bool,
+    days: u64,
+    json: bool,
+) -> Res {
     let mut unreached = false;
     let mut scanned = None;
     if scan {
         let report = k.scan(prefix).await?;
         if !json {
             print_scan(&report);
+            if traffic {
+                traffic::print_report(&report.relays, report.took);
+            }
             println!();
         }
         unreached = report.relays.iter().all(|r| !r.connected);
@@ -1112,7 +1145,7 @@ async fn browse(k: &Kremvax, prefix: Option<&GroupName>, scan: bool, days: u64, 
                 &report.relays,
             ));
         }
-        return print_json(&json::Browse::new(&list, scanned.as_ref()));
+        return print_json(&json::Browse::new(&list, scanned.as_ref(), traffic));
     }
     let under = prefix.map(|p| format!(" under {p}")).unwrap_or_default();
     if list.is_empty() {

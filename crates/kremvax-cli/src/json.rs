@@ -8,9 +8,11 @@
 
 use std::ops::Range;
 use std::path::Path;
+use std::time::Duration;
 
 use kremvax_client::nostr_sdk::prelude::{Metadata, PublicKey, ToBech32};
 use kremvax_client::text::{A_POST, Linked};
+use kremvax_client::traffic::{self, Question, Step};
 use kremvax_client::{
     Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Mentionable, Muted,
     MutedEntry, OutboxEntry, ReadingMode, RelayReport, RepliesToYou, ReplyToYou, ScanReport, Shown,
@@ -28,8 +30,9 @@ use serde::Serialize;
 /// `sync` names the user's posts with new likes), `older_quotes` (`show`
 /// says which quotes to fold), `read_marks` (`show --peek`, and
 /// `mark-read`), `excerpts` (`show` gives each post's `excerpt` and
-/// `new_subject`), `mentionable` (the `mentionable` command), and
-/// `new_posts` (`sync` counts the posts to read).
+/// `new_subject`), `mentionable` (the `mentionable` command), `new_posts`
+/// (`sync` counts the posts to read), and `traffic` (the `traffic` command,
+/// and `--traffic` on `sync` and `browse --scan`).
 pub const FEATURES: &[&str] = &[
     "json",
     "paths",
@@ -42,6 +45,7 @@ pub const FEATURES: &[&str] = &[
     "excerpts",
     "mentionable",
     "new_posts",
+    "traffic",
 ];
 
 fn hex(id: &EventId) -> String {
@@ -299,14 +303,15 @@ impl From<&Activity> for Counts {
 }
 
 impl Browse {
-    pub fn new(list: &BrowseList, scan: Option<&ScanReport>) -> Self {
+    /// With what the scan took, if `traffic`.
+    pub fn new(list: &BrowseList, scan: Option<&ScanReport>, traffic: bool) -> Self {
         Self {
             recent_days: list.recent_days,
             mode: list.mode.as_str(),
             subscribed: list.subscribed.iter().map(|g| g.to_string()).collect(),
             groups: list.groups.iter().map(|n| Node::new(list, n)).collect(),
             other_clients: Vec::new(),
-            scan: scan.map(Scan::from),
+            scan: scan.map(|s| Scan::new(s, traffic)),
         }
     }
 }
@@ -329,14 +334,18 @@ pub struct Scan {
     pub everything: bool,
     pub prefixes: Vec<String>,
     pub relays: Vec<Relay>,
+    /// With `--traffic`.
+    #[serde(flatten)]
+    pub took: Option<Took>,
 }
 
-impl From<&ScanReport> for Scan {
-    fn from(r: &ScanReport) -> Self {
+impl Scan {
+    fn new(r: &ScanReport, traffic: bool) -> Self {
         Self {
             everything: r.everything,
             prefixes: r.prefixes.iter().map(|p| p.to_string()).collect(),
-            relays: r.relays.iter().map(Relay::from).collect(),
+            relays: relays(&r.relays, traffic),
+            took: traffic.then(|| Took::from(r.took)),
         }
     }
 }
@@ -359,6 +368,9 @@ pub struct Sync {
     /// The user's posts with new likes, in any group.
     pub likes: Vec<String>,
     pub relays: Vec<Relay>,
+    /// With `--traffic`.
+    #[serde(flatten)]
+    pub took: Option<Took>,
 }
 
 #[derive(Debug, Serialize)]
@@ -379,6 +391,9 @@ pub struct Relay {
     pub invalid: usize,
     pub problems: Vec<String>,
     pub capped: bool,
+    /// With `--traffic`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traffic: Option<Traffic>,
 }
 
 impl From<&RelayReport> for Relay {
@@ -393,12 +408,25 @@ impl From<&RelayReport> for Relay {
             invalid: r.invalid,
             problems: r.problems.clone(),
             capped: r.capped,
+            traffic: None,
         }
     }
 }
 
-impl From<&SyncReport> for Sync {
-    fn from(r: &SyncReport) -> Self {
+/// What each relay did and, if `traffic`, what it took.
+fn relays(reports: &[RelayReport], traffic: bool) -> Vec<Relay> {
+    reports
+        .iter()
+        .map(|r| Relay {
+            traffic: traffic.then(|| Traffic::from(&r.traffic)),
+            ..Relay::from(r)
+        })
+        .collect()
+}
+
+impl Sync {
+    /// With what the sync took, if `traffic`.
+    pub fn new(r: &SyncReport, traffic: bool) -> Self {
         Self {
             sent: r.sent.iter().map(hex).collect(),
             unsent: r
@@ -414,7 +442,180 @@ impl From<&SyncReport> for Sync {
             mentions: r.mentions.iter().map(hex).collect(),
             new_posts: r.new_posts,
             likes: r.likes.iter().map(|p| hex(&p.id)).collect(),
-            relays: r.relays.iter().map(Relay::from).collect(),
+            relays: relays(&r.relays, traffic),
+            took: traffic.then(|| Took::from(r.took)),
+        }
+    }
+}
+
+// --- Traffic -------------------------------------------------------------------
+
+fn millis(d: Duration) -> u64 {
+    d.as_millis() as u64
+}
+
+/// How long a sync or a scan took.
+#[derive(Debug, Serialize)]
+pub struct Took {
+    pub took_ms: u64,
+    pub connecting_ms: u64,
+}
+
+impl From<kremvax_client::Took> for Took {
+    fn from(t: kremvax_client::Took) -> Self {
+        Self {
+            took_ms: millis(t.all),
+            connecting_ms: millis(t.connecting),
+        }
+    }
+}
+
+/// What went by between Kremvax and a relay.
+#[derive(Debug, Serialize)]
+pub struct Traffic {
+    pub connections: usize,
+    pub questions: usize,
+    /// Questions the relay refused, or didn't answer in time.
+    pub unanswered: usize,
+    /// Items the relay sent back.
+    pub items: usize,
+    /// Those of them stored for the first time.
+    pub new: usize,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+    /// Time spent waiting for the relay's answers.
+    pub waited_ms: u64,
+    pub asked: Vec<Asked>,
+    pub sent: Sent,
+}
+
+/// The questions of one kind.
+#[derive(Debug, Serialize)]
+pub struct Asked {
+    pub kind: &'static str,
+    pub questions: usize,
+    pub unanswered: usize,
+    pub items: usize,
+    pub new: usize,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+    pub waited_ms: u64,
+}
+
+/// The user's own items, offered to the relay.
+#[derive(Debug, Serialize)]
+pub struct Sent {
+    pub items: usize,
+    pub refused: usize,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+    pub waited_ms: u64,
+}
+
+impl From<&traffic::Traffic> for Traffic {
+    fn from(t: &traffic::Traffic) -> Self {
+        let total = t.total();
+        let asked = Question::ALL
+            .iter()
+            .filter_map(|q| t.asked.get(q).map(|tally| (q, tally)));
+        Self {
+            connections: t.connections,
+            questions: total.count,
+            unanswered: total.failed,
+            items: total.items,
+            new: total.new,
+            bytes_up: total.bytes_up,
+            bytes_down: total.bytes_down,
+            waited_ms: millis(total.waited),
+            asked: asked
+                .map(|(question, tally)| Asked {
+                    kind: question.as_str(),
+                    questions: tally.count,
+                    unanswered: tally.failed,
+                    items: tally.items,
+                    new: tally.new,
+                    bytes_up: tally.bytes_up,
+                    bytes_down: tally.bytes_down,
+                    waited_ms: millis(tally.waited),
+                })
+                .collect(),
+            sent: Sent {
+                items: t.sent.count,
+                refused: t.sent.failed,
+                bytes_up: t.sent.bytes_up,
+                bytes_down: t.sent.bytes_down,
+                waited_ms: millis(t.sent.waited),
+            },
+        }
+    }
+}
+
+/// Whether statistics are kept: `traffic on`, `off` and `clear`.
+#[derive(Debug, Serialize)]
+pub struct TrafficKept {
+    pub kept_since: Option<u64>,
+    pub changed: bool,
+}
+
+/// The statistics kept on this computer: `traffic`.
+#[derive(Debug, Serialize)]
+pub struct TrafficHistory {
+    pub kept_since: Option<u64>,
+    /// `hour` or `day`.
+    pub step: &'static str,
+    /// The start of the first hour or day asked for.
+    pub since: u64,
+    pub relays: Vec<RelayTraffic>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RelayTraffic {
+    pub relay: String,
+    pub total: Period,
+    pub periods: Vec<Period>,
+}
+
+/// An hour or a day with one relay.
+#[derive(Debug, Serialize)]
+pub struct Period {
+    pub start: u64,
+    pub syncs: usize,
+    pub scans: usize,
+    pub downloads: usize,
+    #[serde(flatten)]
+    pub traffic: Traffic,
+}
+
+impl From<&traffic::Period> for Period {
+    fn from(p: &traffic::Period) -> Self {
+        Self {
+            start: secs(p.start),
+            syncs: p.syncs,
+            scans: p.scans,
+            downloads: p.downloads,
+            traffic: Traffic::from(&p.traffic),
+        }
+    }
+}
+
+impl TrafficHistory {
+    pub fn new(h: &traffic::TrafficHistory, step: Step) -> Self {
+        Self {
+            kept_since: h.kept_since.map(secs),
+            step: match step {
+                Step::Hour => "hour",
+                Step::Day => "day",
+            },
+            since: secs(h.since),
+            relays: h
+                .relays
+                .iter()
+                .map(|r| RelayTraffic {
+                    relay: r.relay.clone(),
+                    total: Period::from(&r.total),
+                    periods: r.periods.iter().map(Period::from).collect(),
+                })
+                .collect(),
         }
     }
 }
@@ -1519,7 +1720,8 @@ mod tests {
                 "read_marks",
                 "excerpts",
                 "mentionable",
-                "new_posts"
+                "new_posts",
+                "traffic"
             ])
         );
     }

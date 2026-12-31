@@ -25,6 +25,7 @@ pub mod state;
 pub mod store;
 mod sync;
 pub mod text;
+pub mod traffic;
 pub mod trust;
 pub mod view;
 
@@ -52,6 +53,7 @@ pub use crate::paths::Paths;
 pub use crate::reading::{ReadingMode, Shown, ThreadLine};
 pub use crate::state::{OutboxEntry, SyncPosition};
 pub use crate::sync::{RelayReport, SyncOptions, SyncReport, lookup_profile};
+pub use crate::traffic::{Took, Traffic};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{
     Author, BrowseList, GroupSummary, LikedPost, Likes, LikesOfYou, LinkedPost, Mention, Missed,
