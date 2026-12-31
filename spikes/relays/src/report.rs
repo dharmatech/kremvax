@@ -231,12 +231,25 @@ pub fn send_plan(
     out
 }
 
-/// What will be sent, and how long that takes.
-pub fn sending(local: &Local, events: &[Event], pace: &Pace, checked: &Checked) -> String {
+/// What will be sent, and how long that takes. `later` more posts are left
+/// for another time.
+pub fn sending(
+    local: &Local,
+    events: &[Event],
+    later: usize,
+    pace: &Pace,
+    checked: &Checked,
+) -> String {
     let rested_at = checked.rested_at;
     let mut out = "To send, in this order:\n".to_string();
     for event in events {
         out.push_str(&format!("  {}\n", local.describe(event)));
+    }
+    if later > 0 {
+        out.push_str(&format!(
+            "{} left for another time.\n",
+            plural(later, "post")
+        ));
     }
     let now = now_ms();
     let first = pace.next(rested_at, now) - now;

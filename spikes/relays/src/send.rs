@@ -6,7 +6,8 @@
 //! is khatru's: 10 at once, then 2 every 3 minutes. [`Pace::default`]
 //! stays below that.
 //!
-//! For now this sends only to relays on this computer ([`allowed`]).
+//! For now this sends only to relays on this computer, and to the few in
+//! [`OPEN_TO`] ([`allowed`]).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,10 +16,23 @@ use nostr_sdk::prelude::*;
 use crate::ask::{Failure, Waits, connect};
 use crate::local::Result;
 
-/// Whether posts may be sent to this relay: only to one on this computer,
-/// until we have tried this enough and have an operator's yes.
+/// Relays elsewhere that we have decided to try sending to.
+///
+/// - `nostr.data.haus`, 2026-12-30: strfry, lists negentropy. A few posts
+///   at a time, all of them the user's own to begin with.
+pub const OPEN_TO: [&str; 1] = ["wss://nostr.data.haus"];
+
+/// Whether posts may be sent to this relay: one on this computer, or one
+/// in [`OPEN_TO`].
 pub fn allowed(url: &RelayUrl) -> bool {
-    url.is_localhost()
+    url.is_localhost() || OPEN_TO.contains(&url.as_str_without_trailing_slash())
+}
+
+/// Whether posts may go to this relay at this pace. Only relays on this
+/// computer get them faster than [`Pace::default`].
+pub fn slow_enough(url: &RelayUrl, pace: &Pace) -> bool {
+    let usual = Pace::default();
+    url.is_localhost() || (pace.every >= usual.every && pace.at_once <= usual.at_once)
 }
 
 /// How fast posts go out: a few at once, then one at a time.
@@ -112,7 +126,10 @@ pub async fn send(
     books: &mut impl Books,
 ) -> Result<std::result::Result<(), Failure>> {
     if !allowed(url) {
-        return Err("for now, posts are sent only to relays on this computer".into());
+        return Err("for now, posts are not sent to this relay".into());
+    }
+    if !slow_enough(url, &pace) {
+        return Err("only relays on this computer are sent posts faster than usual".into());
     }
     let mut relay: Option<Relay> = None;
     for event in events {
@@ -238,16 +255,27 @@ mod tests {
     }
 
     #[test]
-    fn only_relays_on_this_computer_are_sent_to() {
-        for (url, ok) in [
-            ("ws://127.0.0.1:7777", true),
-            ("ws://localhost:7777", true),
-            ("ws://[::1]:7777", true),
-            ("ws://192.168.1.10:7777", false),
-            ("ws://localhost.example:7777", false),
-            ("wss://relay.example", false),
+    fn few_relays_are_sent_to_and_others_only_slowly() {
+        let fast = Pace {
+            every: Duration::from_secs(1),
+            ..Pace::default()
+        };
+        for (url, ok, ok_fast) in [
+            ("ws://127.0.0.1:7777", true, true),
+            ("ws://localhost:7777", true, true),
+            ("ws://[::1]:7777", true, true),
+            ("wss://nostr.data.haus", true, false),
+            ("wss://nostr.data.haus/", true, false),
+            ("ws://nostr.data.haus", false, false),
+            ("wss://nostr.data.haus.example", false, false),
+            ("ws://192.168.1.10:7777", false, false),
+            ("ws://localhost.example:7777", false, false),
+            ("wss://relay.example", false, false),
         ] {
-            assert_eq!(allowed(&RelayUrl::parse(url).unwrap()), ok, "{url}");
+            let url = RelayUrl::parse(url).unwrap();
+            assert_eq!(allowed(&url), ok, "{url}");
+            assert_eq!(slow_enough(&url, &fast), ok_fast, "{url}");
+            assert!(slow_enough(&url, &Pace::default()));
         }
     }
 }

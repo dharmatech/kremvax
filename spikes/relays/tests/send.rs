@@ -173,7 +173,7 @@ async fn nothing_goes_to_a_relay_elsewhere() {
     let url = RelayUrl::parse("ws://192.0.2.1:7777").unwrap();
     let mut notes = Notes::default();
     let result = send::send(&url, &events, PACE, &waits(), &mut notes).await;
-    assert!(result.unwrap_err().to_string().contains("this computer"));
+    assert!(result.unwrap_err().to_string().contains("not sent"));
     assert_eq!(notes.rested_at, 0);
 }
 

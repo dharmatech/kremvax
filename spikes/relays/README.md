@@ -19,7 +19,8 @@ cargo run -p kremvax-relays -- send ws://127.0.0.1:7777 comp.lang.lisp
   them, so adding one doesn't make Kremvax post to it.
 - `send` sends a backup relay your posts in one group, those it lacks. It
   asks twice: before it finds out what is missing, and before it sends.
-  For now it sends only to relays on this computer.
+  For now it sends only to relays on this computer and to the few named in
+  `OPEN_TO` in `src/send.rs`: `nostr.data.haus`, since 2026-12-30.
 
 It never tries again by itself, and only reads Kremvax's files. It doesn't
 read the secret key. Results are kept in
@@ -63,7 +64,11 @@ every 2 minutes. 13 posts take about 16 minutes, and 64 about 2 hours.
 - **Deletions follow.** If the relay still has a post whose author deleted
   it, it is sent the request to delete it.
 
-`--every SECONDS` changes the 2 minutes, for trying things out.
+`--most N` sends at most N posts, the oldest first. Run it again later for
+the next ones.
+
+`--every SECONDS` changes the 2 minutes, for trying things out. Only relays
+on this computer are sent posts faster.
 
 To try it, start a relay on this computer that forgets everything when it
 stops:

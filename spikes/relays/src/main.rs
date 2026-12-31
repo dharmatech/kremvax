@@ -28,14 +28,17 @@ relay. Kremvax itself doesn't use backup relays; only this program does.
 
   add RELAY      Add a backup relay. This doesn't contact it.
   remove RELAY   Remove a backup relay, and forget what was found.
-  send RELAY GROUP [--everyone] [--every SECONDS]
+  send RELAY GROUP [--most N] [--everyone] [--every SECONDS]
                  Send a backup relay your posts in a group, those it lacks.
                  Shows them first, and waits for your yes. They go one at a
                  time: up to 5 at once, then one every 2 minutes. It stops
                  at the first refusal. For now this works only for relays
-                 on this computer.
+                 on this computer, and for nostr.data.haus.
+                 --most N sends at most N posts, the oldest first. Run it
+                 again later for the next ones.
                  --everyone sends other people's posts, too.
-                 --every sets how many seconds to wait between posts.
+                 --every sets how many seconds to wait between posts. Only
+                 relays on this computer are sent them faster.
 
 It reads Kremvax's files and never changes them. Results are kept in a
 file of their own.
@@ -50,9 +53,18 @@ enum Command {
     Send {
         relay: String,
         group: String,
-        everyone: bool,
-        pace: Pace,
+        options: Sending,
     },
+}
+
+/// How to send.
+#[derive(Clone, Copy)]
+struct Sending {
+    /// Other people's posts, too.
+    everyone: bool,
+    /// At most this many.
+    most: usize,
+    pace: Pace,
 }
 
 #[tokio::main]
@@ -81,12 +93,14 @@ fn parse(args: &[String]) -> Option<(Option<PathBuf>, Command)> {
         [flag, dir, rest @ ..] if flag == "--home" => (Some(PathBuf::from(dir)), rest),
         rest => (None, rest),
     };
-    let (mut names, mut everyone, mut every) = (Vec::new(), false, None);
+    let (mut names, mut everyone) = (Vec::new(), false);
+    let (mut every, mut most) = (None, None);
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--everyone" => everyone = true,
             "--every" => every = Some(rest.next()?.parse::<u32>().ok().filter(|s| *s > 0)?),
+            "--most" => most = Some(rest.next()?.parse::<u32>().ok().filter(|n| *n > 0)?),
             option if option.starts_with('-') => return None,
             name => names.push(name),
         }
@@ -95,13 +109,16 @@ fn parse(args: &[String]) -> Option<(Option<PathBuf>, Command)> {
         ["send", relay, group] => Command::Send {
             relay: relay.into(),
             group: group.into(),
-            everyone,
-            pace: Pace {
-                every: every.map_or(Pace::default().every, |s| Duration::from_secs(s.into())),
-                ..Pace::default()
+            options: Sending {
+                everyone,
+                most: most.map_or(usize::MAX, |n| n as usize),
+                pace: Pace {
+                    every: every.map_or(Pace::default().every, |s| Duration::from_secs(s.into())),
+                    ..Pace::default()
+                },
             },
         },
-        _ if everyone || every.is_some() => return None,
+        _ if everyone || every.is_some() || most.is_some() => return None,
         ["status"] => Command::Status,
         ["check", relay] => Command::Check(relay.into()),
         ["add", relay] => Command::Add(relay.into()),
@@ -156,21 +173,26 @@ async fn run(home: Option<PathBuf>, command: Command) -> Result<bool> {
         Command::Send {
             relay,
             group,
-            everyone,
-            pace,
+            options,
         } => {
             let url = find(&results.backup_urls(), &relay, "backup relays")?;
             if !send::allowed(&url) {
                 return Err(format!(
-                    "for now, posts are sent only to relays on this computer, and {} isn't one",
-                    report::name(&url)
+                    "for now, posts are sent only to relays on this computer and to {}",
+                    send::OPEN_TO.join(", ").replace("wss://", "")
+                )
+                .into());
+            }
+            if !send::slow_enough(&url, &options.pace) {
+                return Err(format!(
+                    "{} isn't on this computer, so posts go at least {} apart",
+                    report::name(&url),
+                    report::wait(Pace::default().every)
                 )
                 .into());
             }
             let group = GroupName::parse(&group).map_err(|e| format!("{group}: {e}"))?;
-            return program
-                .send(&url, &group, everyone, pace, &local, results)
-                .await;
+            return program.send(&url, &group, options, &local, results).await;
         }
     }
     Ok(true)
@@ -218,11 +240,15 @@ impl Program {
         &self,
         url: &RelayUrl,
         group: &GroupName,
-        everyone: bool,
-        pace: Pace,
+        options: Sending,
         local: &Local,
         mut results: Results,
     ) -> Result<bool> {
+        let Sending {
+            everyone,
+            most,
+            pace,
+        } = options;
         if !local.groups.contains(group) {
             return Err(format!("you don't follow {group} in Kremvax").into());
         }
@@ -261,12 +287,17 @@ impl Program {
                 return Ok(false);
             }
         };
-        let events = parcel.to_send(&answer.lacks);
+        let mut events = parcel.to_send(&answer.lacks);
         if events.is_empty() {
             println!("It has them all. There is nothing to send.");
             return Ok(true);
         }
-        print!("\n{}", report::sending(local, &events, &pace, &known));
+        let later = events.len().saturating_sub(most);
+        events.truncate(most);
+        print!(
+            "\n{}",
+            report::sending(local, &events, later, &pace, &known)
+        );
         if !yes("Send them?")? {
             println!("Nothing was sent.");
             return Ok(true);
@@ -287,6 +318,9 @@ impl Program {
         match sent {
             Ok(()) => {
                 println!("Done. {} has {done} more.", report::name(url));
+                if later > 0 {
+                    println!("{} left for another time.", report::plural(later, "post"));
+                }
                 Ok(true)
             }
             Err(failure) => {
