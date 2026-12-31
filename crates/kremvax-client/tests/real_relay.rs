@@ -387,8 +387,8 @@ async fn history_body(url: &RelayUrl, dir: &TempDir, carol: &Keys, dave: &Keys) 
         let r = reply(&busy, &busy, &format!("reply {i}"), None, None).unwrap();
         events.push(aged(r, carol, DAY - i / 3));
     }
-    // A thread from 40 days ago (outside the first window), a reply to it,
-    // and a recent reply in strict NIP-22 style that names only its parent.
+    // A thread from 40 days ago, a reply to it, and a recent reply in strict
+    // NIP-22 style that names only its parent.
     let old = aged(thread(&group, "Old", "x"), carol, 40 * DAY);
     let mid = aged(
         reply(&old, &old, "a reply", None, None).unwrap(),
@@ -429,6 +429,41 @@ async fn history_body(url: &RelayUrl, dir: &TempDir, carol: &Keys, dave: &Keys) 
     let report = sync(&alice).await;
     assert_eq!(report.new_events(), 0);
     assert!(report.relays[0].duplicates > 0);
+}
+
+#[tokio::test]
+async fn real_relay_history_a_hundred_threads_at_a_time() {
+    let url = relay_or_skip!();
+    let dir = tempfile::tempdir().unwrap();
+    let carol = Keys::generate();
+    with_cleanup(
+        &url,
+        &dir,
+        std::slice::from_ref(&carol),
+        threads_body(&url, &dir, &carol),
+    )
+    .await;
+}
+
+async fn threads_body(url: &RelayUrl, dir: &TempDir, carol: &Keys) {
+    let group = fresh_group();
+    // From an hour ago to four months ago, and an answer to the oldest.
+    let threads: Vec<Event> = (0..130u64)
+        .map(|i| aged(thread(&group, &format!("T{i}"), "x"), carol, HOUR + i * DAY))
+        .collect();
+    let oldest = &threads[129];
+    let answer = reply(oldest, oldest, "Yes", None, None).unwrap();
+    publish(url, &threads).await;
+    publish(url, &[aged(answer, carol, 100 * DAY)]).await;
+
+    let alice = person_in(dir, "alice", std::slice::from_ref(url), &group).await;
+    sync(&alice).await;
+    assert_eq!(alice.threads(&group).await.unwrap().len(), 100);
+    assert!(alice.may_have_older(&group).unwrap());
+    let report = alice.older_threads_with(&group, &opts()).await.unwrap();
+    assert_eq!(report.relays[0].problems, Vec::<String>::new());
+    assert_eq!((report.threads, report.more), (30, false));
+    assert_eq!(alice.thread(&oldest.id).await.unwrap().posts.len(), 2);
 }
 
 #[tokio::test]

@@ -384,7 +384,7 @@ async fn a_scan_judges_a_reply_by_the_group_of_its_thread() {
     let url = relay.url().await;
     let (carol, dave) = (Keys::generate(), Keys::generate());
 
-    // Threads too old for a scan to find except by id. The scan finds the
+    // Threads too old for this scan to find except by id. It finds the
     // replies by their hashtag, `nostr`.
     let ours = aged(
         thread(&name("nostr.relays"), "Relays", "x"),
@@ -425,7 +425,12 @@ async fn a_scan_judges_a_reply_by_the_group_of_its_thread() {
 
     let dir = tempfile::tempdir().unwrap();
     let alice = reader(&dir, "alice", std::slice::from_ref(&url)).await;
-    let report = scan(&alice, None).await;
+    let opts = ScanOptions {
+        everything_limit: 1,
+        first_limit: 4,
+        ..scan_opts()
+    };
+    let report = alice.scan_with(None, &opts).await.unwrap();
     assert_eq!(report.prefixes, [name("nostr")]);
     let posts = [
         ("ours", &ours),
@@ -448,7 +453,7 @@ async fn a_reply_counts_by_its_index_tags_until_its_thread_arrives() {
     let carol = Keys::generate();
     let lisp = name("comp.lang.lisp");
 
-    // A thread older than the first scan's window, with a recent reply:
+    // A thread older than what the first scan takes, with a recent reply:
     // the scan fetches the thread by id.
     let old = aged(thread(&lisp, "Old", "x"), &carol, 120 * DAY);
     let late = aged(reply(&old, &old, "late", None, None).unwrap(), &carol, HOUR);
@@ -465,7 +470,12 @@ async fn a_reply_counts_by_its_index_tags_until_its_thread_arrives() {
 
     let dir = tempfile::tempdir().unwrap();
     let alice = reader(&dir, "alice", std::slice::from_ref(&url)).await;
-    scan(&alice, Some("comp")).await;
+    let opts = ScanOptions {
+        first_limit: 2,
+        ..scan_opts()
+    };
+    let report = alice.scan_with(Some(&name("comp")), &opts).await.unwrap();
+    assert!(report.relays[0].capped);
     let list = alice.browse(None, 30).await.unwrap();
     let a = find(&list, "comp.lang.lisp");
     assert_eq!(

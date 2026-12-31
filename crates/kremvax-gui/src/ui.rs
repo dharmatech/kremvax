@@ -661,6 +661,7 @@ mod tests {
                 invalid: 0,
                 problems: vec![],
                 cut_short: false,
+                interrupted: 0,
                 capped: false,
                 traffic: Default::default(),
             };

@@ -330,7 +330,9 @@ pub(crate) enum Errand {
     Sync,
     /// Looking for groups ([`Kremvax::scan`]).
     Scan,
-    /// Fetching a post someone linked to ([`Kremvax::download`]).
+    /// Fetching something the user asked for: a post someone linked to
+    /// ([`Kremvax::download`]), or older threads
+    /// ([`Kremvax::older_threads`]).
     Download,
 }
 

@@ -7,6 +7,7 @@
 //! - `missed`: posts some relay accepted and another configured one hasn't
 //!   yet, one row for each such relay.
 //! - `sync_positions`: per relay and filter, the newest `created_at` seen.
+//! - `reached`: per relay and filter, how far back the relay has been asked.
 //! - `relay_threads`: threads whose whole history has been asked of a
 //!   relay, so later syncs can ask only for what is new.
 //! - `mutes`: authors and threads the user muted (schema version 2).
@@ -110,6 +111,18 @@ CREATE TABLE IF NOT EXISTS missed (
     PRIMARY KEY (relay, event_id)
 )";
 
+/// Added when missing, as `missed` is. Everything from `oldest` up to the
+/// sync position of the same relay and filter has been asked for; 0 is as
+/// far back as the relay goes. A position without a row here is that of an
+/// older Kremvax, which looked back a number of days.
+const REACHED: &str = "
+CREATE TABLE IF NOT EXISTS reached (
+    relay TEXT NOT NULL,
+    filter TEXT NOT NULL,
+    oldest INTEGER NOT NULL,
+    PRIMARY KEY (relay, filter)
+)";
+
 /// The `meta` entry set while the user's own profile and trust list are
 /// still to be fetched.
 const OWN_EVENTS: &str = "own_events";
@@ -118,6 +131,9 @@ const OWN_EVENTS: &str = "own_events";
 /// It is added when missing, without a new schema version, so an older
 /// Kremvax can still open the database.
 const LIKES_SINCE: &str = "likes_since";
+
+/// What [`State::reached`] says of a relay that has nothing older.
+pub const FROM_THE_START: Timestamp = Timestamp::zero();
 
 /// Remembers a sync position, unless a newer one is stored.
 const ADVANCE: &str = "
@@ -192,6 +208,7 @@ impl State {
             tx.commit()?;
         }
         conn.execute_batch(MISSED)?;
+        conn.execute_batch(REACHED)?;
         let state = Self {
             conn: Mutex::new(conn),
         };
@@ -492,6 +509,31 @@ impl State {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// How far back `relay` has been asked for what `filter` matches, if it
+    /// was ever asked by a Kremvax that notes it. [`FROM_THE_START`] is as far
+    /// as it goes.
+    pub fn reached(&self, relay: &RelayUrl, filter: &str) -> Result<Option<Timestamp>> {
+        let oldest: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT oldest FROM reached WHERE relay = ?1 AND filter = ?2",
+                params![relay.as_str(), filter],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(oldest.map(|t| Timestamp::from(t.max(0) as u64)))
+    }
+
+    /// Note that `relay` has been asked for everything `filter` matches
+    /// from `oldest` on.
+    pub fn set_reached(&self, relay: &RelayUrl, filter: &str, oldest: Timestamp) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO reached (relay, filter, oldest) VALUES (?1, ?2, ?3)",
+            params![relay.as_str(), filter, oldest.as_secs() as i64],
+        )?;
+        Ok(())
     }
 
     /// Threads whose whole history has been asked of `relay`.
@@ -817,6 +859,41 @@ mod tests {
             .execute_batch("DROP TABLE missed")
             .unwrap();
         assert!(State::open(&path).unwrap().missed().unwrap().is_empty());
+    }
+
+    /// Nor did this one.
+    #[test]
+    fn a_database_without_the_reached_table_gets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let r = RelayUrl::parse("wss://relay.example").unwrap();
+        let f = "threads #comp.lang.lisp";
+        let s = State::open(&path).unwrap();
+        s.advance_position(&r, f, Timestamp::from(100)).unwrap();
+        s.conn().execute_batch("DROP TABLE reached").unwrap();
+        drop(s);
+        let s = State::open(&path).unwrap();
+        assert_eq!(s.position(&r, f).unwrap(), Some(Timestamp::from(100)));
+        assert_eq!(s.reached(&r, f).unwrap(), None);
+        let version: i64 = s
+            .conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 5, "what alpha.26 and before can open");
+    }
+
+    #[test]
+    fn how_far_back_is_kept_per_relay_and_filter() {
+        let s = State::open_in_memory().unwrap();
+        let a = RelayUrl::parse("wss://a.example").unwrap();
+        let b = RelayUrl::parse("wss://b.example").unwrap();
+        let f = "threads #comp.lang.lisp";
+        s.set_reached(&a, f, Timestamp::from(100)).unwrap();
+        assert_eq!(s.reached(&a, f).unwrap(), Some(Timestamp::from(100)));
+        assert_eq!(s.reached(&b, f).unwrap(), None);
+        assert_eq!(s.reached(&a, "K:#").unwrap(), None);
+        s.set_reached(&a, f, FROM_THE_START).unwrap();
+        assert_eq!(s.reached(&a, f).unwrap(), Some(FROM_THE_START));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::*;
 use kremvax_client::kremvax_core::{reply, thread};
-use kremvax_client::{Kremvax, Paths, compose};
+use kremvax_client::{Kremvax, Paths, SyncOptions, compose};
 use nostr_sdk::prelude::*;
 
 #[tokio::test]
@@ -223,7 +223,7 @@ async fn sync_positions_windows_and_duplicates() {
     let urls = [one.url().await, two.url().await];
     let carol = Keys::generate();
 
-    let old = aged(thread(&lisp(), "Too old", "40 days ago"), &carol, 40 * DAY);
+    let old = aged(thread(&lisp(), "Old", "40 days ago"), &carol, 40 * DAY);
     let t = aged(thread(&lisp(), "Recent", "two hours ago"), &carol, 2 * HOUR);
     let r = aged(
         reply(&t, &t, "an hour ago", None, None).unwrap(),
@@ -240,16 +240,15 @@ async fn sync_positions_windows_and_duplicates() {
     let alice = person(&dir, "alice", &urls).await;
     let report = sync(&alice).await;
 
-    // Both relays return the same two posts; the old one is outside the
-    // first 30-day window. The second relay's copies are duplicates, and
-    // so is Alice's own profile, sent first and fetched back at every
-    // sync.
-    assert_eq!(report.relays[0].new, 2);
+    // Both relays return the same three posts, however old. The second
+    // relay's copies are duplicates, and so is Alice's own profile, sent
+    // first and fetched back at every sync.
+    assert_eq!(report.relays[0].new, 3);
     assert_eq!(report.relays[1].new, 0);
-    assert_eq!(report.relays[1].duplicates, 3);
+    assert_eq!(report.relays[1].duplicates, 4);
     let threads = alice.threads(&lisp()).await.unwrap();
-    assert_eq!(threads.len(), 1);
-    assert_eq!(threads[0].id, t.id);
+    let ids: Vec<EventId> = threads.iter().map(|t| t.id).collect();
+    assert_eq!(ids, [t.id, old.id]);
     assert_eq!(threads[0].replies, 1);
 
     let position = |relay: &RelayUrl, filter: &str| {
@@ -449,7 +448,12 @@ async fn paging_gets_everything_from_a_relay_that_caps_results() {
 
     let dir = tempfile::tempdir().unwrap();
     let alice = person(&dir, "alice", std::slice::from_ref(&url)).await;
-    let report = sync(&alice).await;
+    // More threads at once than the relay sends for one question.
+    let all = SyncOptions {
+        threads_at_once: 200,
+        ..opts()
+    };
+    let report = alice.sync_with(&all).await.unwrap();
     assert!(
         report.relays[0].problems.is_empty(),
         "{:?}",

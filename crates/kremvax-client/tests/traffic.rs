@@ -304,7 +304,12 @@ async fn replies_count_for_the_question_that_found_them() {
     let (url, log) = between(&relay.url().await).await;
     let dir = tempfile::tempdir().unwrap();
     let k = reader(&dir, &url, &[]).await;
-    let report = k.scan(Some(&group("sci"))).await.unwrap();
+    // It takes the reply, and not the thread, which is older.
+    let opts = ScanOptions {
+        first_limit: 1,
+        ..ScanOptions::default()
+    };
+    let report = k.scan_with(Some(&group("sci")), &opts).await.unwrap();
     let t = agree(&report.relays[0], &take(&log));
     assert_eq!(asked(&t, Question::UnderName).new, 1);
     assert_eq!(asked(&t, Question::PostsById).new, 1);
