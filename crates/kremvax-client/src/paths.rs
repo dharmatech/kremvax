@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub struct Paths {
     /// The relay list and other settings (TOML).
     pub config_file: PathBuf,
-    /// The secret key and the two SQLite files.
+    /// The secret key and the SQLite files.
     pub data_dir: PathBuf,
 }
 
@@ -88,6 +88,12 @@ impl Paths {
     /// Kremvax's own state: subscriptions, read marks, outbox, sync positions.
     pub fn state_db(&self) -> PathBuf {
         self.data_dir.join("state.db")
+    }
+
+    /// Traffic statistics ([`crate::traffic`]). Made when they are first
+    /// asked for.
+    pub fn traffic_db(&self) -> PathBuf {
+        self.data_dir.join("traffic.db")
     }
 
     /// Drafts being written in an editor.

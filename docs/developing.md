@@ -11,7 +11,9 @@ Where things live in this repository, and how to build and test them.
   writing, the outbox, sync, scanning and browsing groups, muting, and
   trust. Events are kept in a `nostr-sqlite` file; subscriptions, read
   marks, the outbox, sync positions, mutes, trust and distrust in a
-  separate SQLite file. Its tests run two people through rust-nostr's
+  separate SQLite file, and [traffic
+  statistics](using/command-line.md#what-a-sync-asks-of-your-relays), if
+  the user wants them, in a third. Its tests run two people through rust-nostr's
   in-process relay.
 - `crates/kremvax-cli`: the `kremvax` command, a thin layer over the
   library. `src/json.rs` is its `--json` output; its tests run the
@@ -68,6 +70,9 @@ run the tests against another relay.
   to a PNG, and click and type into one, for
   [checking the graphical client in
   screenshots](gui.md#checking-it-in-screenshots)
+- `spikes/measure-sync.py`: what a sync takes, for so many groups, posts
+  and people, on a relay it starts itself. `spikes/relay-proxy.py` counts
+  the same from outside
 - `.github/workflows/ci.yml`: CI on Linux and macOS (Apple Silicon, and
   an Intel build), and screenshots of the graphical client on a Mac,
   taken by `.github/scripts/gui-screenshots.sh`

@@ -662,6 +662,7 @@ mod tests {
                 problems: vec![],
                 cut_short: false,
                 capped: false,
+                traffic: Default::default(),
             };
             sync_news(&SyncReport {
                 groups: groups.iter().map(|g| (*g).clone()).collect(),

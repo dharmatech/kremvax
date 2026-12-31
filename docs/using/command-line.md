@@ -152,6 +152,42 @@ store, and `post` and `reply` queue posts in an outbox that `sync` sends
 to all your relays. If one of them is down or refuses a post, later syncs
 offer it that post again.
 
+## What a sync asks of your relays
+
+`kremvax sync --traffic` also shows what the sync asked of each relay, by
+kind, how much came back, and the data and time that took. `browse --scan
+--traffic` does the same for a scan:
+
+```text
+Traffic with ws://127.0.0.1:7777: 1 connection, 34 questions, 168.6 KB up, 23.6 KB down.
+  ASKED FOR       TIMES  ITEMS  NEW  KB UP  KB DOWN  SECONDS
+  new threads         7      7    0    1.1      7.8      0.2
+  new replies         7      7    0    8.1     10.6      0.3
+  likes               8      7    0   68.0      4.7      0.1
+  deletions           8      0    0   90.6      0.3      0.2
+  replies to you      2      0    0    0.4      0.1      0.0
+  profiles            1      0    0    0.2      0.0      0.0
+  trust lists         1      0    0    0.2      0.0      0.0
+```
+
+`ITEMS` are what the relay sent back, and `NEW` those Kremvax didn't have.
+
+To see how it adds up over time, let Kremvax keep these numbers. It does
+so only once you ask, for the graphical client's syncs too, and nothing
+is sent anywhere:
+
+```sh
+kremvax traffic on                         # keep them from now on, for 30 days
+kremvax traffic                            # the last 24 hours, hour by hour
+kremvax traffic --daily                    # the last 30 days, day by day
+kremvax traffic off                        # stop
+kremvax traffic clear                      # delete those kept so far
+```
+
+Counting makes no extra questions. The data is that of the messages:
+opening a connection and encrypting it come on top. The numbers are kept
+in `traffic.db`, beside your secret key.
+
 ## Drafts
 
 `post` and `reply` open `$VISUAL` or `$EDITOR` on a plain-text draft:

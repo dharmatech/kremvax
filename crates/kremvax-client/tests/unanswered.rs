@@ -305,6 +305,8 @@ async fn a_relay_that_hangs_up_is_asked_for_the_rest_later() {
         ["hung up before it was done; the rest will be asked for next time"]
     );
     assert_eq!(asked.load(Ordering::SeqCst), 1, "and asked nothing more");
+    let counted = report.relays[0].traffic.total();
+    assert_eq!((counted.count, counted.failed, counted.items), (1, 1, 2));
     assert_eq!(k.threads(&lisp()).await.unwrap().len(), 2);
 
     let report = sync(&k).await;

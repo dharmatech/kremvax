@@ -636,3 +636,93 @@ async fn one_word_groups_are_not_in_browse_nor_for_new_threads() {
         (&json!([]), &json!(["siamstr"]))
     );
 }
+
+/// `--traffic` adds what a sync or a scan took, and `traffic` what was kept
+/// of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_front_end_sees_what_kremvax_asks_of_relays() {
+    let relay = start_relay().await;
+    let url = relay.url().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("alice");
+    ok(&home, &["init", "--relay", &url]);
+    ok(&home, &["subscribe", "test.kremvax"]);
+    let features = ok(&home, &["version"])["features"].clone();
+    assert!(features.as_array().unwrap().contains(&json!("traffic")));
+
+    // Without the flag nothing is added, and nothing is kept.
+    let plain = ok(&home, &["sync"]);
+    assert!(plain.get("took_ms").is_none());
+    assert!(plain["relays"][0].get("traffic").is_none());
+    let none = ok(&home, &["traffic"]);
+    assert_eq!(none["kept_since"], Value::Null);
+    assert_eq!(none["relays"], json!([]));
+    assert!(text(&home, &["traffic"]).contains("`kremvax traffic on`"));
+
+    let on = ok(&home, &["traffic", "on"]);
+    assert!(on["kept_since"].as_u64().is_some());
+    assert_eq!(on["changed"], true);
+    assert_eq!(ok(&home, &["traffic", "on"])["changed"], false);
+
+    let (code, _) = kremvax(
+        &home,
+        &["post", "test.kremvax", "--file", "-"],
+        "Subject: Hi\n\nHello.\n",
+    );
+    assert_eq!(code, 0);
+    let sync = ok(&home, &["sync", "--traffic"]);
+    assert!(sync["took_ms"].as_u64() >= sync["connecting_ms"].as_u64());
+    let traffic = &sync["relays"][0]["traffic"];
+    assert_eq!(traffic["connections"], 1);
+    assert_eq!(traffic["unanswered"], 0);
+    assert_eq!(traffic["sent"]["items"], 1);
+    assert_eq!(traffic["sent"]["refused"], 0);
+    let asked = traffic["asked"].as_array().unwrap();
+    assert_eq!(asked[0]["kind"], "threads");
+    assert_eq!(asked[0]["questions"], 1);
+    // The post just sent comes back, and is no news.
+    assert_eq!(
+        (&asked[0]["items"], &asked[0]["new"]),
+        (&json!(1), &json!(0))
+    );
+    let sum = |field: &str| -> u64 { asked.iter().map(|a| a[field].as_u64().unwrap()).sum() };
+    assert_eq!(traffic["questions"], sum("questions"));
+    for field in ["bytes_up", "bytes_down"] {
+        let sent = traffic["sent"][field].as_u64().unwrap();
+        assert!(sent > 0);
+        assert_eq!(traffic[field], sum(field) + sent, "{field}");
+    }
+
+    let e = err(&home, &["browse", "--traffic"], 2);
+    assert_eq!(e["kind"], "usage");
+    let scan = ok(&home, &["browse", "--scan", "--traffic"])["scan"].clone();
+    assert!(scan["took_ms"].as_u64().is_some());
+    let kinds: Vec<&Value> = scan["relays"][0]["traffic"]["asked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| &a["kind"])
+        .collect();
+    assert_eq!(kinds, ["under_name", "every_group"]);
+
+    // Both were kept. By the day, as an hour can end in between.
+    let kept = ok(&home, &["traffic", "--daily"]);
+    assert_eq!(kept["step"], "day");
+    assert_eq!(kept["relays"][0]["relay"], url);
+    let total = &kept["relays"][0]["total"];
+    assert_eq!((&total["syncs"], &total["scans"]), (&json!(1), &json!(1)));
+    assert_eq!(total["connections"], 2);
+    assert_eq!(total["sent"], traffic["sent"]);
+    let table = text(&home, &["traffic", "--daily"]);
+    assert!(table.contains("every group"), "{table}");
+    let once = text(&home, &["sync", "--traffic"]);
+    assert!(
+        once.contains(&format!("Traffic with {url}: 1 connection, ")),
+        "{once}"
+    );
+
+    assert_eq!(ok(&home, &["traffic", "off"])["kept_since"], Value::Null);
+    assert_eq!(ok(&home, &["traffic", "clear"])["changed"], true);
+    assert_eq!(ok(&home, &["traffic"])["relays"], json!([]));
+    assert_eq!(err(&home, &["traffic", "sometimes"], 2)["kind"], "usage");
+}

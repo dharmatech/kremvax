@@ -46,6 +46,7 @@ use crate::error::Result;
 use crate::reading::Reading;
 use crate::store::group_filter;
 use crate::sync::{DRIFT_SECS, Found, RelayPass, RelayReport, SyncOptions, back};
+use crate::traffic::{Errand, Question, Took};
 use crate::view::BrowseList;
 
 const DAY: u64 = 24 * 60 * 60;
@@ -83,6 +84,7 @@ pub struct ScanReport {
     pub prefixes: Vec<GroupName>,
     /// One entry per configured relay, in config order.
     pub relays: Vec<RelayReport>,
+    pub took: Took,
 }
 
 impl ScanReport {
@@ -153,13 +155,15 @@ impl Kremvax {
         prefix: Option<&GroupName>,
         opts: &ScanOptions,
     ) -> Result<ScanReport> {
-        let (client, relays) = self.connect(opts.timeout).await?;
+        let (line, relays) = self.connect(opts.timeout).await?;
         let mut report = ScanReport {
             relays,
             ..ScanReport::default()
         };
-        let result = self.scan_inner(&client, prefix, opts, &mut report).await;
-        client.shutdown().await;
+        let result = self
+            .scan_inner(&line.client, prefix, opts, &mut report)
+            .await;
+        report.took = self.hang_up(line, Errand::Scan, &mut report.relays).await;
         result.map(|()| report)
     }
 
@@ -390,7 +394,9 @@ async fn scan_query(pass: &mut RelayPass<'_>, query: &Query) -> Result<()> {
     let others = pass.accept(others).await?;
     pass.fetch_missing(others.new_events).await?;
     pass.fetch_missing(replies.clone()).await?;
-    let replies = pass.accept(replies).await?;
+    // Threads were asked for by id since.
+    let question = Question::of(&query.filter);
+    let replies = pass.accept_from(question, replies).await?;
     if let (true, Some(newest)) = (complete, others.newest.max(replies.newest)) {
         state.advance_position(pass.url, &query.key, newest)?;
     }

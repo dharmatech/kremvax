@@ -48,6 +48,11 @@ that have since changed.
   one-word groups such as `asknostr`
 - [JSON for the next three features of the Emacs
   client](design/json-for-emacs.md)
+- [What Kremvax asks of relays](design/relay-traffic.md): how much, what
+  it grows with, and what could be better
+  ([what we measured](design/relay-traffic-measured.md))
+- [Backup relays](design/backup-relays.md): seeing where posts are, and
+  keeping more copies
 - [Testing against real relays](relay-testing.md)
 - Early experiments: [the protocol](spike-protocol.md) and [the GUI
   framework](spike-gui.md)
