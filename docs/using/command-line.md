@@ -54,10 +54,10 @@ before you subscribe. Scanning only reads; it never sends your outbox.
 
 ## Older threads
 
-The first sync of a group brings the newest 100 threads each of your relays
-has, however old they are. If there may be more, `kremvax threads` says so at
-the end, and `--older` gets the next 100, with their replies and likes, and
-then shows the list:
+The first sync of a group brings everything from the last 30 days, and at
+least the newest 100 threads each of your relays has, however old they are.
+If there may be more, `kremvax threads` says so at the end, and `--older`
+gets the next 100, with their replies and likes, and then shows the list:
 
 ```sh
 kremvax threads comp.lang.lisp --older

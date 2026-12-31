@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::unwilling::*;
 use common::*;
 use kremvax_client::kremvax_core::{like, reply, thread};
@@ -13,10 +15,12 @@ use nostr_sdk::prelude::*;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-/// [`opts`], with `n` threads at once.
+/// [`opts`], with `n` threads at once, the first time too: recent ones don't
+/// all come.
 fn at_once(n: usize) -> SyncOptions {
     SyncOptions {
         threads_at_once: n,
+        first_window: Duration::ZERO,
         ..opts()
     }
 }
@@ -104,6 +108,45 @@ async fn a_quiet_group_comes_whole_however_old() {
         about[0].since,
         Some(Timestamp::from(ages[0].created_at.as_secs() - 600))
     );
+}
+
+/// A flood of new threads takes the first hundred places. What others wrote
+/// in the last 30 days comes all the same, whether the group is followed or
+/// looked into.
+#[tokio::test]
+async fn a_flood_does_not_push_out_recent_threads() {
+    let relay = LocalRelay::builder().build();
+    relay.run().await.unwrap();
+    let url = relay.url().await;
+    let keys = Keys::generate();
+    add_all(&relay, &threads(620, HOUR, 60, &Keys::generate())).await;
+    let real = aged(thread(&lisp(), "Real", "x"), &keys, 25 * DAY);
+    let old = aged(thread(&lisp(), "Old", "x"), &keys, 40 * DAY);
+    add_all(&relay, &[real.clone(), old.clone()]).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let follower = person(&dir, "follower", std::slice::from_ref(&url)).await;
+    sync(&follower).await;
+    let visitor = Kremvax::init(Paths::in_dir(dir.path().join("visitor")), &[url])
+        .await
+        .unwrap();
+    // A scan also asks for whatever is under the name, which would find them
+    // all: leave that out.
+    let look = ScanOptions {
+        first_limit: 1,
+        ..scan_opts()
+    };
+    visitor.scan_with(Some(&lisp()), &look).await.unwrap();
+    for k in [&follower, &visitor] {
+        assert_eq!(subjects(k).await.len(), 621);
+        assert!(k.thread(&real.id).await.is_ok());
+        // Older than that, they come by number.
+        assert!(k.thread(&old.id).await.is_err());
+        assert!(k.may_have_older(&lisp()).unwrap());
+        let report = older(k, 100).await;
+        assert_eq!((report.threads, report.more), (1, false));
+        assert!(k.thread(&old.id).await.is_ok());
+    }
 }
 
 #[tokio::test]
@@ -261,7 +304,7 @@ async fn a_relay_that_sends_little_at_once_is_asked_again() {
     let (relay, url, doorman) = guarded().await;
     doorman.cap(80);
     let keys = Keys::generate();
-    add_all(&relay, &threads(130, DAY, HOUR, &keys)).await;
+    add_all(&relay, &threads(130, 40 * DAY, HOUR, &keys)).await;
     let dir = tempfile::tempdir().unwrap();
     let k = person(&dir, "reader", &[url]).await;
     sync(&k).await;

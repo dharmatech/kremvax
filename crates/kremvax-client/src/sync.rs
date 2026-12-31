@@ -34,9 +34,10 @@
 //! minus 10 minutes for clock drift. The first ask for replies to the user
 //! looks back 30 days.
 //!
-//! The first sync of a group has no `T`. It asks for the newest
-//! [`THREADS_AT_ONCE`] threads, however old: a quiet group comes whole, and
-//! a busy one stops there. Kremvax remembers how far back each relay has
+//! The first sync of a group has no `T`. It asks for everything from the
+//! last 30 days, so that a flood of new threads doesn't hide the others, and
+//! for at least the newest [`THREADS_AT_ONCE`] threads, however old, so that
+//! a quiet group isn't empty. Kremvax remembers how far back each relay has
 //! been asked ([`State::reached`](crate::state::State::reached)), so the
 //! user can ask for the next ones ([`Kremvax::older_threads`]). A group
 //! followed with a Kremvax that didn't, and looked back 30 days instead, is
@@ -124,11 +125,13 @@ pub struct SyncOptions {
     /// How long to wait for relays to connect, answer a query, or accept
     /// a post.
     pub timeout: Duration,
-    /// The most threads of a group to take from one relay when it is first
+    /// How many threads of a group to take from one relay when it is first
     /// asked about the group, and each time the user asks for older ones.
-    /// The newest come first.
+    /// The newest come first. The first time, all of those within
+    /// `first_window` come, however many.
     pub threads_at_once: usize,
-    /// How far back the first ask for replies to the user looks.
+    /// How far back the first ask for replies to the user looks, and the
+    /// first ask about a group at the least.
     pub first_window: Duration,
     /// The most reactions to take from one relay for up to 200 posts, not
     /// counting those of the user and the people they trust.
@@ -906,21 +909,31 @@ impl RelayPass<'_> {
             new.extend(self.fetch_new(&key, group_filter(group)).await?);
         }
         if first || state.reached(self.url, &key)?.is_none() {
-            new.extend(self.look_back(group, None, &HashSet::new()).await?);
+            // An older version, which has asked before, took the recent ones.
+            let recent = first.then(|| self.recent());
+            new.extend(self.look_back(group, None, recent, &HashSet::new()).await?);
         }
         self.fetch_missing(new).await?;
         self.fetch_about(group, asked, false).await
     }
 
+    /// From when on the first look at a group takes every thread.
+    pub(crate) fn recent(&self) -> Timestamp {
+        back(Timestamp::now(), self.opts.first_window.as_secs())
+    }
+
     /// Ask for the newest threads in `group`, or for the newest up to
     /// `from`, where this relay was left off the last time: as many as
-    /// [`SyncOptions::threads_at_once`], not counting those in `known`. Note
+    /// [`SyncOptions::threads_at_once`], not counting those in `known`, and
+    /// all of those since `recent`, however many: a flood of new threads
+    /// can't take the places of the others from that time. Note
     /// how far back that is, if the relay answered in full. Returns the
     /// events stored for the first time.
     pub(crate) async fn look_back(
         &mut self,
         group: &GroupName,
         from: Option<Timestamp>,
+        recent: Option<Timestamp>,
         known: &HashSet<EventId>,
     ) -> Result<Vec<Event>> {
         let state = &self.kremvax.state;
@@ -931,7 +944,13 @@ impl RelayPass<'_> {
         let counts =
             |e: &Event| matches!(classify(e), Some(Post::Thread { .. })) && !known.contains(&e.id);
         let (events, complete, capped) = self
-            .fetch_counting(filter, self.opts.threads_at_once, POSTS_AT_ONCE, counts)
+            .fetch_counting(
+                filter,
+                self.opts.threads_at_once,
+                POSTS_AT_ONCE,
+                recent,
+                counts,
+            )
             .await;
         let oldest = events.iter().map(|e| e.created_at).min();
         let got = self.accept(events).await?;
@@ -1284,7 +1303,7 @@ impl RelayPass<'_> {
         filter: Filter,
         max: usize,
     ) -> (Vec<Event>, bool, bool) {
-        self.fetch_counting(filter, max, max, |_| true).await
+        self.fetch_counting(filter, max, max, None, |_| true).await
     }
 
     /// [`RelayPass::fetch`], stopping once `max` events that count have
@@ -1295,8 +1314,10 @@ impl RelayPass<'_> {
         filter: Filter,
         max: usize,
         most: usize,
+        recent: Option<Timestamp>,
         counts: impl Fn(&Event) -> bool,
     ) -> (Vec<Event>, bool, bool) {
+        let is_recent = |e: &Event| recent.is_some_and(|r| e.created_at >= r);
         let mut seen: HashSet<EventId> = HashSet::new();
         let mut out: Vec<Event> = Vec::new();
         let limit = PAGE_LIMIT.min(max.max(1));
@@ -1309,18 +1330,26 @@ impl RelayPass<'_> {
             if !finished {
                 return (out, false, false);
             }
-            if out.len() >= most || out.iter().filter(|e| counts(e)).count() >= max {
+            let past_recent = recent.is_none_or(|r| oldest.is_some_and(|t| t < r));
+            if past_recent && (out.len() >= most || out.iter().filter(|e| counts(e)).count() >= max)
+            {
                 out.sort_by_key(|e| std::cmp::Reverse(e.created_at));
                 let mut counted = 0;
                 let enough = out.iter().position(|e| {
                     counted += usize::from(counts(e));
                     counted >= max
                 });
-                out.truncate(enough.map_or(most, |ix| most.min(ix + 1)));
+                let kept = enough.map_or(most, |ix| most.min(ix + 1));
+                let recent = out.iter().filter(|e| is_recent(e)).count();
+                out.truncate(kept.max(recent));
                 return (out, true, true);
             }
             if returned < PAGE_CHECK.min(limit) {
                 return (out, true, false);
+            }
+            if !past_recent {
+                // A busy group: there is more to come than `max`.
+                page = page.limit(PAGE_LIMIT);
             }
             let until = match (oldest, page.until) {
                 // `until` includes its second, since the page may have been

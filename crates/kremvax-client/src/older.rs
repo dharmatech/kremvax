@@ -1,7 +1,7 @@
 //! Older threads: going further back in a group.
 //!
-//! The first sync of a group takes the newest threads each relay has, and
-//! stops at a number of them ([`SyncOptions::threads_at_once`]), however old
+//! The first sync of a group takes all recent threads each relay has, and at
+//! least a number of them ([`SyncOptions::threads_at_once`]), however old
 //! they are. Here the user asks for the ones before those, as many again
 //! each time, until the relays have no more.
 //!
@@ -130,7 +130,7 @@ impl Kremvax {
                             None => None,
                         };
                         if from != Some(FROM_THE_START) {
-                            let new = pass.look_back(group, from, &known).await?;
+                            let new = pass.look_back(group, from, None, &known).await?;
                             pass.fetch_missing(new).await?;
                         }
                     }

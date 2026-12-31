@@ -408,7 +408,8 @@ async fn scan_query(pass: &mut RelayPass<'_>, query: &Query) -> Result<()> {
     let first_limit = match &query.first {
         FirstTime::Posts(limit) => *limit,
         FirstTime::ThreadsIn(group) => {
-            let new = pass.look_back(group, None, &HashSet::new()).await?;
+            let recent = position.is_none().then(|| pass.recent());
+            let new = pass.look_back(group, None, recent, &HashSet::new()).await?;
             return pass.fetch_missing(new).await;
         }
     };

@@ -635,11 +635,12 @@ as in section 5.2.
   tells of likes, until the user has been shown it. So older likes are
   not announced after an update, an import or a new relay. Both are kept
   locally, like read marks, and never published.
-- The first sync of a group has no position, and asks for a limited number
-  of threads, not for a period: a quiet group would otherwise look empty,
-  or lose its oldest threads without a word. Kremvax asks each relay for
-  the newest 100, however old.
-  - It counts threads. Replies in strict NIP-22 style come with them, so it
+- The first sync of a group has no position. Kremvax then asks each relay
+  for everything from the last 30 days, and for at least the newest 100
+  threads, however old. With a period alone, a quiet group would look empty,
+  or lose its oldest threads without a word. With a number alone, a flood of
+  new threads would push out what others wrote the same week.
+  - Beyond the 30 days, it counts threads. Replies in strict NIP-22 style come with them, so it
     stops at 500 posts too. The query has an `until`, 15 minutes from now,
     so that posts dated further ahead, which are dropped (section 5.1),
     don't use up the number.

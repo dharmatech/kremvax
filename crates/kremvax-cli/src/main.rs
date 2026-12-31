@@ -74,9 +74,10 @@ Reading (works offline):
                               List the threads in a group. --all also lists
                               the threads you muted. ✓ marks people you
                               trust, and ✓ via bob people you trust
-                              through bob. A new group starts with the
-                              newest 100 threads of each relay, and --older
-                              first fetches the 100 before those you have
+                              through bob. A new group starts with the last
+                              30 days, and at least the newest 100 threads
+                              of each relay. --older first fetches the 100
+                              before those you have
   show POST [--all] [--peek]  Show a thread and mark it read. --all also
                               shows the posts of people you muted. With
                               --peek, nothing is marked read

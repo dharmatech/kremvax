@@ -166,11 +166,12 @@ Until alpha.26, the first sync of a group looked back 30 days, and Browse 30
 or 90. Kremvax's first posts are from 2026-12-14, so from about 2027-01-13
 someone new would have missed the oldest threads, without a word.
 
-Now Kremvax goes by number:
+Now Kremvax goes by number as well:
 
-- **Following a group** asks each relay for its newest 100 threads, however
-  old. If there may be more, the thread list says so, and **Get more** or
-  `kremvax threads GROUP --older` fetches the next 100.
+- **Following a group** asks each relay for everything from the last 30 days,
+  and for at least its newest 100 threads, however old. If there may be more,
+  the thread list says so, and **Get more** or `kremvax threads GROUP
+  --older` fetches the next 100.
 - **Browse** takes the newest 2,000 posts for each question.
 - **Groups followed with an older version** are asked about in the same way
   once, with one extra question for each group and relay.
@@ -182,10 +183,13 @@ first one:
 |---|---|---|
 | 64 posts from the last 25 days | 34, 19, 128 | the same |
 | 1,000 posts from the last 25 days | 51, 248, 1,672 | the same |
-| 10,000 posts from the last 25 days | 223, 2,535, 16,435 | 97, 911, 5,772 |
+| 10,000 posts from the last 25 days | 223, 2,535, 16,435 | 230, 2,547, 16,535 |
 | 1,000 posts, all older than 40 days | 11, 2, 0.5: no posts | 51, 248, 1,672: all of them |
 
-So a busy group now costs a relay less, and a quiet one is no longer empty.
+So a quiet group is no longer empty, and a busy one costs a relay what it did.
+Stopping at 100 threads would cost a third in the third row (97, 911, 5,772).
+But then a flood of 700 threads, which is what `sample-bad-actors flood`
+makes, hid a question from the same day behind several rounds of **Get more**.
 Later syncs do list the older posts too, 165 bytes each like all others. That
 cost is [the one to end](#what-each-cost-grows-with) with option 2.
 
@@ -196,7 +200,8 @@ seen, in `sync_positions`, and how far back it has asked, in `reached`. The
 second stands on its own, so a combined question can keep it as it is:
 
 - One position can serve all groups. A new group first gets its own look
-  back, from now to its 100th thread, and then joins the others.
+  back, from now to 30 days ago or its 100th thread, and then joins the
+  others.
 - That leaves no gap, as long as the look back starts from now and the
   combined position is never later than that.
 - **Get more** never moves a position, and the everyday sync never moves how
@@ -208,8 +213,8 @@ second stands on its own, so a combined question can keep it as it is:
   a new reader doesn't see an older one that still gets replies until they
   ask for more. Asking for the newest replies in the group by its `t` tag
   would find it.
-- **A flood.** A hundred threads by a spammer fill the first answer, and the
-  others come with **Get more**. For likes, Kremvax then asks again for those
+- **A flood more than 30 days old.** A hundred threads by a spammer fill an
+  answer to **Get more**, and the others come with the next. For likes, Kremvax then asks again for those
   of the people you trust, and could do the same for threads.
 - **Replies to you** still look back 30 days on a new computer. Those in
   groups you follow come with the threads.

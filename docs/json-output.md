@@ -269,12 +269,12 @@ started by someone the user doesn't know with nothing else to show;
 they come last. `--all` makes no difference to the JSON. `subscribed`
 is false for a group the user is only looking into.
 
-A group starts with the newest 100 threads of each relay. `may_have_older`
-says that a relay may have older ones, and `--older` fetches the next 100
-before it lists them all. `older` is then `{ "threads": 20, "relays": [ … ]
-}`: how many arrived, and what each relay did, as in `sync`. When
-`may_have_older` is still true and `threads` is 0, look at the relays'
-`problems`. If no relay could be reached, that is an error, as for `sync`.
+A group starts with all threads of the last 30 days, and at least the
+newest 100 of each relay. `may_have_older` says that a relay may have older
+ones, and `--older` fetches the next 100 before it lists them all. `older` is
+then `{ "threads": 20, "relays": [ … ] }`: how many arrived, and what each
+relay did, as in `sync`. When `may_have_older` is still true and `threads` is
+0, look at the relays' `problems`. If no relay could be reached, that is an error, as for `sync`.
 
 ### `replies`
 
