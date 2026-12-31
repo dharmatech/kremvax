@@ -150,7 +150,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.26", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads"] }
+{ "version": "0.1.0-alpha.27", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -170,8 +170,8 @@ of their own:
 | `excerpts` | 0.1.0-alpha.21 | `excerpt` and `new_subject` in each post of `show` |
 | `mentionable` | 0.1.0-alpha.21 | the `mentionable` command |
 | `new_posts` | 0.1.0-alpha.21 | `new_posts` in `sync` |
-| `traffic` | not released yet | the `traffic` command, and `--traffic` on `sync` and `browse --scan` |
-| `older_threads` | not released yet | `may_have_older` and `older` in `threads`, and `threads --older` |
+| `traffic` | 0.1.0-alpha.27 | the `traffic` command, and `--traffic` on `sync` and `browse --scan` |
+| `older_threads` | 0.1.0-alpha.27 | `may_have_older` and `older` in `threads`, and `threads --older` |
 
 ### `groups`
 
