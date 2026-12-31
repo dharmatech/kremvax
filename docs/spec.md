@@ -102,8 +102,8 @@ user doesn't subscribe to. Kremvax calls this a *scan*:
 - No query lists every top-level name. To scan everything, a client asks
   for every post rooted at a hashtag (`"#K": ["#"]`): every thread, from
   any client, and replies in strict NIP-22 style. That query has no
-  natural bound, so a client SHOULD limit it; Kremvax looks back 30 days
-  and takes at most 2,000 posts from each relay. Kremvax replies don't
+  natural bound, so a client SHOULD limit it; Kremvax takes at most 2,000
+  posts from each relay, the newest, however old. Kremvax replies don't
   match it (their `K` is `1111`), so Kremvax then scans each top-level
   name with Kremvax posts in the groups under it.
 - What a scan fetches is classified (section 5.2) and stored like synced
@@ -619,6 +619,9 @@ as in section 5.2.
   - A thread the relay has not been asked about before, such as one first
     seen on another relay, is asked about from its own `created_at`
     minus 10 minutes, so older replies held by that relay are not missed.
+    If the relay hangs up, refuses with `rate-limited` or runs out of time
+    before it has answered about the thread's likes and deletion requests
+    as well, it is asked about the thread in the same way next time.
 - Relays cap how many events one request returns, and do not always say
   how many; some answer a `limit` above their cap with far fewer events.
   Kremvax asks for at most 500 events per request. When a response holds
@@ -632,10 +635,32 @@ as in section 5.2.
   tells of likes, until the user has been shown it. So older likes are
   not announced after an update, an import or a new relay. Both are kept
   locally, like read marks, and never published.
-- The first sync of a group asks for a limited recent window: Kremvax uses
-  the last 30 days, as it does the first time it asks for replies to the
-  user. The first scan of a prefix looks back 90 days, and
-  the scan of everything 30 days (section 3.3).
+- The first sync of a group has no position, and asks for a limited number
+  of threads, not for a period: a quiet group would otherwise look empty,
+  or lose its oldest threads without a word. Kremvax asks each relay for
+  the newest 100, however old.
+  - It counts threads. Replies in strict NIP-22 style come with them, so it
+    stops at 500 posts too. The query has an `until`, 15 minutes from now,
+    so that posts dated further ahead, which are dropped (section 5.1),
+    don't use up the number.
+  - For each relay and group, the client remembers how far back it has
+    asked: to the oldest thread it took, or to the start, when the relay
+    had no more. Like a position, this changes only when the relay finished
+    answering.
+  - While a relay hasn't been asked back to the start, the client says that
+    there may be older threads, and offers to fetch them: the 100 before
+    those, not counting threads it already has, with their replies, likes
+    and deletion requests. Positions don't move then, since nothing else
+    new in the group was asked for.
+  - Kremvax until 0.1.0-alpha.26 looked back 30 days instead, and didn't
+    remember how far. A group synced with one of those is asked about once
+    more in this way, along with what is new.
+- The first scan of a prefix takes the newest 2,000 posts from each relay, as
+  the scan of everything does (section 3.3), and for the threads in the
+  group of that name as many as a first sync would. Later scans of a prefix
+  take all that is new.
+- The first time it asks for replies to the user, Kremvax looks back 30
+  days.
 - The client never discards its user's own posts, or threads its user took
   part in. A retention policy for everything else comes in a later phase.
 

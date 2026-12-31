@@ -153,6 +153,10 @@ pub struct Workspace {
     threads: Vec<ThreadSummary>,
     /// What the thread list shows, worked out from `threads`.
     thread_rows: Vec<ThreadRow>,
+    /// A relay may have older threads of the selected group.
+    may_have_older: bool,
+    /// The group whose older threads are being fetched.
+    fetching_older: Option<GroupName>,
     /// The muted threads are listed too.
     show_muted: bool,
     /// The threads the reading mode moves to the end are listed too.
@@ -252,6 +256,8 @@ enum ThreadRow {
     /// The line that shows or hides the threads started by people the user
     /// doesn't know, with their number.
     Unknown(usize),
+    /// The line that offers to fetch older threads.
+    Older,
 }
 
 /// What the right-hand column shows.
@@ -548,6 +554,8 @@ impl Workspace {
             group: None,
             threads: Vec::new(),
             thread_rows: Vec::new(),
+            may_have_older: false,
+            fetching_older: None,
             show_muted: false,
             show_unknown: false,
             unknown_column: false,
@@ -807,6 +815,7 @@ impl Workspace {
             self.group = Some(group);
             self.show_muted = false;
             self.show_unknown = false;
+            self.may_have_older = false;
             self.set_threads(Vec::new());
             self.thread_scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
@@ -912,13 +921,18 @@ impl Workspace {
         };
         self.tasks.threads = Some(self.backend.run(
             cx,
-            move |k| async move { (k.threads(&group).await, group) },
+            move |k| async move {
+                let threads = k.threads(&group).await;
+                let older = k.may_have_older(&group);
+                (threads.and_then(|t| Ok((t, older?))), group)
+            },
             |this, (result, group), cx| {
                 if this.group.as_ref() != Some(&group) {
                     return;
                 }
                 match result {
-                    Ok(threads) => {
+                    Ok((threads, older)) => {
+                        this.may_have_older = older;
                         this.set_threads(threads);
                         cx.notify();
                     }
@@ -930,7 +944,8 @@ impl Workspace {
 
     /// Show `threads` in the thread list: the others first, then a line
     /// for those started by people the reader doesn't know, then a line
-    /// for the muted ones, each followed by its threads if asked for.
+    /// for the muted ones, each followed by its threads if asked for. Last,
+    /// in a group whose relays may have older ones, a line that says so.
     fn set_threads(&mut self, threads: Vec<ThreadSummary>) {
         self.threads = threads;
         self.unknown_column = self.threads.iter().any(|t| t.unknown > 0);
@@ -954,6 +969,48 @@ impl Workspace {
                     .extend(muted.into_iter().map(ThreadRow::Thread));
             }
         }
+        if self.showing == Showing::Group && self.may_have_older {
+            self.thread_rows.push(ThreadRow::Older);
+        }
+    }
+
+    /// Fetch older threads of the selected group. One group at a time.
+    fn get_older_threads(&mut self, cx: &mut Context<Self>) {
+        let Some(group) = self.group.clone() else {
+            return;
+        };
+        if self.fetching_older.is_some() {
+            return;
+        }
+        self.fetching_older = Some(group.clone());
+        self.notice = None;
+        cx.notify();
+        let task = self.backend.run(
+            cx,
+            move |k| async move { k.older_threads(&group).await },
+            |this, result, cx| {
+                this.fetching_older = None;
+                match result {
+                    Ok(report) => {
+                        this.notice = ui::older_notice(&report).map(|text| Notice {
+                            text,
+                            tone: if report.unanswered().next().is_some() {
+                                Tone::Warning
+                            } else {
+                                Tone::Info
+                            },
+                            button: None,
+                        });
+                        this.refresh_groups(cx);
+                        this.refresh_browse(cx);
+                        this.refresh_threads(cx);
+                    }
+                    Err(e) => this.report(e, cx),
+                }
+                cx.notify();
+            },
+        );
+        task.detach();
     }
 
     fn toggle_muted_threads(&mut self, cx: &mut Context<Self>) {
@@ -2562,7 +2619,7 @@ impl Workspace {
             .child(div().w(px(120.)).child("From"))
             .child(div().w(px(replies_width)).text_right().child("Replies"))
             .child(div().w(px(80.)).text_right().child("Latest"));
-        let body = if self.threads.is_empty() {
+        let body = if self.thread_rows.is_empty() {
             div().p_3().child(ui::hint(empty, cx)).into_any_element()
         } else {
             uniform_list(
@@ -3048,6 +3105,43 @@ impl Workspace {
                         "Show"
                     }))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_muted_threads(cx)))
+                    .into_any_element();
+            }
+            ThreadRow::Older => {
+                let fetching = self.fetching_older.is_some();
+                let here = self.fetching_older == self.group;
+                return h_flex()
+                    .id(("thread", ix))
+                    .w_full()
+                    .h(px(THREAD_ROW))
+                    .px_3()
+                    .gap_2()
+                    .items_center()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().w(px(10.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(if fetching && here {
+                                "Asking your relays for older threads…"
+                            } else {
+                                "There may be older threads."
+                            }),
+                    )
+                    .child(
+                        Button::new("older-threads")
+                            .xsmall()
+                            .label("Get more")
+                            .tooltip("Fetch the next 100 threads from each of your relays")
+                            .loading(fetching && here)
+                            .disabled(fetching)
+                            .on_click(cx.listener(|this, _, _, cx| this.get_older_threads(cx))),
+                    )
                     .into_any_element();
             }
         };
@@ -4329,13 +4423,16 @@ mod tests {
         AnyWindowHandle, AppContext as _, Context, Entity, MouseButton, MouseDownEvent,
         MouseMoveEvent, MouseUpEvent, PlatformInput, TestAppContext, Window, point, px,
     };
-    use kremvax_client::nostr_sdk::prelude::MockRelay;
+    use kremvax_client::kremvax_core::thread;
+    use kremvax_client::nostr_sdk::prelude::{FinalizeEvent, Keys, MockRelay, Timestamp};
     use kremvax_client::{
         Downloaded, EventId, Fetched, GroupName, Kremvax, Paths, ReadingMode, ThreadLayout, text,
     };
     use tempfile::TempDir;
 
-    use super::{NAME_LINE, Notice, NoticeButton, OpenThread, Workspace};
+    use super::{
+        NAME_LINE, Notice, NoticeButton, OpenThread, ScrollStrategy, ThreadRow, Workspace,
+    };
     use crate::backend::{Backend, runtime};
 
     /// The third post of the thread, which quotes a quote.
@@ -4766,6 +4863,55 @@ mod tests {
         screen.press("alt-left");
         assert_eq!(screen.opened(), Some(links));
         screen.wait_until(|s| s.markdown(links).contains("[↗ Continuations · "));
+    }
+
+    /// The thread list ends with a line that offers older threads, for as
+    /// long as there may be some.
+    #[gpui_kit::test]
+    fn the_thread_list_offers_older_threads(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let group = GroupName::parse("comp.lang.scheme").unwrap();
+        runtime().block_on(async {
+            let keys = Keys::generate();
+            let now = Timestamp::now().as_secs();
+            for day in 1..=130 {
+                let post = thread(&group, &format!("Day {day}"), "x")
+                    .custom_created_at(Timestamp::from(now - day * 24 * 60 * 60));
+                let post = post.finalize(&keys).unwrap();
+                screen._relay.add_event(post).await.unwrap();
+            }
+            let you = screen.backend.kremvax();
+            you.subscribe(&group).unwrap();
+            you.sync().await.unwrap();
+        });
+        // How many threads it lists, and whether it offers more.
+        let listed = |s: &mut Screen| {
+            s.workspace.read_with(s.cx, |this, _| {
+                let offers = matches!(this.thread_rows.last(), Some(ThreadRow::Older));
+                (this.threads.len(), offers)
+            })
+        };
+        let scheme = group.clone();
+        screen.update(|this, _, cx| this.refresh_groups(cx));
+        screen.wait_until(|s| s.workspace.read_with(s.cx, |this, _| this.groups.len()) == 2);
+        screen.update(|this, _, cx| this.select_group(scheme, cx));
+        screen.wait_until(|s| listed(s) == (100, true));
+
+        // Another group has no more, and isn't offered any.
+        let lisp = GroupName::parse("comp.lang.lisp").unwrap();
+        screen.update(|this, _, cx| this.select_group(lisp, cx));
+        screen.wait_until(|s| listed(s) == (1, false));
+
+        screen.update(|this, _, cx| this.select_group(group, cx));
+        screen.wait_until(|s| listed(s) == (100, true));
+        screen.update(|this, _, _| {
+            this.thread_scroll
+                .scroll_to_item(this.thread_rows.len() - 1, ScrollStrategy::Bottom)
+        });
+        screen.update(|_, _, _| {});
+        screen.click("older-threads");
+        screen.wait_until(|s| listed(s) == (130, false));
+        assert_eq!(screen.notice(), None);
     }
 
     #[gpui_kit::test]

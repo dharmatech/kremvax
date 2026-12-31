@@ -36,6 +36,17 @@ pub struct OlderReport {
     pub took: Took,
 }
 
+impl OlderReport {
+    /// The relays that could not be reached or didn't answer in full, so
+    /// that what they have isn't known.
+    pub fn unanswered(&self) -> impl Iterator<Item = &RelayUrl> {
+        self.relays
+            .iter()
+            .filter(|r| !r.connected || !r.problems.is_empty())
+            .map(|r| &r.url)
+    }
+}
+
 impl Kremvax {
     /// Whether a relay may have threads in `group` that are older than those
     /// it was asked for. False for a group no relay was asked about yet, such

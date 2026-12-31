@@ -51,6 +51,12 @@ circle the people you don't.
 Threads you muted, or started by someone you muted, wait behind a line
 at the end that shows them.
 
+A group starts with the newest 100 threads each of your relays has, however
+old they are. If there may be more, the list ends with **There may be older
+threads**, and **Get more** fetches the next 100. They count as unread, like
+any post you haven't seen. Once your relays have no more, the line goes
+away.
+
 Above the list, **People you don't know: Show, Collapse, Hide** is the
 reading mode. Collapse folds each run of posts by people you don't know
 into one line with **Show**; Hide leaves them out, and the thread's

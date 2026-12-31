@@ -58,7 +58,7 @@ additions.
 | Startup check | `kremvax version --json`, then `whoami` |
 | Groups you follow, with unread counts | `groups` |
 | Browse the hierarchy | `browse [PREFIX] [--scan]` |
-| Thread list | `threads GROUP` |
+| Thread list | `threads GROUP`, or `threads GROUP --older` to fetch older ones first |
 | Replies to you, in any group | `replies` |
 | Your posts that people like, in any group | `likes`, or `likes --peek` for the number of new ones |
 | A thread (marks it read) | `show POST`, or `show POST --peek`, then `mark-read POST...` for each post as it is read |
@@ -150,7 +150,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.26", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic"] }
+{ "version": "0.1.0-alpha.26", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -171,6 +171,7 @@ of their own:
 | `mentionable` | 0.1.0-alpha.21 | the `mentionable` command |
 | `new_posts` | 0.1.0-alpha.21 | `new_posts` in `sync` |
 | `traffic` | not released yet | the `traffic` command, and `--traffic` on `sync` and `browse --scan` |
+| `older_threads` | not released yet | `may_have_older` and `older` in `threads`, and `threads --older` |
 
 ### `groups`
 
@@ -255,7 +256,9 @@ and stays so that nothing that reads it breaks (section 5). With
       "muted": null,
       "hidden": false
     }
-  ]
+  ],
+  "may_have_older": true,
+  "older": null
 }
 ```
 
@@ -265,6 +268,13 @@ Every thread is listed, in the order the text lists them. `muted` is
 started by someone the user doesn't know with nothing else to show;
 they come last. `--all` makes no difference to the JSON. `subscribed`
 is false for a group the user is only looking into.
+
+A group starts with the newest 100 threads of each relay. `may_have_older`
+says that a relay may have older ones, and `--older` fetches the next 100
+before it lists them all. `older` is then `{ "threads": 20, "relays": [ … ]
+}`: how many arrived, and what each relay did, as in `sync`. When
+`may_have_older` is still true and `threads` is 0, look at the relays'
+`problems`. If no relay could be reached, that is an error, as for `sync`.
 
 ### `replies`
 
@@ -755,7 +765,7 @@ kinds carry fields of their own:
 | `not_a_person` | Not a key, a post, or a known name | `input` |
 | `several_people` | A name more than one person uses | `name`, `npubs` |
 | `no_relays` | `sync` with no relays | |
-| `unreached` | `sync` or `browse --scan` reached no relay | `relays`, as in `sync` |
+| `unreached` | `sync`, `browse --scan` or `threads --older` reached no relay | `relays`, as in `sync` |
 | `draft` | A draft that can't be posted, or `post` with a top-level name such as `emacs`, where new threads don't go | |
 | `sync_first` | A change to the profile or trust list before they were fetched (after an import) | |
 | `relay` | Talking to relays failed | |
