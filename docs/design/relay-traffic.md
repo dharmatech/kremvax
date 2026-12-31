@@ -113,6 +113,43 @@ happening.
 Not needed: asking about groups in turns, a few each time. One question can
 name hundreds of groups.
 
+## Further out: our own conventions, and our own relay
+
+The options above use Nostr and its relays as they are, and come first. If
+they aren't enough, there is more to gain in steps, each asking more of
+others than the last:
+
+1. **Better tags, on any relay.** Likes and deletion requests name a post,
+   but not its group. If Kremvax tagged them with the group and the names
+   above it, as it does posts, then one short question, "anything new under
+   `comp`?", would bring posts, likes and deletions together. Relays need no
+   change, and clients ignore tags they don't know. Events can't be changed
+   once published, so older likes would stay as they are.
+2. **A relay for Kremvax, with ordinary software.** It holds only Kremvax's
+   events, keeps them for good, and has negentropy on. There, "do we have
+   the same?" has a useful answer, since nothing else is in the way.
+3. **Something new between Kremvax and its relays.** Usenet's servers had
+   good answers to the same questions:
+   - *A number for each event, in the order it arrived.* "Anything after
+     4,812?" is exact and tiny, and misses nothing that came late.
+   - *Headers without bodies,* to list a large group quickly.
+   - *A summary of all groups* for Browse, instead of a scan.
+
+What must hold for 2 and 3:
+
+- **Optional.** Kremvax works on any Nostr relay, and is only faster on
+  one that offers more. The relay says so in its info page.
+- **Ordinary events.** Posts stay plain Nostr events, so they can be copied
+  anywhere and read by other clients.
+- **Not the only one.** Anyone can run such a relay. If everyone needed
+  ours, we would have a central server again.
+- **Shared.** What helps others too is proposed as a NIP.
+
+When: after 1 to 3 of the list above, and when the numbers show what still
+costs too much. A combined question that stays open may leave little to
+gain while nothing is happening. Coming back after weeks away, and Browse
+with thousands of groups, are likelier to need more.
+
 ## How to measure
 
 - `spikes/relay-proxy.py` counts the questions of each kind between
