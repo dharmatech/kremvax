@@ -31,10 +31,19 @@
 //! groups they subscribe to costs no query here.
 //!
 //! `T` is the newest `created_at` seen from that relay for that filter,
-//! minus 10 minutes for clock drift. The first sync of a group, and the
-//! first ask for replies to the user, look back 30 days. A thread the
-//! relay has never been asked about (for example, one first seen on
-//! another relay) is asked about from its own `created_at`, so older
+//! minus 10 minutes for clock drift. The first ask for replies to the user
+//! looks back 30 days.
+//!
+//! The first sync of a group has no `T`. It asks for the newest
+//! [`THREADS_AT_ONCE`] threads, however old: a quiet group comes whole, and
+//! a busy one stops there. Kremvax remembers how far back each relay has
+//! been asked ([`State::reached`](crate::state::State::reached)), so the
+//! user can ask for the next ones ([`Kremvax::older_threads`]). A group
+//! followed with a Kremvax that didn't, and looked back 30 days instead, is
+//! asked about in the same way, once.
+//!
+//! A thread the relay has never been asked about (for example, one first
+//! seen on another relay) is asked about from its own `created_at`, so older
 //! replies on this relay are not missed.
 //!
 //! Positions only move when the relay answered completely (sent EOSE before
@@ -71,6 +80,7 @@ use nostr_sdk::prelude::*;
 use crate::error::{Error, Result};
 use crate::explore::keeps;
 use crate::replies::root_of;
+use crate::state::FROM_THE_START;
 use crate::store::{
     CHUNK, deletions_filter, group_filter, profiles_filter, reactions_filter, replies_filter,
     tagged_filter,
@@ -96,6 +106,12 @@ pub const PAGE_CHECK: usize = 20;
 /// [`SyncOptions::max_reactions`], unless set: more than people make
 /// between syncs, and little enough to fetch when it is a flood.
 pub const MAX_REACTIONS: usize = 2_000;
+/// [`SyncOptions::threads_at_once`], unless set.
+pub const THREADS_AT_ONCE: usize = 100;
+/// Most posts taken from one relay while looking for that many threads.
+/// Replies in strict NIP-22 style come with them, and in places other
+/// clients use there may be many.
+const POSTS_AT_ONCE: usize = 500;
 /// Most events taken in answer to one request, whatever its `limit`:
 /// nostr-sdk's own default.
 const MAX_ANSWER: usize = 10_000;
@@ -108,7 +124,11 @@ pub struct SyncOptions {
     /// How long to wait for relays to connect, answer a query, or accept
     /// a post.
     pub timeout: Duration,
-    /// How far back the first sync of a group looks.
+    /// The most threads of a group to take from one relay when it is first
+    /// asked about the group, and each time the user asks for older ones.
+    /// The newest come first.
+    pub threads_at_once: usize,
+    /// How far back the first ask for replies to the user looks.
     pub first_window: Duration,
     /// The most reactions to take from one relay for up to 200 posts, not
     /// counting those of the user and the people they trust.
@@ -125,6 +145,7 @@ impl Default for SyncOptions {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(10),
+            threads_at_once: THREADS_AT_ONCE,
             first_window: Duration::from_secs(30 * 24 * 60 * 60),
             max_reactions: MAX_REACTIONS,
             ask_again_after: Duration::from_secs(24 * 60 * 60),
@@ -216,6 +237,9 @@ pub struct RelayReport {
     /// The relay hung up or asked Kremvax to slow down, so it was asked
     /// nothing more. The reason is in `problems`.
     pub cut_short: bool,
+    /// Questions whose answer was cut off, or didn't come in time, so that
+    /// asking again may bring it. Not those the relay refused.
+    pub interrupted: usize,
     /// A scan of every group stopped at its limit, leaving older posts out.
     pub capped: bool,
     /// What went by: questions, answers and posts sent, in bytes and time.
@@ -234,6 +258,7 @@ impl RelayReport {
             invalid: 0,
             problems: Vec::new(),
             cut_short: false,
+            interrupted: 0,
             capped: false,
             traffic: Traffic::default(),
         }
@@ -786,6 +811,16 @@ pub(crate) fn back(t: Timestamp, secs: u64) -> Timestamp {
     Timestamp::from(t.as_secs().saturating_sub(secs))
 }
 
+/// The latest `created_at` Kremvax takes (spec section 5.1).
+pub(crate) fn latest_allowed() -> Timestamp {
+    Timestamp::from(Timestamp::now().as_secs() + MAX_FUTURE_SECS)
+}
+
+/// The position key for the threads in `group`.
+pub(crate) fn threads_key(group: &GroupName) -> String {
+    format!("threads {}", group.identifier())
+}
+
 /// Split `(id, since)` pairs into filters of at most `size` ids. Ids with
 /// similar `since` values go together, and each chunk asks from the
 /// earliest `since` in it. An id listed twice keeps its earliest `since`.
@@ -862,14 +897,79 @@ impl RelayPass<'_> {
 
     async fn sync_group(&mut self, group: &GroupName, asked: &HashSet<EventId>) -> Result<()> {
         let state = &self.kremvax.state;
+        let key = threads_key(group);
+
+        // 1. New threads, and the first time, those from before.
+        let mut new = Vec::new();
+        let first = state.position(self.url, &key)?.is_none();
+        if !first {
+            new.extend(self.fetch_new(&key, group_filter(group)).await?);
+        }
+        if first || state.reached(self.url, &key)?.is_none() {
+            new.extend(self.look_back(group, None, &HashSet::new()).await?);
+        }
+        self.fetch_missing(new).await?;
+        self.fetch_about(group, asked, false).await
+    }
+
+    /// Ask for the newest threads in `group`, or for the newest up to
+    /// `from`, where this relay was left off the last time: as many as
+    /// [`SyncOptions::threads_at_once`], not counting those in `known`. Note
+    /// how far back that is, if the relay answered in full. Returns the
+    /// events stored for the first time.
+    pub(crate) async fn look_back(
+        &mut self,
+        group: &GroupName,
+        from: Option<Timestamp>,
+        known: &HashSet<EventId>,
+    ) -> Result<Vec<Event>> {
+        let state = &self.kremvax.state;
+        let key = threads_key(group);
+        // With `until`, so that posts dated far ahead, which are dropped,
+        // can't take the places of the others.
+        let filter = group_filter(group).until(from.unwrap_or_else(latest_allowed));
+        let counts =
+            |e: &Event| matches!(classify(e), Some(Post::Thread { .. })) && !known.contains(&e.id);
+        let (events, complete, capped) = self
+            .fetch_counting(filter, self.opts.threads_at_once, POSTS_AT_ONCE, counts)
+            .await;
+        let oldest = events.iter().map(|e| e.created_at).min();
+        let got = self.accept(events).await?;
+        if complete {
+            // Only the first time: later, there may be newer posts than
+            // these that weren't asked for yet.
+            if let (None, Some(newest)) = (state.position(self.url, &key)?, got.newest) {
+                state.advance_position(self.url, &key, newest)?;
+            }
+            let reached = match oldest.filter(|_| capped) {
+                None => FROM_THE_START,
+                // All of them from one second, asked for before: step past
+                // it, as `fetch_counting` does.
+                Some(t) if from == Some(t) => back(t, 1),
+                Some(t) => t,
+            };
+            state.set_reached(self.url, &key, reached)?;
+        }
+        Ok(got.new_events)
+    }
+
+    /// Ask for replies to the threads in `group` stored locally, and for
+    /// reactions to and deletion requests for all its posts. `asked` are the
+    /// threads this relay was asked about before.
+    ///
+    /// With `only_unasked`, leave out those: for older threads that have
+    /// just arrived. Positions don't move then, since what else is new in
+    /// the group wasn't asked for.
+    pub(crate) async fn fetch_about(
+        &mut self,
+        group: &GroupName,
+        asked: &HashSet<EventId>,
+        only_unasked: bool,
+    ) -> Result<()> {
+        let state = &self.kremvax.state;
         let store = &self.kremvax.store;
         let id = group.identifier();
-
-        // 1. New threads.
-        let new = self
-            .fetch_new(&format!("threads {id}"), group_filter(group))
-            .await?;
-        self.fetch_missing(new).await?;
+        let interrupted = self.report.interrupted;
 
         // 2. Replies to every thread in the group stored locally.
         let threads: Vec<Event> = store
@@ -877,6 +977,7 @@ impl RelayPass<'_> {
             .await?
             .into_iter()
             .filter(|e| matches!(classify(e), Some(Post::Thread { group: g }) if &g == group))
+            .filter(|e| !(only_unasked && asked.contains(&e.id)))
             .collect();
         let thread_ids: Vec<EventId> = threads.iter().map(|t| t.id).collect();
         let key = format!("replies {id}");
@@ -888,12 +989,10 @@ impl RelayPass<'_> {
         let items = threads
             .iter()
             .map(|t| (t.id, since_for(&t.id, t.created_at)));
-        let (complete, newest, new_events) = self.fetch_chunks(items, replies_filter).await?;
-        if complete {
-            if let Some(newest) = newest {
-                state.advance_position(self.url, &key, newest)?;
-            }
-            state.add_relay_threads(self.url, &thread_ids)?;
+        let (replies_complete, newest, new_events) =
+            self.fetch_chunks(items, replies_filter).await?;
+        if let (true, false, Some(newest)) = (replies_complete, only_unasked, newest) {
+            state.advance_position(self.url, &key, newest)?;
         }
         self.fetch_missing(new_events).await?;
 
@@ -913,7 +1012,8 @@ impl RelayPass<'_> {
                 .group_events(group)
                 .await?
                 .into_iter()
-                .filter(|e| matches!(classify(e), Some(Post::LooseReply { .. }))),
+                .filter(|e| matches!(classify(e), Some(Post::LooseReply { .. })))
+                .filter(|e| !only_unasked || self.found.posts.contains(&e.id)),
         );
         // Ask about posts in threads this relay was asked about before from
         // the position on, and about the rest from when they were written.
@@ -937,7 +1037,7 @@ impl RelayPass<'_> {
         let items = since_position(state.position(self.url, &key)?);
         let place = format!("in {group}");
         let (complete, newest) = self.fetch_reactions(&place, items).await?;
-        if let (true, Some(newest)) = (complete, newest) {
+        if let (true, false, Some(newest)) = (complete, only_unasked, newest) {
             state.advance_position(self.url, &key, newest)?;
         }
 
@@ -950,8 +1050,15 @@ impl RelayPass<'_> {
         let reactions = self.reactions_to_check(&wanted).await?;
         let items = since_position(state.position(self.url, &key)?).chain(reactions);
         let (complete, newest, _) = self.fetch_chunks(items, deletions_filter).await?;
-        if let (true, Some(newest)) = (complete, newest) {
+        if let (true, false, Some(newest)) = (complete, only_unasked, newest) {
             state.advance_position(self.url, &key, newest)?;
+        }
+
+        // From now on, only what is new in these threads is asked for. Not
+        // if any answer was cut off: a thread may have older likes that
+        // didn't arrive, and the group's position for likes is past them.
+        if replies_complete && self.report.interrupted == interrupted {
+            state.add_relay_threads(self.url, &thread_ids)?;
         }
         Ok(())
     }
@@ -1177,9 +1284,23 @@ impl RelayPass<'_> {
         filter: Filter,
         max: usize,
     ) -> (Vec<Event>, bool, bool) {
+        self.fetch_counting(filter, max, max, |_| true).await
+    }
+
+    /// [`RelayPass::fetch`], stopping once `max` events that count have
+    /// arrived, or `most` in all, and keeping the newest up to there. Also
+    /// returns whether it stopped there.
+    async fn fetch_counting(
+        &mut self,
+        filter: Filter,
+        max: usize,
+        most: usize,
+        counts: impl Fn(&Event) -> bool,
+    ) -> (Vec<Event>, bool, bool) {
         let mut seen: HashSet<EventId> = HashSet::new();
         let mut out: Vec<Event> = Vec::new();
-        let mut page = filter.limit(PAGE_LIMIT.min(max.max(1)));
+        let limit = PAGE_LIMIT.min(max.max(1));
+        let mut page = filter.limit(limit);
         for _ in 0..MAX_PAGES {
             let (returned, events, finished) = self.request(&page).await;
             let oldest = events.iter().map(|e| e.created_at).min();
@@ -1188,12 +1309,17 @@ impl RelayPass<'_> {
             if !finished {
                 return (out, false, false);
             }
-            if out.len() >= max {
+            if out.len() >= most || out.iter().filter(|e| counts(e)).count() >= max {
                 out.sort_by_key(|e| std::cmp::Reverse(e.created_at));
-                out.truncate(max);
+                let mut counted = 0;
+                let enough = out.iter().position(|e| {
+                    counted += usize::from(counts(e));
+                    counted >= max
+                });
+                out.truncate(enough.map_or(most, |ix| most.min(ix + 1)));
                 return (out, true, true);
             }
-            if returned < PAGE_CHECK {
+            if returned < PAGE_CHECK.min(limit) {
                 return (out, true, false);
             }
             let until = match (oldest, page.until) {
@@ -1223,6 +1349,7 @@ impl RelayPass<'_> {
     /// push sync positions with events nobody asked for.
     async fn request(&mut self, filter: &Filter) -> (usize, Vec<Event>, bool) {
         if self.report.cut_short {
+            self.report.interrupted += 1;
             return (0, Vec::new(), false);
         }
         let question = Question::of(filter);
@@ -1230,6 +1357,7 @@ impl RelayPass<'_> {
         let (events, end) = match ask(self.client, self.url, filter, self.opts.timeout).await {
             Ok(answer) => answer,
             Err(e) => {
+                self.report.interrupted += 1;
                 self.report
                     .traffic
                     .asked(question, 0, false, started.elapsed());
@@ -1246,10 +1374,12 @@ impl RelayPass<'_> {
         match end {
             End::Complete => {}
             End::TimedOut => {
+                self.report.interrupted += 1;
                 self.problem("a query did not finish in time; it will be asked again".into());
             }
             End::Refused(why) => match why.strip_prefix("rate-limited:") {
                 Some(why) => {
+                    self.report.interrupted += 1;
                     self.report.cut_short = true;
                     self.problem(format!(
                         "asked Kremvax to slow down ({}); the rest will be asked for next time",
@@ -1265,6 +1395,7 @@ impl RelayPass<'_> {
                 }
             },
             End::HungUp { .. } => {
+                self.report.interrupted += 1;
                 self.report.cut_short = true;
                 self.problem(
                     "hung up before it was done; the rest will be asked for next time".into(),
@@ -1301,7 +1432,7 @@ impl RelayPass<'_> {
         events: Vec<Event>,
     ) -> Result<Accepted> {
         let now = Timestamp::now();
-        let latest_allowed = Timestamp::from(now.as_secs() + MAX_FUTURE_SECS);
+        let latest_allowed = latest_allowed();
         let mut got = Accepted::default();
         for event in events {
             if event.verify().is_err() || event.created_at > latest_allowed {

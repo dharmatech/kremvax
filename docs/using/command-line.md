@@ -52,6 +52,20 @@ under it. `kremvax browse comp` shows only the branch under `comp`, and
 `kremvax threads GROUP` shows a group's threads
 before you subscribe. Scanning only reads; it never sends your outbox.
 
+## Older threads
+
+The first sync of a group brings the newest 100 threads each of your relays
+has, however old they are. If there may be more, `kremvax threads` says so at
+the end, and `--older` gets the next 100, with their replies and likes, and
+then shows the list:
+
+```sh
+kremvax threads comp.lang.lisp --older
+```
+
+They count as unread, like any post you haven't seen. If a relay didn't
+answer, nothing is lost: run it again later.
+
 ## Replies and likes
 
 You don't need to subscribe to a group to hear back from it. Whatever

@@ -2,7 +2,8 @@
 """What syncs and scans take, for so many groups, posts and people.
 
 usage: measure-sync.py [--groups N] [--posts N] [--people N] [--trusted N]
-                       [--trust N] [--away DAYS] [--scan] [--check] [--fast]
+                       [--trust N] [--away DAYS] [--age DAYS] [--scan]
+                       [--check] [--fast]
        measure-sync.py --all [--jobs N] | --largest
 
 It starts a khatru relay on this computer, fills it with made-up posts, makes
@@ -13,6 +14,7 @@ nothing new. Everything is in a temporary folder, deleted at the end.
   --trusted N   the identity trusts N people
   --trust N     and each of them trusts N others (10)
   --away DAYS   also a sync after so many days without one
+  --age DAYS    the newest post is so many days old. They span 25 days
   --scan        also `browse --scan`, by an identity new to the relay, twice
   --check       count it a second time from outside, with relay-proxy.py, and
                 stop if the two differ
@@ -105,7 +107,7 @@ class Case:
         self.o = options
         self.relay_port = free_port()
         self.port = free_port() if options.check else self.relay_port
-        self.end = int(time.time())
+        self.end = int(time.time()) - options.age * 24 * 60 * 60
         self.env = dict(os.environ)
         self.env.pop("KREMVAX_HOME", None)
         self.relay = subprocess.Popen(
@@ -233,7 +235,7 @@ def measure(o):
 
 
 def options(**changes):
-    o = dict(groups=7, posts=1000, people=20, trusted=0, trust=10, away=0,
+    o = dict(groups=7, posts=1000, people=20, trusted=0, trust=10, away=0, age=0,
              scan=False, sync=True, check=False, fast=False)
     o.update(changes)
     o["people"] = max(o["people"], o["trusted"])
@@ -297,7 +299,7 @@ def show(what, t):
 def main():
     parser = argparse.ArgumentParser(usage=__doc__.strip())
     for name, value in [("groups", 7), ("posts", 1000), ("people", 20), ("trusted", 0),
-                        ("trust", 10), ("away", 0), ("jobs", 4)]:
+                        ("trust", 10), ("away", 0), ("age", 0), ("jobs", 4)]:
         parser.add_argument(f"--{name}", type=int, default=value)
     for name in ("scan", "check", "fast", "all", "largest"):
         parser.add_argument(f"--{name}", action="store_true")

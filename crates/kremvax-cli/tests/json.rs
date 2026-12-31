@@ -5,6 +5,8 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use kremvax_client::GroupName;
+use kremvax_client::kremvax_core::thread;
 use nostr_sdk::prelude::*;
 use serde_json::{Value, json};
 
@@ -725,4 +727,60 @@ async fn a_front_end_sees_what_kremvax_asks_of_relays() {
     assert_eq!(ok(&home, &["traffic", "clear"])["changed"], true);
     assert_eq!(ok(&home, &["traffic"])["relays"], json!([]));
     assert_eq!(err(&home, &["traffic", "sometimes"], 2)["kind"], "usage");
+}
+
+/// A group with more threads than come at first: `threads` says so, and
+/// `--older` fetches the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_front_end_asks_for_older_threads() {
+    let relay = start_relay().await;
+    let url = relay.url().await.to_string();
+    let author = Keys::generate();
+    let group = GroupName::parse("test.kremvax").unwrap();
+    let now = Timestamp::now().as_secs();
+    for day in 1..=120 {
+        let post = thread(&group, &format!("Day {day}"), "x")
+            .custom_created_at(Timestamp::from(now - day * 24 * 60 * 60));
+        let post = post.finalize(&author).unwrap();
+        relay.add_event(post).await.unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("alice");
+    ok(&home, &["init", "--relay", &url]);
+    let features = ok(&home, &["version"])["features"].clone();
+    assert!(
+        features
+            .as_array()
+            .unwrap()
+            .contains(&json!("older_threads"))
+    );
+    ok(&home, &["subscribe", "test.kremvax"]);
+    let count = |list: &Value| list["threads"].as_array().unwrap().len();
+    let hint = "There may be older threads. Get more with `kremvax threads test.kremvax --older`.";
+
+    let list = ok(&home, &["threads", "test.kremvax"]);
+    assert_eq!((count(&list), &list["may_have_older"]), (0, &json!(false)));
+    ok(&home, &["sync"]);
+    let list = ok(&home, &["threads", "test.kremvax"]);
+    assert_eq!((count(&list), &list["may_have_older"]), (100, &json!(true)));
+    assert_eq!(list["older"], Value::Null);
+    let shown = text(&home, &["threads", "test.kremvax"]);
+    assert!(shown.trim_end().ends_with(hint), "{shown}");
+
+    let list = ok(&home, &["threads", "test.kremvax", "--older"]);
+    assert_eq!(
+        (count(&list), &list["may_have_older"]),
+        (120, &json!(false))
+    );
+    assert_eq!(list["older"]["threads"], 20);
+    assert_eq!(list["older"]["relays"][0]["url"], url);
+    assert_eq!(list["older"]["relays"][0]["problems"], json!([]));
+    let shown = text(&home, &["threads", "test.kremvax", "--older"]);
+    let none = "Your relays have no older threads in test.kremvax.\n";
+    assert!(shown.starts_with(none), "{shown}");
+    assert!(!shown.contains(hint), "{shown}");
+
+    relay.shutdown();
+    let e = err(&home, &["threads", "test.kremvax", "--older"], 1);
+    assert_eq!(e["relays"][0]["connected"], false);
 }

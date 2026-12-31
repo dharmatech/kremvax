@@ -1,7 +1,8 @@
 # What Kremvax asks of relays
 
 Date: 2026-12-30. Status: measured, and Kremvax can now show its own
-traffic. None of the ideas to reduce it is decided or built yet.
+traffic. None of the ideas to reduce it is decided or built yet. [Older
+threads](#older-threads) are built.
 
 We want Kremvax to be a good guest on other people's relays, and to stay
 one as people follow more groups and keep more posts. This page has what a
@@ -133,7 +134,8 @@ happening.
    - It brings likes of other clients' comments too. How many is not known,
      and needs a look at a real relay.
    - Kremvax remembers a position per group, so that a new group can look
-     back 30 days. A combined question needs another way to do that.
+     back. A combined question can have one position for all of them:
+     [how](#what-it-means-for-one-combined-question).
 3. **Staying connected.** Ask once, and leave the question open. New posts
    arrive in seconds, and quiet relays are left in peace. The command-line
    tool would go on syncing as now.
@@ -148,16 +150,69 @@ happening.
    and a relay has likes and posts we don't want. "Anything since 15:40?"
    is as short, and every relay understands it. Primal's relay has
    negentropy switched off.
-6. **Older threads for new readers.** The first sync of a group looks back
-   30 days, and Browse 90. Kremvax's first posts are from 2026-12-14, so
-   from about 2027-01-13 someone who subscribes misses the oldest threads.
-   Not about traffic, but it is the same code as 2.
+6. **Older threads for new readers.** Done on 2026-12-30:
+   [below](#older-threads). Not about traffic, but it is the same code as
+   2.
 7. **Remembering who has what.** A sync sees which relay each post came
    from, and forgets it. Keeping it would answer most of "which of my
    relays have my posts?" for free.
 
 Not needed: asking about groups in turns, a few each time. One question can
 name hundreds of groups.
+
+## Older threads
+
+Until alpha.26, the first sync of a group looked back 30 days, and Browse 30
+or 90. Kremvax's first posts are from 2026-12-14, so from about 2027-01-13
+someone new would have missed the oldest threads, without a word.
+
+Now Kremvax goes by number:
+
+- **Following a group** asks each relay for its newest 100 threads, however
+  old. If there may be more, the thread list says so, and **Get more** or
+  `kremvax threads GROUP --older` fetches the next 100.
+- **Browse** takes the newest 2,000 posts for each question.
+- **Groups followed with an older version** are asked about in the same way
+  once, with one extra question for each group and relay.
+
+The everyday sync is the same as before, to the byte. What changes is the
+first one:
+
+| The first sync, 7 groups, one relay | Before: questions, KB up, KB down | Now |
+|---|---|---|
+| 64 posts from the last 25 days | 34, 19, 128 | the same |
+| 1,000 posts from the last 25 days | 51, 248, 1,672 | the same |
+| 10,000 posts from the last 25 days | 223, 2,535, 16,435 | 97, 911, 5,772 |
+| 1,000 posts, all older than 40 days | 11, 2, 0.5: no posts | 51, 248, 1,672: all of them |
+
+So a busy group now costs a relay less, and a quiet one is no longer empty.
+Later syncs do list the older posts too, 165 bytes each like all others. That
+cost is [the one to end](#what-each-cost-grows-with) with option 2.
+
+### What it means for one combined question
+
+Kremvax now remembers two things for each relay and group: the newest it has
+seen, in `sync_positions`, and how far back it has asked, in `reached`. The
+second stands on its own, so a combined question can keep it as it is:
+
+- One position can serve all groups. A new group first gets its own look
+  back, from now to its 100th thread, and then joins the others.
+- That leaves no gap, as long as the look back starts from now and the
+  combined position is never later than that.
+- **Get more** never moves a position, and the everyday sync never moves how
+  far back Kremvax has asked.
+
+### Left for later
+
+- **An old thread that comes alive.** In a group with more than 100 threads,
+  a new reader doesn't see an older one that still gets replies until they
+  ask for more. Asking for the newest replies in the group by its `t` tag
+  would find it.
+- **A flood.** A hundred threads by a spammer fill the first answer, and the
+  others come with **Get more**. For likes, Kremvax then asks again for those
+  of the people you trust, and could do the same for threads.
+- **Replies to you** still look back 30 days on a new computer. Those in
+  groups you follow come with the threads.
 
 ## Further out: our own conventions, and our own relay
 

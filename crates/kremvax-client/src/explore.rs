@@ -16,8 +16,8 @@
 //! Scanning everything has no prefix to ask for. It asks for every group
 //! rooted at a hashtag, `{"kinds":[1111], "#K":["#"], "since": T}`: every
 //! thread, from any client, and replies written in strict NIP-22 style.
-//! That has no natural bound, so it looks back 30 days and takes at most
-//! 2,000 posts from each relay. Kremvax replies point at their thread
+//! That has no natural bound, so it takes at most 2,000 posts from each
+//! relay, the newest. Kremvax replies point at their thread
 //! (`K` is `1111`), so they don't match; to count them, the scan then
 //! asks for everything under each top-level name with Kremvax posts under
 //! it.
@@ -30,10 +30,17 @@
 //!
 //! Positions are kept per relay and filter, as for sync: `t:comp` for the
 //! first query, `threads #comp` (shared with sync, since it is the same
-//! query) for the second, and `K:#` for the scan of everything. The first
-//! scan of a prefix looks back 90 days. As in sync, threads and parents
-//! that new replies point to are fetched by id, and the profiles of
-//! people who wrote new posts.
+//! query) for the second, and `K:#` for the scan of everything.
+//!
+//! The first time, there is no position. The scan then takes the newest
+//! 2,000 posts for the first query and for the third, however old, so that
+//! a group nobody has posted to for months is still found. The second goes
+//! as far as the first sync of a group does. As sync does, the scan notes
+//! how far back that was, and where an older Kremvax made the first scan,
+//! which looked back 90 or 30 days, it does this once more.
+//!
+//! As in sync, threads and parents that new replies point to are fetched by
+//! id, and the profiles of people who wrote new posts.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
@@ -44,8 +51,11 @@ use nostr_sdk::prelude::*;
 use crate::Kremvax;
 use crate::error::Result;
 use crate::reading::Reading;
+use crate::state::FROM_THE_START;
 use crate::store::group_filter;
-use crate::sync::{DRIFT_SECS, Found, RelayPass, RelayReport, SyncOptions, back};
+use crate::sync::{
+    DRIFT_SECS, Found, RelayPass, RelayReport, SyncOptions, back, latest_allowed, threads_key,
+};
 use crate::traffic::{Errand, Question, Took};
 use crate::view::BrowseList;
 
@@ -56,11 +66,10 @@ const DAY: u64 = 24 * 60 * 60;
 pub struct ScanOptions {
     /// How long to wait for relays to connect or answer a query.
     pub timeout: Duration,
-    /// How far back the first scan of a prefix looks.
-    pub first_window: Duration,
-    /// How far back the first scan of everything looks.
-    pub everything_window: Duration,
-    /// Most posts a scan of everything takes from one relay.
+    /// Most posts the first scan of a prefix takes from one relay, the
+    /// newest. Later ones take all that is new.
+    pub first_limit: usize,
+    /// Most posts a scan of everything takes from one relay, every time.
     pub everything_limit: usize,
 }
 
@@ -68,8 +77,7 @@ impl Default for ScanOptions {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(10),
-            first_window: Duration::from_secs(90 * DAY),
-            everything_window: Duration::from_secs(30 * DAY),
+            first_limit: 2_000,
             everything_limit: 2_000,
         }
     }
@@ -101,12 +109,21 @@ pub(crate) fn keeps(group: &GroupName, followed: &HashSet<GroupName>) -> bool {
     !group.is_top_level() || followed.contains(group)
 }
 
-/// One query of a scan, with its position key and first window.
+/// One query of a scan, with its position key.
 struct Query {
     key: String,
     filter: Filter,
-    window: Duration,
+    first: FirstTime,
+    /// The most posts to take from one relay later on.
     limit: usize,
+}
+
+/// What a query takes from a relay the first time.
+enum FirstTime {
+    /// The newest posts, at most so many.
+    Posts(usize),
+    /// What the first sync of this group would.
+    ThreadsIn(GroupName),
 }
 
 impl Query {
@@ -114,16 +131,16 @@ impl Query {
         Self {
             key: format!("t:{prefix}"),
             filter: Filter::new().kind(Kind::Comment).hashtag(prefix.as_str()),
-            window: opts.first_window,
+            first: FirstTime::Posts(opts.first_limit),
             limit: usize::MAX,
         }
     }
 
-    fn threads_in(group: &GroupName, opts: &ScanOptions) -> Self {
+    fn threads_in(group: &GroupName) -> Self {
         Self {
-            key: format!("threads {}", group.identifier()),
+            key: threads_key(group),
             filter: group_filter(group),
-            window: opts.first_window,
+            first: FirstTime::ThreadsIn(group.clone()),
             limit: usize::MAX,
         }
     }
@@ -134,7 +151,7 @@ impl Query {
             filter: Filter::new()
                 .kind(Kind::Comment)
                 .custom_tag(SingleLetterTag::UPPERCASE_K, "#"),
-            window: opts.everything_window,
+            first: FirstTime::Posts(opts.everything_limit),
             limit: opts.everything_limit,
         }
     }
@@ -197,7 +214,7 @@ impl Kremvax {
                 // query shares its position with sync, so if the user
                 // followed the group later, sync wouldn't ask for them.
                 if keeps(p, &followed) {
-                    queries.push(Query::threads_in(p, opts));
+                    queries.push(Query::threads_in(p));
                 }
                 run.queries(&queries).await?;
                 vec![p.clone()]
@@ -374,18 +391,51 @@ impl Run<'_> {
     }
 }
 
-/// Run one query against one relay, from its position, and store what
-/// is new.
+/// Run one query against one relay, from its position, and store what is
+/// new. The first time, from the newest back, as far as its limit.
 async fn scan_query(pass: &mut RelayPass<'_>, query: &Query) -> Result<()> {
     let state = &pass.kremvax.state;
-    let since = match state.position(pass.url, &query.key)? {
-        Some(newest) => back(newest, DRIFT_SECS),
-        None => back(Timestamp::now(), query.window.as_secs()),
+    let position = state.position(pass.url, &query.key)?;
+    if let Some(newest) = position {
+        let new = query.filter.clone().since(back(newest, DRIFT_SECS));
+        if let Some((newest, _)) = scan_page(pass, new, query.limit).await? {
+            state.advance_position(pass.url, &query.key, newest)?;
+        }
+    }
+    if position.is_some() && state.reached(pass.url, &query.key)?.is_some() {
+        return Ok(());
+    }
+    let first_limit = match &query.first {
+        FirstTime::Posts(limit) => *limit,
+        FirstTime::ThreadsIn(group) => {
+            let new = pass.look_back(group, None, &HashSet::new()).await?;
+            return pass.fetch_missing(new).await;
+        }
     };
-    let (events, complete, capped) = pass
-        .fetch_up_to(query.filter.clone().since(since), query.limit)
-        .await;
+    // Posts dated far ahead are dropped, and mustn't take the places of the
+    // others.
+    let all = query.filter.clone().until(latest_allowed());
+    if let Some((newest, oldest)) = scan_page(pass, all, first_limit).await? {
+        if position.is_none() {
+            state.advance_position(pass.url, &query.key, newest)?;
+        }
+        state.set_reached(pass.url, &query.key, oldest)?;
+    }
+    Ok(())
+}
+
+/// Ask for at most `limit` posts, and store them. Returns the newest and the
+/// oldest `created_at` that this covers, unless the relay sent nothing or
+/// didn't finish: the oldest is [`FROM_THE_START`] when there was no more.
+async fn scan_page(
+    pass: &mut RelayPass<'_>,
+    filter: Filter,
+    limit: usize,
+) -> Result<Option<(Timestamp, Timestamp)>> {
+    let question = Question::of(&filter);
+    let (events, complete, capped) = pass.fetch_up_to(filter, limit).await;
     pass.report.capped |= capped;
+    let oldest = events.iter().map(|e| e.created_at).min();
     // Whether a reply is kept depends on the group of its thread, so its
     // thread comes first: from among these events, or fetched by id.
     let (replies, others): (Vec<Event>, Vec<Event>) = events
@@ -395,10 +445,10 @@ async fn scan_query(pass: &mut RelayPass<'_>, query: &Query) -> Result<()> {
     pass.fetch_missing(others.new_events).await?;
     pass.fetch_missing(replies.clone()).await?;
     // Threads were asked for by id since.
-    let question = Question::of(&query.filter);
     let replies = pass.accept_from(question, replies).await?;
-    if let (true, Some(newest)) = (complete, others.newest.max(replies.newest)) {
-        state.advance_position(pass.url, &query.key, newest)?;
-    }
-    Ok(())
+    let newest = others.newest.max(replies.newest).filter(|_| complete);
+    Ok(newest.map(|newest| {
+        let oldest = oldest.filter(|_| capped).unwrap_or(FROM_THE_START);
+        (newest, oldest)
+    }))
 }

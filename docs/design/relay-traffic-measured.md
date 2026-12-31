@@ -78,7 +78,9 @@ It grows with what is new.
 
 - **The first scan** fetches every post of the last 90 days, whole, only to
   count them: 1.6 KB each. It grows with everything anyone writes, so it
-  doesn't scale.
+  doesn't scale. Since [older threads](relay-traffic.md#older-threads) it
+  takes the newest 2,000 posts for each question instead, however old: with
+  7 groups and 10,000 posts, 19 questions and 10,233 KB.
 - **Later scans** ask one question for each top-level name, 8 here, and get
   what is new in every group. They do scale.
 

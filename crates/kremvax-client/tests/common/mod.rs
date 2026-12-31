@@ -3,6 +3,8 @@
 // Each test file uses a different subset.
 #![allow(dead_code)]
 
+pub mod unwilling;
+
 use std::time::Duration;
 
 use kremvax_client::{GroupName, Kremvax, Paths, PostView, ProfileUpdate, SyncOptions, SyncReport};

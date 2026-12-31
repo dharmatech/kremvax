@@ -8,7 +8,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
 use gpui_kit::*;
 use kremvax_client::{
-    Activity, Author, Likes, LinkedPost, Posted, PublicKey, SyncReport, Timestamp, text, view,
+    Activity, Author, Likes, LinkedPost, OlderReport, Posted, PublicKey, SyncReport, Timestamp,
+    text, view,
 };
 
 /// A color for a person, the same every time.
@@ -431,6 +432,31 @@ pub fn likes_tip(likes: &Likes) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// What to say once older threads were asked for. Nothing, when some came
+/// and every relay answered: they are in the list.
+pub fn older_notice(report: &OlderReport) -> Option<String> {
+    let silent: Vec<String> = report.unanswered().map(|url| url.to_string()).collect();
+    let mut out = match (report.threads, report.more) {
+        (0, _) if silent.len() == report.relays.len() => "No older threads arrived.".to_string(),
+        (0, true) if silent.is_empty() => {
+            "No older threads arrived this time, but there may still be some.".to_string()
+        }
+        (0, false) => format!("Your relays have no older threads in {}.", report.group),
+        _ => String::new(),
+    };
+    if !silent.is_empty() {
+        let names: Vec<&str> = silent.iter().map(String::as_str).collect();
+        add_sentence(
+            &mut out,
+            &format!(
+                "{} didn't answer in full, so there may be more.",
+                and_list(&names)
+            ),
+        );
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// What became of the people a post names, for the notice after posting:
 /// whom it mentions, and the `@word`s left as text. `None` when it names
 /// nobody.
@@ -571,11 +597,13 @@ pub fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's prelude has a `test` macro of its own.
-    use super::{likes_tip, new_for_you, posted_notice, replies_and_mentions, sync_news};
+    use super::{
+        likes_tip, new_for_you, older_notice, posted_notice, replies_and_mentions, sync_news,
+    };
     use kremvax_client::nostr_sdk::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
     use kremvax_client::{
-        Author, EventId, GroupName, LikedPost, Likes, Posted, RelayReport, RelayUrl, SyncReport,
-        Timestamp,
+        Author, EventId, GroupName, LikedPost, Likes, OlderReport, Posted, RelayReport, RelayUrl,
+        SyncReport, Timestamp,
     };
 
     #[test]
@@ -624,6 +652,65 @@ mod tests {
         );
     }
 
+    /// A relay that was reached and had nothing.
+    fn relay(url: &str) -> RelayReport {
+        RelayReport {
+            url: RelayUrl::parse(url).unwrap(),
+            connected: true,
+            accepted: 0,
+            received: 0,
+            new: 0,
+            duplicates: 0,
+            invalid: 0,
+            problems: vec![],
+            cut_short: false,
+            interrupted: 0,
+            capped: false,
+            traffic: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_notice_says_when_older_threads_did_not_come() {
+        let away = || RelayReport {
+            connected: false,
+            ..relay("wss://away.example")
+        };
+        let slow = || RelayReport {
+            problems: vec!["hung up".into()],
+            ..relay("wss://slow.example")
+        };
+        let notice = |threads, more, relays| {
+            older_notice(&OlderReport {
+                group: GroupName::parse("test.kremvax").unwrap(),
+                threads,
+                more,
+                relays,
+                took: Default::default(),
+            })
+        };
+        let good = || relay("wss://good.example");
+        assert_eq!(notice(100, true, vec![good()]), None);
+        assert_eq!(notice(3, false, vec![good()]), None);
+        assert_eq!(
+            notice(0, false, vec![good()]).unwrap(),
+            "Your relays have no older threads in test.kremvax."
+        );
+        assert_eq!(
+            notice(0, true, vec![good()]).unwrap(),
+            "No older threads arrived this time, but there may still be some."
+        );
+        assert_eq!(
+            notice(7, true, vec![good(), away()]).unwrap(),
+            "wss://away.example didn't answer in full, so there may be more."
+        );
+        assert_eq!(
+            notice(0, true, vec![away(), slow()]).unwrap(),
+            "No older threads arrived. wss://away.example and wss://slow.example didn't \
+             answer in full, so there may be more."
+        );
+    }
+
     #[test]
     fn the_status_line_says_what_a_sync_brought() {
         let group = GroupName::parse("test.kremvax").unwrap();
@@ -652,17 +739,9 @@ mod tests {
         };
         let report = |new: usize, groups: &[&GroupName], replies: &[u8], likes: &[u8]| {
             let relay = RelayReport {
-                url: RelayUrl::parse("wss://relay.example").unwrap(),
-                connected: true,
-                accepted: 0,
                 received: new,
                 new,
-                duplicates: 0,
-                invalid: 0,
-                problems: vec![],
-                cut_short: false,
-                capped: false,
-                traffic: Default::default(),
+                ..relay("wss://relay.example")
             };
             sync_news(&SyncReport {
                 groups: groups.iter().map(|g| (*g).clone()).collect(),
