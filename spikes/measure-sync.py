@@ -23,7 +23,7 @@ nothing new. Everything is in a temporary folder, deleted at the end.
                 as JSON lines, 4 at a time or as many as --jobs says: a
                 minute or two
   --largest     the two it leaves out, 1,000 groups with 3,000 and 10,000
-                posts: a quarter of an hour, nearly all of it Kremvax's own
+                posts: about ten minutes, nearly all of it Kremvax's own
                 work
 
 First build what it runs:

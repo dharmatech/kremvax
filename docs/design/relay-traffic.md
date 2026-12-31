@@ -1,11 +1,36 @@
 # What Kremvax asks of relays
 
-Date: 2026-12-30. Status: measured; nothing decided or built yet.
+Date: 2026-12-30. Status: measured, and Kremvax can now show its own
+traffic. None of the ideas to reduce it is decided or built yet.
 
 We want Kremvax to be a good guest on other people's relays, and to stay
 one as people follow more groups and keep more posts. This page has what a
-sync asks today, how that compares, and what could be better.
-[Backup relays](backup-relays.md) is about keeping copies of posts.
+sync asks today, what that grows with, how it compares, and what could be
+better. [Backup relays](backup-relays.md) is about keeping copies of posts.
+
+## In short
+
+A quiet sync, with nothing new, should cost next to nothing. Today it
+costs more with every group, every post ever stored and every person
+trusted. **It works for tens of groups, not for thousands.**
+
+| A quiet sync, one relay | Questions | KB up | KB down |
+|---|---|---|---|
+| 7 groups, 64 posts, about what we have | 32 | 16 | 24 |
+| 7 groups, 10,000 posts | 143 | 1,651 | 49 |
+| 100 groups, 1,000 posts | 404 | 228 | 332 |
+| 1,000 groups, 10,000 posts | 4,004 | 2,276 | 3,304 |
+| 7 groups, 1,000 posts, 1,000 people trusted | 54 | 440 | 2,423 |
+
+- **24 groups** are 100 questions a sync, the most that some relays accept
+  at once.
+- **1,000 groups** would take over 10 minutes for each real relay, at about
+  0.2 seconds a question. The graphical client syncs every 5 minutes.
+- **Browse** asks by hierarchy, and finds the new posts of the same 1,000
+  groups with 10 questions.
+
+[What we measured](relay-traffic-measured.md) has every table, what a sync
+takes after some days away, and how to measure again.
 
 ## What a sync asks today
 
@@ -14,26 +39,44 @@ post. Each time it connects again, asks one question after another, and
 hangs up. Per relay that is:
 
 - **4 questions for each group:** new threads, new replies to the threads
-  it knows, likes, and deletion requests;
-- **6 more:** replies to you, posts in your threads, profiles (2) and
-  trust lists (2).
+  it knows, likes, and deletion requests. A group without any posts takes 1;
+- **4 more:** replies to you, posts in your threads, your profile and your
+  trust list;
+- **more for people:** the trust lists of those you trust, and the
+  profiles of everyone trusted;
+- **more for long lists:** a question names at most 200 posts or people.
 
-With 7 groups that is 34 questions. A quiet sync, with nothing new, on a
-relay on the same computer (alpha.25):
+## What each cost grows with
 
-| Posts stored | Questions | KB up | KB down |
+| Cost of a quiet sync | Grows with | How much | Scales? |
 |---|---|---|---|
-| 64 | 34 | 19 | 32 |
-| 1,000 | 34 | 169 | 24 |
-| 3,000 | 59 | 498 | 25 |
+| Questions | groups | 4 each | **No** |
+| Upload | **posts ever stored** | 165 bytes each | **No** |
+| Upload | groups | 0.6 KB each | **No** |
+| Upload | people trusted | 0.3 KB each | **No** |
+| Download | groups | 3.3 KB each | **No** |
+| Download | people trusted | 2.4 KB each | **No** |
+| Waiting | questions | one answer's time each | **No** |
+| Kremvax's own work | groups times posts | 0.03 to 0.1 ms each | **No** |
+| Connections | nothing | 1 | Yes |
+| Replies to you | nothing | 2 questions | Yes |
 
-- **The upload grows with every post ever stored.** Each sync lists the
-  ids of all of them, once to ask for likes and again for deletions. At
-  3,000 posts those lists are 95% of the upload.
-- **The download is repetition.** Each question looks back 10 minutes
-  before the newest answer, so the same posts and likes come every time.
-- **It is slow.** With two real relays a sync took 12 seconds, nearly all
-  of it waiting for one answer after another.
+- **Upload:** a sync lists the ids of all posts, once to ask for likes and
+  again for deletions, and those of threads and likes besides.
+- **Download:** nothing in it is new. Each question looks back 10 minutes
+  before the newest answer, so the newest thread, reply and like of every
+  group come again. So do the profile and the trust list of everyone
+  trusted, whole.
+- **Waiting:** two real relays took 12 seconds for 68 questions.
+- **Kremvax's own work** isn't traffic, but it sets a limit too: for each
+  group, a sync reads every stored post of all groups. With 10,000 posts and
+  nothing new, that took 43 seconds for 100 groups, and over 6 minutes for
+  1,000.
+
+**A refused question can lose replies.** When a relay says "slow down",
+Kremvax takes it for an empty answer and says nothing, and a reply can stay
+missing for good. That is in the released versions, and matters from about
+24 groups on ([more](relay-traffic-measured.md#two-things-found-on-the-way)).
 
 ## What relays limit
 
@@ -43,8 +86,9 @@ relay on the same computer (alpha.25):
 | nostream's defaults | 240 messages a minute |
 | Noteguard's example | 5 MB of downloads a minute |
 
-We are well inside these today. With 24 groups, one sync asks more than 100
-questions.
+We are well inside these with 7 groups. With 24, one sync asks 100
+questions. With 1,000, khatru's defaults would take over 3 hours to answer
+them.
 
 ## Beside another client
 
@@ -71,11 +115,12 @@ happening.
 
 ## What we could do
 
-1. **Traffic statistics in Kremvax.** An option that shows, for each relay,
-   how many questions a sync asked, of which kind, and the data each way.
-   Every question goes through one function
-   (`RelayPass::request` in `sync.rs`), and the library already counts
-   bytes. It lets us prove that a change helps, and anyone can check us.
+1. **Traffic statistics in Kremvax.** Done on 2026-12-30, on the command
+   line: `kremvax sync --traffic`, and `kremvax traffic`
+   ([how to use them](../using/command-line.md#what-a-sync-asks-of-your-relays)).
+   They let us prove that a change helps, and anyone can check us. What is
+   left is [showing them in the graphical
+   client](#showing-it-in-the-graphical-client).
 2. **One combined question.** A question can have several parts, and a part
    can name several groups. Likes and deletions can be asked for by the
    kind of post they are about (`"#k": ["1111"]`) and a date, instead of by
@@ -150,17 +195,36 @@ costs too much. A combined question that stays open may leave little to
 gain while nothing is happening. Coming back after weeks away, and Browse
 with thousands of groups, are likelier to need more.
 
-## How to measure
+## Showing it in the graphical client
 
-- `spikes/relay-proxy.py` counts the questions of each kind between
-  Kremvax and a relay on this computer.
-- `cargo run -p kremvax-relays --example fill-relay` fills that relay with
-  made-up posts.
-- `spikes/measure-traffic.py` counts what whole programs send and receive,
-  Kremvax or any other.
-- Measure a sync with nothing new, with 64, 1,000 and 3,000 posts. Then
-  check that the old and the new way find the same posts, likes and
-  deletions.
+A suggestion, not built. **Details**, at the bottom of the window, already
+has a line for each relay after a sync:
 
-Only relays on this computer are used for this. Anything on a real relay is
-tried by hand, by whoever decides to.
+- That line could also say `34 questions, 17 KB up, 24 KB down`, always, as
+  counting costs nothing.
+- Under the relays, a switch: **Keep traffic statistics on this computer**,
+  off at first. It is the same as `kremvax traffic on`.
+- When it is on, a line for today: `96 syncs, 3,264 questions, 1.6 MB up,
+  2.3 MB down`. A click opens the tables of `kremvax traffic`.
+
+## Still to find out, to rank the options
+
+1. **How many syncs are quiet?** A few days of `kremvax traffic --daily`:
+   syncs, and how many items were new. It says how much of the traffic a
+   better quiet sync would save.
+2. **What a question costs on Primal and Ditto:** time for each, from
+   `kremvax sync --traffic`, and how many they take before they refuse.
+3. **What connecting costs:** bytes and time for each connection, from
+   `spikes/measure-traffic.py` beside our own count. It is what staying
+   connected saves.
+4. **How large a combined question may be:** the most parts, names and bytes
+   that relays accept in one.
+5. **What asking by kind or hierarchy brings that we don't want:** likes of
+   other clients' comments, and posts under `comp` that aren't Kremvax's, a
+   day.
+6. **How late posts arrive.** It decides how far back each question must
+   look, which is all of the download of a quiet sync.
+7. **What people really have:** groups followed, posts a day in a group,
+   likes for each post, people on a trust list.
+8. **The same tables for each option,** made with `spikes/measure-sync.py`,
+   and whether it finds the same as today.
