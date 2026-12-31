@@ -4456,10 +4456,18 @@ mod tests {
             runtime().block_on(post).unwrap().id
         }
 
-        /// Open a thread as a click in the thread list does.
+        /// Open a thread as a click in the thread list does. If it is open
+        /// already, wait until it has been read again: its rows are new.
         fn read(&mut self, thread: EventId) {
+            let before = self.thread(|open| open.rows.clone());
             self.update(|this, _, cx| this.open_thread(thread, cx));
-            self.wait_until(|s| s.opened() == Some(thread));
+            self.wait_until(|s| {
+                let same = |open: &OpenThread| {
+                    let old = before.as_ref();
+                    old.is_some_and(|rows| Rc::ptr_eq(rows, &open.rows))
+                };
+                s.opened() == Some(thread) && s.thread(same) == Some(false)
+            });
         }
 
         fn follow(&mut self, from: EventId, to: EventId) {
