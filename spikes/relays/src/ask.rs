@@ -15,8 +15,6 @@ use std::time::{Duration, Instant};
 
 use nostr_sdk::prelude::*;
 
-use crate::local::Local;
-
 /// How many ids go in one request. Many relays return at most 500 posts to
 /// a request, so more would make posts look missing. 200 ids are 13 KB,
 /// which fits the message limits relays announce.
@@ -29,6 +27,17 @@ const MAX_PASSES: usize = 5;
 /// Up to this many requests go out one second apart; more, ten seconds.
 const FEW: usize = 5;
 
+/// Which posts to ask about.
+#[derive(Debug, Clone, Default)]
+pub struct Question {
+    pub ids: Vec<EventId>,
+    /// For a comparison, what both sides compare: the posts this matches.
+    pub filter: Filter,
+    /// Every post we hold that `filter` matches, with those not in `ids`.
+    /// Without them, the relay's copies would look like posts we lack.
+    pub everything: Vec<(EventId, Timestamp)>,
+}
+
 /// How the relay was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum How {
@@ -40,7 +49,7 @@ pub enum How {
 #[derive(Debug, Clone)]
 pub struct Answer {
     pub how: How,
-    /// Those of [`Local::posts`] it doesn't have.
+    /// Those of [`Question::ids`] it doesn't have.
     pub lacks: HashSet<EventId>,
     /// Posts it has and we don't. `None` when asked by id, which can't tell.
     pub extra: Option<HashSet<EventId>>,
@@ -55,6 +64,16 @@ pub enum Failure {
     Refused(String),
     /// It didn't finish answering in time, or not in full.
     Unfinished(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotReached(why) => write!(f, "not reached: {why}"),
+            Self::Refused(why) => write!(f, "refused: {why}"),
+            Self::Unfinished(why) => write!(f, "no answer: {why}"),
+        }
+    }
 }
 
 /// One check: what was found, and what it cost.
@@ -101,14 +120,19 @@ pub struct Cost {
 }
 
 /// Work out [`Cost`] without asking anyone.
-pub fn cost_by_id(posts: &[Event], waits: &Waits) -> Cost {
-    let requests = posts.len().div_ceil(BATCH);
+pub fn cost_by_id<'a>(posts: impl IntoIterator<Item = &'a Event>, waits: &Waits) -> Cost {
+    let (mut count, mut bytes_down) = (0, 0);
+    for post in posts {
+        count += 1;
+        // The post, and the `["EVENT","…",…]` around it.
+        bytes_down += post.as_json().len() + 46;
+    }
+    let requests = usize::div_ceil(count, BATCH);
     Cost {
         requests,
         // An id is 64 digits, two quotes and a comma.
-        bytes_up: posts.len() * 67 + requests * 80,
-        // The post, and the `["EVENT","…",…]` around it.
-        bytes_down: posts.iter().map(|e| e.as_json().len() + 46).sum(),
+        bytes_up: count * 67 + requests * 80,
+        bytes_down,
         waiting: between(requests, waits) * requests.saturating_sub(1) as u32,
     }
 }
@@ -121,24 +145,45 @@ fn between(requests: usize, waits: &Waits) -> Duration {
     }
 }
 
+/// Connect to a relay, without trying again by itself when that fails or
+/// the connection breaks.
+pub async fn connect(url: &RelayUrl, waits: &Waits) -> Result<Relay, Failure> {
+    // Without a signer, so it can't log in to a relay as the user.
+    let relay = Relay::builder(url.clone())
+        .opts(RelayOptions::default().reconnect(false))
+        .build();
+    match relay.try_connect().timeout(waits.answer).await {
+        Ok(()) => Ok(relay),
+        Err(e) => Err(Failure::NotReached(e.to_string())),
+    }
+}
+
 /// Ask `url` which of our posts it has: by negentropy if `try_negentropy`,
 /// and by id if not, or if the relay doesn't offer it. Connects once, and
 /// doesn't try again when something fails. `progress` is told of each
 /// request by id: which one it is, and of how many.
 pub async fn check(
     url: &RelayUrl,
-    local: &Local,
+    question: &Question,
     try_negentropy: bool,
     waits: &Waits,
     progress: impl FnMut(usize, usize),
 ) -> Outcome {
-    // Without a signer, so it can't log in to a relay as the user.
-    let relay = Relay::builder(url.clone())
-        .opts(RelayOptions::default().reconnect(false))
-        .build();
+    let relay = match connect(url, waits).await {
+        Ok(relay) => relay,
+        Err(failure) => {
+            return Outcome {
+                result: Err(failure),
+                negentropy: None,
+                questions: 0,
+                bytes_up: 0,
+                bytes_down: 0,
+            };
+        }
+    };
     let mut asking = Asking {
         relay: &relay,
-        local,
+        question,
         waits,
         questions: 0,
         negentropy: None,
@@ -157,7 +202,7 @@ pub async fn check(
 
 struct Asking<'a> {
     relay: &'a Relay,
-    local: &'a Local,
+    question: &'a Question,
     waits: &'a Waits,
     questions: usize,
     negentropy: Option<bool>,
@@ -169,11 +214,6 @@ impl Asking<'_> {
         try_negentropy: bool,
         progress: impl FnMut(usize, usize),
     ) -> Result<Answer, Failure> {
-        self.relay
-            .try_connect()
-            .timeout(self.waits.answer)
-            .await
-            .map_err(|e| Failure::NotReached(e.to_string()))?;
         if try_negentropy && let Some(answer) = self.compare().await? {
             return Ok(answer);
         }
@@ -190,8 +230,8 @@ impl Asking<'_> {
             .dry_run();
         let compared = self
             .relay
-            .sync(self.local.filter())
-            .items(self.local.everything.iter().copied())
+            .sync(self.question.filter.clone())
+            .items(self.question.everything.iter().copied())
             .opts(opts)
             .await;
         match compared {
@@ -199,13 +239,11 @@ impl Asking<'_> {
                 self.negentropy = Some(true);
                 Ok(Some(Answer {
                     how: How::Negentropy,
-                    // `local` has what only we have, with the deleted and
-                    // muted posts, which don't count.
                     lacks: self
-                        .local
-                        .posts
+                        .question
+                        .ids
                         .iter()
-                        .map(|e| e.id)
+                        .copied()
                         .filter(|id| found.local.contains(id))
                         .collect(),
                     extra: Some(found.remote),
@@ -228,7 +266,7 @@ impl Asking<'_> {
 
     /// Ask for the posts themselves, and see which don't come.
     async fn by_id(&mut self, mut progress: impl FnMut(usize, usize)) -> Result<Answer, Failure> {
-        let mut left: Vec<EventId> = self.local.posts.iter().map(|e| e.id).collect();
+        let mut left = self.question.ids.clone();
         let pause = between(left.len().div_ceil(BATCH), self.waits);
         let mut first = true;
         for _ in 0..MAX_PASSES {

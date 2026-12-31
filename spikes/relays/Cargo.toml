@@ -1,6 +1,6 @@
 [package]
 name = "kremvax-relays"
-description = "Experiment: which of your relays have your posts? Reads Kremvax's data, and never sends a post"
+description = "Experiment: which relays have your posts, and sending slowly what a backup relay lacks"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

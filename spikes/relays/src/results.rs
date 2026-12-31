@@ -1,4 +1,4 @@
-//! What earlier checks found, in a file of its own: Kremvax's own files
+//! What earlier checks found and what was sent, in a file of its own: Kremvax's own files
 //! are never written to.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,11 +9,14 @@ use nostr_sdk::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::ask::{Failure, How, Outcome};
-use crate::local::{Local, Result};
+use crate::local::Result;
 
 /// Every relay checked so far, by URL.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Results {
+    /// Relays that Kremvax itself doesn't use, in the order added.
+    #[serde(default)]
+    pub backups: Vec<String>,
     #[serde(default)]
     pub relays: BTreeMap<String, Checked>,
 }
@@ -30,12 +33,22 @@ pub struct Checked {
     /// Whether the relay offers negentropy, once a check found out.
     #[serde(default)]
     pub negentropy: Option<bool>,
+    /// The posts sent to it that it took, with the Unix time.
+    #[serde(default)]
+    pub sent: BTreeMap<String, u64>,
+    /// Why sending last stopped, until it takes a post again.
+    #[serde(default)]
+    pub stopped: Option<Failed>,
+    /// See [`crate::send::Pace`]. Unix time in milliseconds.
+    #[serde(default)]
+    pub rested_at: u64,
 }
 
-/// An answer, by the ids asked about, since what we hold changes.
+/// An answer, by the ids asked about, since what we hold changes. A check
+/// of one group adds to what is known.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Known {
-    /// Unix time.
+    /// Unix time: of the oldest check some of this rests on.
     pub at: u64,
     pub by_id: bool,
     pub has: BTreeSet<String>,
@@ -89,41 +102,125 @@ impl Results {
     }
 
     pub fn relay(&self, url: &RelayUrl) -> Checked {
-        self.relays.get(url.as_str()).cloned().unwrap_or_default()
+        self.relays.get(key(url)).cloned().unwrap_or_default()
+    }
+
+    /// The backup relays, parsed.
+    pub fn backup_urls(&self) -> Vec<RelayUrl> {
+        self.backups
+            .iter()
+            .filter_map(|url| RelayUrl::parse(url).ok())
+            .collect()
+    }
+
+    /// Returns false if it is one already.
+    pub fn add_backup(&mut self, url: &RelayUrl) -> bool {
+        let new = !self.backup_urls().contains(url);
+        if new {
+            self.backups.push(key(url).to_string());
+        }
+        new
+    }
+
+    /// Forgets what is known about it, too, but for how fast posts may be
+    /// sent. Returns false if it isn't a backup relay.
+    pub fn remove_backup(&mut self, url: &RelayUrl) -> bool {
+        let before = self.backups.len();
+        self.backups
+            .retain(|b| RelayUrl::parse(b).ok().as_ref() != Some(url));
+        if self.backups.len() == before {
+            return false;
+        }
+        if let Some(checked) = self.relays.get_mut(key(url)) {
+            *checked = Checked {
+                rested_at: checked.rested_at,
+                ..Checked::default()
+            };
+        }
+        true
     }
 
     /// Take in what a check found. A failure leaves the last answer alone.
-    pub fn record(&mut self, url: &RelayUrl, local: &Local, outcome: &Outcome, at: Timestamp) {
-        let checked = self.relays.entry(url.as_str().to_string()).or_default();
+    /// A check of everything replaces it, and one of a few posts adds to it.
+    pub fn record(
+        &mut self,
+        url: &RelayUrl,
+        asked: &[EventId],
+        everything: bool,
+        outcome: &Outcome,
+        at: Timestamp,
+    ) {
+        let checked = self.relay_mut(url);
         checked.negentropy = outcome.negentropy.or(checked.negentropy);
-        match &outcome.result {
-            Ok(answer) => {
-                let (lacks, has) = local
-                    .posts
-                    .iter()
-                    .map(|e| e.id)
-                    .partition::<Vec<_>, _>(|id| answer.lacks.contains(id));
-                let hex = |ids: Vec<EventId>| ids.iter().map(EventId::to_hex).collect();
-                checked.answer = Some(Known {
-                    at: at.as_secs(),
-                    by_id: answer.how == How::ById,
-                    has: hex(has),
-                    lacks: hex(lacks),
-                    extra: answer.extra.as_ref().map(|e| e.len()),
-                });
-                checked.failure = None;
-            }
+        let answer = match &outcome.result {
+            Ok(answer) => answer,
             Err(failure) => {
-                let why = match failure {
-                    Failure::NotReached(why) => format!("not reached: {why}"),
-                    Failure::Refused(why) => format!("refused: {why}"),
-                    Failure::Unfinished(why) => format!("no answer: {why}"),
-                };
-                checked.failure = Some(Failed {
-                    at: at.as_secs(),
-                    why,
-                });
+                checked.failure = Some(Failed::new(failure, at));
+                return;
             }
+        };
+        checked.failure = None;
+        let known = match &mut checked.answer {
+            Some(known) if !everything => known,
+            known => known.insert(Known {
+                at: at.as_secs(),
+                by_id: answer.how == How::ById,
+                has: BTreeSet::new(),
+                lacks: BTreeSet::new(),
+                extra: match everything {
+                    true => answer.extra.as_ref().map(|e| e.len()),
+                    false => None,
+                },
+            }),
+        };
+        for id in asked {
+            known.set(id, !answer.lacks.contains(id));
         }
+    }
+
+    /// Sending posts to a relay stopped.
+    pub fn stopped(&mut self, url: &RelayUrl, failure: &Failure, at: Timestamp) {
+        self.relay_mut(url).stopped = Some(Failed::new(failure, at));
+    }
+
+    /// A relay took a post, or had it already.
+    pub fn taken(&mut self, url: &RelayUrl, id: &EventId, new: bool, at: Timestamp) {
+        let checked = self.relay_mut(url);
+        checked.stopped = None;
+        if let Some(known) = &mut checked.answer {
+            known.set(id, true);
+        }
+        if new {
+            checked.sent.insert(id.to_hex(), at.as_secs());
+        }
+    }
+
+    pub fn relay_mut(&mut self, url: &RelayUrl) -> &mut Checked {
+        self.relays.entry(key(url).to_string()).or_default()
+    }
+}
+
+impl Failed {
+    fn new(failure: &Failure, at: Timestamp) -> Self {
+        Self {
+            at: at.as_secs(),
+            why: failure.to_string(),
+        }
+    }
+}
+
+/// `wss://relay.example` and `wss://relay.example/` are one relay.
+fn key(url: &RelayUrl) -> &str {
+    url.as_str_without_trailing_slash()
+}
+
+impl Known {
+    fn set(&mut self, id: &EventId, has: bool) {
+        let (to, from) = match has {
+            true => (&mut self.has, &mut self.lacks),
+            false => (&mut self.lacks, &mut self.has),
+        };
+        from.remove(&id.to_hex());
+        to.insert(id.to_hex());
     }
 }

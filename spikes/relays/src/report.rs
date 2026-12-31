@@ -4,9 +4,12 @@ use std::time::Duration;
 
 use nostr_sdk::prelude::*;
 
+use kremvax_core::GroupName;
+
 use crate::ask::{self, Outcome, Waits};
-use crate::local::{Local, clean};
+use crate::local::{Local, Parcel, clean};
 use crate::results::{Checked, Results};
+use crate::send::{Pace, now_ms};
 
 /// The most missing posts named one by one.
 const NAMED: usize = 10;
@@ -23,11 +26,18 @@ pub fn status(local: &Local, results: &Results, now: Timestamp) -> String {
     }
     for url in &local.relays {
         out.push_str(&format!("\n{}\n", name(url)));
-        for line in relay(local, &results.relay(url), now) {
-            out.push_str(&format!("  {line}\n"));
-        }
+        out.push_str(&indented(relay(local, &results.relay(url), now)));
+    }
+    let backups = results.backup_urls();
+    for url in backups.iter().filter(|b| !local.relays.contains(b)) {
+        out.push_str(&format!("\n{} (backup)\n", name(url)));
+        out.push_str(&indented(relay(local, &results.relay(url), now)));
     }
     out
+}
+
+fn indented(lines: Vec<String>) -> String {
+    lines.iter().map(|line| format!("  {line}\n")).collect()
 }
 
 /// `64 posts in the 7 groups you follow, 34 of them yours`
@@ -73,18 +83,15 @@ pub fn relay(local: &Local, checked: &Checked, now: Timestamp) -> Vec<String> {
                 .count();
             let asked = has + lacks.len();
             let newer = local.posts.len() - asked;
+            let about = if newer > 0 { " asked about" } else { "" };
             let mut line = match (has, lacks.len()) {
                 (0, 0) => "was checked, but not for the posts you have now".to_string(),
-                (_, 0) => format!("has all {asked}"),
-                (0, _) => format!("has none of {asked}"),
-                _ => format!("has {has} of {asked}"),
+                (_, 0) => format!("has all {asked}{about}"),
+                (0, _) => format!("has none of {asked}{about}"),
+                _ => format!("has {has} of {asked}{about}"),
             };
-            if newer > 0 {
-                line.push_str(&format!(
-                    ", and {} you got since then {} not checked",
-                    newer,
-                    if newer == 1 { "is" } else { "are" }
-                ));
+            if newer > 0 && asked > 0 {
+                line.push_str(&format!(", and {} not checked", plural(newer, "other")));
             }
             line.push_str(&format!(" (checked {})", ago(known.at, now)));
             lines.push(line);
@@ -114,12 +121,31 @@ pub fn relay(local: &Local, checked: &Checked, now: Timestamp) -> Vec<String> {
             }
         }
     }
+    if let Some(last) = checked.sent.values().max() {
+        lines.push(format!(
+            "took {} from this program, the last {}",
+            plural(checked.sent.len(), "post"),
+            ago(*last, now)
+        ));
+    }
+    lines.extend(stopped(checked, now));
     match checked.negentropy {
         Some(true) => lines.push("negentropy: works".to_string()),
         Some(false) => lines.push("negentropy: not offered".to_string()),
         None => {}
     }
     lines
+}
+
+/// Why sending last stopped, if it did.
+fn stopped(checked: &Checked, now: Timestamp) -> Option<String> {
+    checked.stopped.as_ref().map(|failed| {
+        format!(
+            "sending stopped {}: {}",
+            ago(failed.at, now),
+            clean(&failed.why)
+        )
+    })
 }
 
 /// What a check will ask of the relay, to show before asking.
@@ -130,7 +156,34 @@ pub fn plan(
     waits: &Waits,
     now: Timestamp,
 ) -> String {
-    let cost = ask::cost_by_id(&local.posts, waits);
+    let mut out = format!(
+        "Check {} for {}?\n",
+        name(url),
+        plural(local.posts.len(), "post")
+    );
+    out.push_str(&asking(&local.posts, checked, waits));
+    out.push_str("  no posts are sent\n");
+    match &checked.answer {
+        None => out.push_str("  last checked: never\n"),
+        Some(known) => {
+            out.push_str(&format!("  last checked: {}\n", ago(known.at, now)));
+            let down = ask::cost_by_id(&local.posts, waits).bytes_down;
+            let lately = now.as_secs().saturating_sub(known.at) < DAY;
+            if known.by_id && down > LARGE && lately {
+                out.push_str("  That was less than a day ago, and it is a large download.\n");
+            }
+        }
+    }
+    out
+}
+
+/// What asking about these posts takes.
+fn asking<'a>(
+    posts: impl IntoIterator<Item = &'a Event>,
+    checked: &Checked,
+    waits: &Waits,
+) -> String {
+    let cost = ask::cost_by_id(posts, waits);
     let mut by_id = format!(
         "{}, about {} up and {} down",
         plural(cost.requests, "request"),
@@ -138,33 +191,83 @@ pub fn plan(
         size(cost.bytes_down),
     );
     if !cost.waiting.is_zero() {
-        by_id.push_str(&format!(", spread over {}", duration(cost.waiting)));
+        by_id.push_str(&format!(", spread over {}", wait(cost.waiting)));
     }
     by_id.push_str(",\n    and usually another for any posts that look missing");
     let compare = "1 comparison (negentropy), usually a few KB in all";
-    let mut out = format!(
-        "Check {} for {}?\n",
-        name(url),
-        plural(local.posts.len(), "post")
-    );
-    out.push_str(&match checked.negentropy {
+    match checked.negentropy {
         Some(true) => format!("  {compare}\n"),
         Some(false) => format!("  {by_id}\n"),
         None => format!("  first: {compare}\n  if it doesn't offer that: {by_id}\n"),
-    });
-    out.push_str("  no posts are sent\n");
-    match &checked.answer {
-        None => out.push_str("  last checked: never\n"),
-        Some(known) => {
-            out.push_str(&format!("  last checked: {}\n", ago(known.at, now)));
-            if known.by_id
-                && cost.bytes_down > LARGE
-                && now.as_secs().saturating_sub(known.at) < DAY
-            {
-                out.push_str("  That was less than a day ago, and it is a large download.\n");
-            }
-        }
     }
+}
+
+/// What finding out what to send will ask of the relay.
+pub fn send_plan(
+    url: &RelayUrl,
+    group: &GroupName,
+    parcel: &Parcel,
+    everyone: bool,
+    checked: &Checked,
+    waits: &Waits,
+) -> String {
+    let whose = if everyone { "the" } else { "your" };
+    let mut out = format!(
+        "Send {whose} {} in {group} to {}?\n",
+        plural(parcel.posts.len(), "post"),
+        name(url)
+    );
+    if !parcel.kept_back.is_empty() {
+        out.push_str(&format!(
+            "  {} not sent: expired, or marked for their author alone to send\n",
+            match parcel.kept_back.len() {
+                1 => "1 more is".to_string(),
+                n => format!("{n} more are"),
+            }
+        ));
+    }
+    out.push_str("Ask first which of them it lacks. Nothing is sent yet:\n");
+    out.push_str(&asking(parcel.events(), checked, waits));
+    out
+}
+
+/// What will be sent, and how long that takes.
+pub fn sending(local: &Local, events: &[Event], pace: &Pace, checked: &Checked) -> String {
+    let rested_at = checked.rested_at;
+    let mut out = "To send, in this order:\n".to_string();
+    for event in events {
+        out.push_str(&format!("  {}\n", local.describe(event)));
+    }
+    let now = now_ms();
+    let first = pace.next(rested_at, now) - now;
+    if events.len() > 1 {
+        out.push_str(&format!(
+            "One at a time, waiting for each answer: up to {} at once, then one every {}.\n",
+            pace.at_once,
+            wait(pace.every),
+        ));
+    }
+    if first > 0 {
+        out.push_str(&format!(
+            "The first goes in {}, because of what was sent before.\n",
+            wait(Duration::from_millis(first))
+        ));
+    }
+    if let Some(stopped) = stopped(checked, Timestamp::now()) {
+        out.push_str(&format!("Last time, {stopped}\n"));
+    }
+    let bytes: usize = events.iter().map(|e| e.as_json().len() + 10).sum();
+    let takes = pace.duration(events.len(), rested_at, now);
+    out.push_str(&format!(
+        "{} up, {}.\n",
+        size(bytes),
+        match takes.as_secs() {
+            0 => "in a few seconds".to_string(),
+            _ => format!("in about {}", wait(takes)),
+        }
+    ));
+    out.push_str("It stops at the first refusal. You can stop it with Ctrl-C, and run it again\n");
+    out.push_str("to go on from there.\n");
     out
 }
 
@@ -184,7 +287,7 @@ pub fn name(url: &RelayUrl) -> &str {
     url.strip_prefix("wss://").unwrap_or(url)
 }
 
-fn plural(n: usize, word: &str) -> String {
+pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -196,10 +299,13 @@ fn size(bytes: usize) -> String {
     }
 }
 
-fn duration(d: Duration) -> String {
-    match d.as_secs() {
-        s @ 0..90 => plural(s as usize, "second"),
-        s => plural((s as usize + 30) / 60, "minute"),
+/// A length of time, roughly.
+pub fn wait(d: Duration) -> String {
+    let seconds = d.as_millis().div_ceil(1_000) as usize;
+    match seconds {
+        0..90 => plural(seconds, "second"),
+        90..5_400 => plural((seconds + 30) / 60, "minute"),
+        _ => format!("{:.1} hours", seconds as f64 / 3_600.0),
     }
 }
 
