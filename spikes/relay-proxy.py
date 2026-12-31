@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Count what a client asks a relay on this computer, and what comes back.
 
-usage: relay-proxy.py LISTEN_PORT RELAY_PORT
+usage: relay-proxy.py [--json] LISTEN_PORT RELAY_PORT
 
 Stands between a client and a relay, both on this computer. Point the client
 at ws://127.0.0.1:LISTEN_PORT. Ctrl-C prints what went by since the start, or
 since Enter was last pressed: press it before the sync you want to measure.
+With --json, it prints exact numbers for a program, such as measure-sync.py.
 
     cargo run -p kremvax-client --example local-relay -- 7777
     cargo run -p kremvax-relays --example fill-relay -- ws://127.0.0.1:7777 1000
@@ -22,6 +23,7 @@ import sys
 TAGS = {"#I": "new threads", "#E": "new replies", "#p": "replies to me",
         "#P": "posts in my threads", "#t": "under a name", "#K": "every group"}
 KINDS = {0: "profiles", 5: "deletions", 7: "likes", 30000: "trust lists"}
+AS_JSON = "--json" in sys.argv
 seen = []
 
 
@@ -90,6 +92,19 @@ def report():
     up = [m for m in seen if m[0] == "up"]
     down = [m for m in seen if m[0] == "down"]
     count = collections.Counter(m[2] for m in seen)
+    if AS_JSON:
+        asked = collections.Counter(name for m in up for name in m[3])
+        print(json.dumps({
+            "connections": count["CONNECT"],
+            "questions": count["REQ"],
+            "items": sum(m[2] == "EVENT" for m in down),
+            "sent": sum(m[2] == "EVENT" for m in up),
+            "bytes_up": sum(m[1] for m in up),
+            "bytes_down": sum(m[1] for m in down),
+            "messages_down": len(down),
+            "asked": asked,
+        }), flush=True)
+        return
     print(f"\n{count['CONNECT']} connections, {count['REQ']} questions,"
           f" {sum(m[1] for m in up) / 1000:.1f} KB up,"
           f" {sum(m[1] for m in down) / 1000:.1f} KB down,"
@@ -104,9 +119,10 @@ def report():
 
 
 async def main():
-    if len(sys.argv) != 3:
+    ports = [a for a in sys.argv[1:] if a != "--json"]
+    if len(ports) != 2:
         sys.exit(__doc__.strip())
-    listen, relay = map(int, sys.argv[1:])
+    listen, relay = map(int, ports)
 
     async def client(reader, writer):
         seen.append(("", 0, "CONNECT", []))
@@ -128,7 +144,8 @@ async def main():
     if sys.stdin.isatty():
         loop.add_reader(sys.stdin, enter)
     await asyncio.start_server(client, "127.0.0.1", listen)
-    print(f"Counting between ws://127.0.0.1:{listen} and port {relay}.")
+    if not AS_JSON:
+        print(f"Counting between ws://127.0.0.1:{listen} and port {relay}.")
     await done.wait()
     report()
 
