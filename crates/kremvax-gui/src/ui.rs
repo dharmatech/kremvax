@@ -660,6 +660,7 @@ mod tests {
                 duplicates: 0,
                 invalid: 0,
                 problems: vec![],
+                cut_short: false,
                 capped: false,
             };
             sync_news(&SyncReport {

@@ -606,7 +606,11 @@ as in section 5.2.
     threads", so a scan that would drop them doesn't ask), and everything
     rooted at a hashtag (`#K`).
   - A position moves only when the relay finished answering (sent EOSE)
-    in time, and never past the time of the sync. When there were more
+    in time, and never past the time of the sync. A refusal (`CLOSED`) or
+    a connection lost in the middle of an answer doesn't count as one: the
+    question is asked again at the next sync, from the same time. A relay
+    that hung up, or refused with `rate-limited`, is asked nothing more
+    until then. When there were more
     reactions than Kremvax takes, it moves to the time of the sync, so
     that a flood isn't fetched again.
   - Deletion requests for a reaction are always asked for from the
