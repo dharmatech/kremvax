@@ -43,6 +43,16 @@ of two people to trust, so the trust marks show:
 cargo run -p kremvax-client --example sample-showcase ws://127.0.0.1:7777
 ```
 
+## Old threads
+
+To see how Kremvax goes back in a group, `sample-old-threads` makes 230
+threads in `comp.lang.smalltalk`, over the last 15 months, and a group that
+has been quiet for five months, `rec.music.bach`:
+
+```sh
+cargo run -p kremvax-client --example sample-old-threads ws://127.0.0.1:7777
+```
+
 ## A spammer
 
 To see muting at work, let a made-up spammer loose on the same local

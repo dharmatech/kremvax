@@ -412,7 +412,7 @@ async fn a_group_followed_with_an_older_version_gets_one_look_back() {
     let (relay, url, doorman) = guarded().await;
     let keys = Keys::generate();
     let dir = tempfile::tempdir().unwrap();
-    let k = person(&dir, "reader", &[url.clone()]).await;
+    let k = person(&dir, "reader", std::slice::from_ref(&url)).await;
     let new = threads(1, DAY, 0, &keys);
     add_all(&relay, &new).await;
     sync(&k).await;

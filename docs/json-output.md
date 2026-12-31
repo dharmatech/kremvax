@@ -684,7 +684,8 @@ hours, or with `--daily` the last 30 days:
 `total` and each hour or day in `periods` also have every field of a
 `traffic` above. Hours and days are in UTC, and those without any traffic
 are left out. `syncs` counts those that could not reach the relay too:
-`connections` doesn't. `kept_since` is null while nothing more is kept.
+`connections` doesn't. `downloads` are what the user asked for: a post a
+link leads to, or older threads. `kept_since` is null while nothing more is kept.
 
 `traffic on`, `traffic off` and `traffic clear` print
 `{ "kept_since": 1767120000, "changed": true }`.

@@ -42,8 +42,8 @@
 //! followed with a Kremvax that didn't, and looked back 30 days instead, is
 //! asked about in the same way, once.
 //!
-//! A thread the relay has never been asked about (for example, one first seen on
-//! another relay) is asked about from its own `created_at`, so older
+//! A thread the relay has never been asked about (for example, one first
+//! seen on another relay) is asked about from its own `created_at`, so older
 //! replies on this relay are not missed.
 //!
 //! Positions only move when the relay answered completely (sent EOSE before
