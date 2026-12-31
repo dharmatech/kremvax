@@ -56,3 +56,10 @@ that have since changed.
 - [Testing against real relays](relay-testing.md)
 - Early experiments: [the protocol](spike-protocol.md) and [the GUI
   framework](spike-gui.md)
+
+### Ideas for later
+
+Speculative notes, in the `design` folder. Nothing in them is decided.
+
+- [Annotations](design/annotations.md): tagging posts "well written",
+  "joke" or "bait and switch", weighed by whom you trust
