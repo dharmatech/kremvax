@@ -92,4 +92,7 @@ Your own home in `~/.local/share/kremvax` was never used.
 
 ## Notes from trying it
 
-None yet.
+**2026-12-31, dharmatech, Linux.** Claude prepared the relay, the old
+threads and the homes, and opened the window on the desktop; dharmatech
+tried it there. It worked, and was a pleasure to use: best of all was
+scrolling down and finding the line that says there may be older threads.
