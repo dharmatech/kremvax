@@ -157,7 +157,7 @@ impl Question {
 pub struct Tally {
     /// How many questions, or posts.
     pub count: usize,
-    /// Those the relay refused, or didn't answer in time.
+    /// Those the relay refused, or didn't answer in full in time.
     pub failed: usize,
     /// Items the relay sent back: posts, likes, profiles and so on.
     pub items: usize,

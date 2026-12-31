@@ -150,7 +150,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.25", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic"] }
+{ "version": "0.1.0-alpha.26", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -643,7 +643,8 @@ and add a `traffic` to each relay:
 ```
 
 `items` are what the relay sent back, and `new` those stored for the first
-time. `unanswered` questions were refused, or not answered in time.
+time. `unanswered` questions were refused, cut off, or not answered in
+time.
 `asked` has an entry for each kind of question asked: `threads`,
 `replies`, `likes`, `deletions`, `replies_to_you`, `profiles`,
 `trust_lists`, `posts_by_id`, and in a scan `under_name` and

@@ -84,11 +84,12 @@ It grows with what is new.
 
 ## Two things found on the way
 
-- **A refused question can lose replies.** When a relay says "slow down",
-  Kremvax takes it for an empty answer, says nothing, and goes on as if it
-  had asked. A reply it should have found then can stay missing for good.
-  This is in the released versions, and matters from about 24 groups on.
-  The statistics count refused questions, but sync doesn't act on them yet.
+- **A refused question could lose posts.** Until alpha.25, Kremvax took a
+  relay's "slow down", or a connection lost in the middle of an answer, for
+  the end of the answer, and said nothing. Replies and older threads could
+  stay missing, unless another relay had them. Alpha.26 fixed it: such
+  questions are asked again at the next sync, and the statistics count them
+  as unanswered.
 - **40 milliseconds lost per question.** Before each question, Kremvax tells
   the relay that it is done with the last one. The system then holds the
   question back until the relay's computer confirms that message

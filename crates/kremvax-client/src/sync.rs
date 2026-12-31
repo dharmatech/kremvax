@@ -38,7 +38,10 @@
 //! replies on this relay are not missed.
 //!
 //! Positions only move when the relay answered completely (sent EOSE before
-//! the timeout), so a slow relay is asked again next time.
+//! the timeout), so a slow relay is asked again next time. So is one that
+//! refuses a question or hangs up in the middle of an answer. A relay that
+//! hung up, or asked Kremvax to slow down, is asked nothing more until the
+//! next sync.
 //!
 //! Relays cap how many events one request returns, at sizes they choose
 //! and do not always announce; some answer a `limit` above their cap with
@@ -208,8 +211,11 @@ pub struct RelayReport {
     /// Events dropped: a bad signature, a date too far ahead, or not what
     /// was asked for.
     pub invalid: usize,
-    /// Queries that failed or did not finish in time.
+    /// Queries that failed, were refused or did not finish in time.
     pub problems: Vec<String>,
+    /// The relay hung up or asked Kremvax to slow down, so it was asked
+    /// nothing more. The reason is in `problems`.
+    pub cut_short: bool,
     /// A scan of every group stopped at its limit, leaving older posts out.
     pub capped: bool,
     /// What went by: questions, answers and posts sent, in bytes and time.
@@ -227,16 +233,77 @@ impl RelayReport {
             duplicates: 0,
             invalid: 0,
             problems: Vec::new(),
+            cut_short: false,
             capped: false,
             traffic: Traffic::default(),
         }
     }
 }
 
+/// How a relay's answer to a question ended.
+enum End {
+    /// The relay said that this was all.
+    Complete,
+    TimedOut,
+    /// The relay refused to answer, for this reason.
+    Refused(String),
+    /// The connection was lost, perhaps before the question was `asked`.
+    HungUp {
+        asked: bool,
+    },
+}
+
+/// Ask one relay for what `filter` matches: the events it sent, and whether
+/// they are all it has.
+///
+/// `Client::fetch_events` doesn't tell. It returns the events that came, and
+/// only logs that the relay refused, so a refusal, and a relay that hangs up
+/// after the first few events, look like complete answers.
+async fn ask(
+    client: &Client,
+    url: &RelayUrl,
+    filter: &Filter,
+    timeout: Duration,
+) -> Result<(BTreeSet<Event>, End), nostr_sdk::error::Error> {
+    let mut events = BTreeSet::new();
+    let relay = client.relay(url).await?;
+    let connected = || relay.as_ref().is_some_and(|r| r.status().is_connected());
+    // nostr-sdk would connect again after a while, and ask then.
+    if !connected() {
+        return Ok((events, End::HungUp { asked: false }));
+    }
+    let started = Instant::now();
+    let mut answer = client
+        .stream_events(ReqTarget::single(url, [filter.clone()]))
+        .timeout(timeout)
+        .await?;
+    let mut failure = None;
+    while let Some((_, item)) = answer.next().await {
+        match item {
+            Ok(event) => {
+                if events.len() >= MAX_ANSWER && !events.contains(&event) {
+                    return Err(nostr_sdk::error::Error::other("too many fetched events"));
+                }
+                events.insert(event);
+            }
+            Err(e) => failure = Some(e),
+        }
+    }
+    let end = match failure {
+        Some(e) if e.kind() == ErrorKind::Rejected => End::Refused(e.to_string()),
+        _ if !connected() => End::HungUp { asked: true },
+        Some(e) => return Err(e),
+        // A timeout ends the answer without an error.
+        None if started.elapsed() >= timeout => End::TimedOut,
+        None => End::Complete,
+    };
+    Ok((events, end))
+}
+
 /// The newest profile `relays` have for `pubkey`, without an identity or
 /// a store: to show whose key the user is about to import. `Ok(None)` if
-/// a relay was reached but no profile came back; an error if no relay
-/// could be reached.
+/// a relay answered that it has none; an error if no relay could be reached
+/// or none answered.
 pub async fn lookup_profile(
     relays: &[RelayUrl],
     pubkey: PublicKey,
@@ -261,20 +328,26 @@ pub async fn lookup_profile(
     let mut last_error = None;
     let mut answered = false;
     for url in attempt.success.keys() {
-        let request = client
-            .fetch_events(ReqTarget::single(url, [filter.clone()]))
-            .timeout(timeout);
-        match request.await {
-            Ok(found) => {
-                answered = true;
+        match ask(&client, url, &filter, timeout).await {
+            Ok((found, end)) => {
                 events.extend(found);
+                let why = match end {
+                    End::Complete => {
+                        answered = true;
+                        continue;
+                    }
+                    End::TimedOut => "no answer in time".to_string(),
+                    End::Refused(why) => why,
+                    End::HungUp { .. } => "the connection was lost".to_string(),
+                };
+                last_error = Some(Error::Relay(why));
             }
-            Err(e) => last_error = Some(e),
+            Err(e) => last_error = Some(e.into()),
         }
     }
     client.shutdown().await;
-    if let (false, Some(e)) = (answered, last_error) {
-        return Err(e.into());
+    if let (false, true, Some(e)) = (answered, events.is_empty(), last_error) {
+        return Err(e);
     }
     Ok(events
         .into_iter()
@@ -779,6 +852,9 @@ impl RelayPass<'_> {
         // Threads this relay had been asked about before this sync.
         let asked = self.kremvax.state.relay_threads(self.url)?;
         for group in groups {
+            if self.report.cut_short {
+                break;
+            }
             self.sync_group(group, &asked).await?;
         }
         Ok(())
@@ -1139,73 +1215,76 @@ impl RelayPass<'_> {
         (out, false, false)
     }
 
-    /// Send one request. Returns how many events the relay sent, those
-    /// that match the filter, and whether the relay finished answering.
+    /// Send one request, unless the relay hung up or asked Kremvax to slow
+    /// down before. Returns how many events the relay sent, those that match
+    /// the filter, and whether the relay finished answering.
     ///
-    /// A timeout ends the request without an error, so a request that took
-    /// the whole timeout counts as unfinished. Events that do not match the
-    /// filter are dropped, so a relay cannot push sync positions with
-    /// events nobody asked for.
+    /// Events that do not match the filter are dropped, so a relay cannot
+    /// push sync positions with events nobody asked for.
     async fn request(&mut self, filter: &Filter) -> (usize, Vec<Event>, bool) {
-        let started = Instant::now();
-        let answer = self.ask(filter).await;
-        let waited = started.elapsed();
-        let finished = answer.is_ok() && waited < self.opts.timeout;
-        let (items, refused) = match &answer {
-            Ok((events, refused)) => (events.len(), *refused),
-            Err(_) => (0, true),
-        };
+        if self.report.cut_short {
+            return (0, Vec::new(), false);
+        }
         let question = Question::of(filter);
-        self.report
-            .traffic
-            .asked(question, items, finished && !refused, waited);
-        match answer {
-            Ok((events, _)) => {
-                if !finished {
-                    self.report
-                        .problems
-                        .push("a query did not finish in time; it will be asked again".into());
-                }
-                let returned = events.len();
-                let (matching, other): (Vec<Event>, Vec<Event>) = events
-                    .into_iter()
-                    .partition(|e| filter.match_event(e, MatchEventOptions::new()));
-                self.report.invalid += other.len();
-                (returned, matching, finished)
-            }
+        let started = Instant::now();
+        let (events, end) = match ask(self.client, self.url, filter, self.opts.timeout).await {
+            Ok(answer) => answer,
             Err(e) => {
-                self.report.problems.push(e.to_string());
-                (0, Vec::new(), false)
+                self.report
+                    .traffic
+                    .asked(question, 0, false, started.elapsed());
+                self.problem(e.to_string());
+                return (0, Vec::new(), false);
+            }
+        };
+        let finished = matches!(end, End::Complete);
+        if !matches!(end, End::HungUp { asked: false }) {
+            self.report
+                .traffic
+                .asked(question, events.len(), finished, started.elapsed());
+        }
+        match end {
+            End::Complete => {}
+            End::TimedOut => {
+                self.problem("a query did not finish in time; it will be asked again".into());
+            }
+            End::Refused(why) => match why.strip_prefix("rate-limited:") {
+                Some(why) => {
+                    self.report.cut_short = true;
+                    self.problem(format!(
+                        "asked Kremvax to slow down ({}); the rest will be asked for next time",
+                        why.trim()
+                    ));
+                }
+                // Perhaps only this kind of question, so the others are
+                // still asked.
+                None => {
+                    self.problem(format!(
+                        "refused a question ({why}); it will be asked again"
+                    ));
+                }
+            },
+            End::HungUp { .. } => {
+                self.report.cut_short = true;
+                self.problem(
+                    "hung up before it was done; the rest will be asked for next time".into(),
+                );
             }
         }
+        let returned = events.len();
+        let (matching, other): (Vec<Event>, Vec<Event>) = events
+            .into_iter()
+            .partition(|e| filter.match_event(e, MatchEventOptions::new()));
+        self.report.invalid += other.len();
+        (returned, matching, finished)
     }
 
-    /// [`Client::fetch_events`] for this relay alone, which also says
-    /// whether the relay refused to answer or the question could not be
-    /// sent. nostr-sdk only logs that, and returns what there is.
-    async fn ask(
-        &self,
-        filter: &Filter,
-    ) -> Result<(BTreeSet<Event>, bool), nostr_sdk::error::Error> {
-        let mut answer = self
-            .client
-            .stream_events(ReqTarget::single(self.url, [filter.clone()]))
-            .timeout(self.opts.timeout)
-            .await?;
-        let mut events = BTreeSet::new();
-        let mut refused = false;
-        while let Some((_, item)) = answer.next().await {
-            match item {
-                Ok(event) => {
-                    if events.len() >= MAX_ANSWER && !events.contains(&event) {
-                        return Err(nostr_sdk::error::Error::other("too many fetched events"));
-                    }
-                    events.insert(event);
-                }
-                Err(_) => refused = true,
-            }
+    /// Report a problem, once: a relay that refuses one question often
+    /// refuses many.
+    fn problem(&mut self, problem: String) {
+        if !self.report.problems.contains(&problem) {
+            self.report.problems.push(problem);
         }
-        Ok((events, refused))
     }
 
     /// Check, classify and store the events that answered the last question

@@ -58,6 +58,17 @@ their posts are, and to be able to keep copies in more places.
 6. **A guide to running your own relay,** and a list of relays whose
    operators are glad to have copies.
 7. **Exporting everything** to a file that anyone can load.
+8. **A check that anyone can run,** to compare notes: "this is what my
+   relays have, what do yours say?" Someone who missed posts would see it.
+   `check` is close, but:
+   - It says how many posts a relay has that you lack only where negentropy
+     works, so on `relay.ditto.pub` and not on `relay.primal.net`. There,
+     it could ask for everything in your groups since a date, as a first
+     sync does.
+   - It gives a number. It should say which posts, and offer to fetch them.
+   - Numbers compare only between people who follow the same groups, so it
+     should count for each group.
+   - It isn't in the downloads.
 
 Before 5, many people's clients would ask the same relays the same things.
 They should wait a day before copying a new post, start at random times, and

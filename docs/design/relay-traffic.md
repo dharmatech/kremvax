@@ -73,10 +73,11 @@ hangs up. Per relay that is:
   nothing new, that took 43 seconds for 100 groups, and over 6 minutes for
   1,000.
 
-**A refused question can lose replies.** When a relay says "slow down",
-Kremvax takes it for an empty answer and says nothing, and a reply can stay
-missing for good. That is in the released versions, and matters from about
-24 groups on ([more](relay-traffic-measured.md#two-things-found-on-the-way)).
+**A strict relay refuses the last groups.** From about 24 groups on, one
+sync can ask more than such a relay takes. Since alpha.26, Kremvax then
+stops, says so, and asks again at the next sync, but it starts with the same
+groups every time. Until alpha.25 it took a refusal for an empty answer
+([more](relay-traffic-measured.md#two-things-found-on-the-way)).
 
 ## What relays limit
 

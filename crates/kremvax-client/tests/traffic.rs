@@ -381,32 +381,39 @@ async fn a_relay_that_is_down_has_syncs_without_connections() {
     assert_eq!((total.syncs, total.traffic.connections), (1, 0));
 }
 
-/// Refuses every question.
+/// Refuses every question, for this reason.
 #[derive(Debug)]
-struct Busy;
+struct Refusing(MachineReadablePrefix);
 
-impl QueryPolicy for Busy {
+impl QueryPolicy for Refusing {
     fn admit_query<'a>(
         &'a self,
         _query: &'a mut Filter,
         _addr: &'a SocketAddr,
     ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
-        Box::pin(async {
-            QueryPolicyResult::reject(MachineReadablePrefix::RateLimited, "slow down")
-        })
+        Box::pin(async { QueryPolicyResult::reject(self.0.clone(), "not now") })
     }
 }
 
+/// Refused questions count, and those that weren't asked because the relay
+/// was busy don't.
 #[tokio::test]
 async fn refused_questions_are_counted() {
-    let relay = LocalRelay::builder().query_policy(Busy).build();
-    relay.run().await.unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let k = reader(&dir, &relay.url().await, &["comp.lang.lisp"]).await;
-    let report = sync(&k).await;
-    let total = report.relays[0].traffic.total();
-    assert!(total.count > 0);
-    assert_eq!(total.failed, total.count);
-    assert_eq!(total.items, 0);
-    assert!(total.bytes_up > 0 && total.bytes_down > 0);
+    for (prefix, asked) in [
+        (MachineReadablePrefix::Restricted, 5),
+        (MachineReadablePrefix::RateLimited, 1),
+    ] {
+        let relay = LocalRelay::builder().query_policy(Refusing(prefix)).build();
+        relay.run().await.unwrap();
+        let (url, log) = between(&relay.url().await).await;
+        let dir = tempfile::tempdir().unwrap();
+        let k = reader(&dir, &url, &["comp.lang.lisp"]).await;
+        let report = sync(&k).await;
+        let total = report.relays[0].traffic.total();
+        assert_eq!(total.count, asked);
+        assert_eq!(total.count, take(&log).asked().len());
+        assert_eq!(total.failed, total.count);
+        assert_eq!(total.items, 0);
+        assert!(total.bytes_up > 0 && total.bytes_down > 0);
+    }
 }
