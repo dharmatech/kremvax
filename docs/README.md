@@ -51,6 +51,8 @@ that have since changed.
 - [What Kremvax asks of relays](design/relay-traffic.md): how much, what
   it grows with, and what could be better
   ([what we measured](design/relay-traffic-measured.md))
+- [Asking relays for less](design/relay-plan.md): every idea for it, one
+  line each, and where it stands
 - [Backup relays](design/backup-relays.md): seeing where posts are, and
   keeping more copies
 - [Testing against real relays](relay-testing.md)
@@ -59,7 +61,7 @@ that have since changed.
 
 ### Ideas for later
 
-Speculative notes, in the `design` folder. Nothing in them is decided.
+Speculative notes. Nothing in them is decided.
 
 - [Annotations](design/annotations.md): tagging posts "well written",
   "joke" or "bait and switch", weighed by whom you trust
