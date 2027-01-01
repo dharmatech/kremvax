@@ -75,11 +75,13 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use futures::future::join_all;
 use kremvax_core::{GroupName, Post, classify, liked, reaction_target};
 use nostr_sdk::prelude::*;
 
 use crate::error::{Error, Result};
 use crate::explore::keeps;
+use crate::progress::{Asked, InGroup, Listener, Step};
 use crate::replies::root_of;
 use crate::state::FROM_THE_START;
 use crate::store::{
@@ -142,6 +144,8 @@ pub struct SyncOptions {
     /// How long to go on offering a post to a relay that hasn't taken it,
     /// from when another relay did.
     pub give_up_after: Duration,
+    /// Who hears of each step while the sync runs.
+    pub progress: Listener,
 }
 
 impl Default for SyncOptions {
@@ -153,6 +157,7 @@ impl Default for SyncOptions {
             max_reactions: MAX_REACTIONS,
             ask_again_after: Duration::from_secs(24 * 60 * 60),
             give_up_after: Duration::from_secs(7 * 24 * 60 * 60),
+            progress: Listener::default(),
         }
     }
 }
@@ -394,7 +399,7 @@ impl Kremvax {
     /// subscribed groups, and replies to the user in any group, from each
     /// of them.
     pub async fn sync_with(&self, opts: &SyncOptions) -> Result<SyncReport> {
-        let (line, relays) = self.connect(opts.timeout).await?;
+        let (line, relays) = self.connect(opts).await?;
         let mut report = SyncReport {
             relays,
             ..SyncReport::default()
@@ -406,7 +411,7 @@ impl Kremvax {
 
     /// Connect to every configured relay, with one report per relay in
     /// config order saying whether it worked. [`Kremvax::hang_up`] ends it.
-    pub(crate) async fn connect(&self, timeout: Duration) -> Result<(Line, Vec<RelayReport>)> {
+    pub(crate) async fn connect(&self, opts: &SyncOptions) -> Result<(Line, Vec<RelayReport>)> {
         let relays = self.relays();
         if relays.is_empty() {
             return Err(Error::NoRelays);
@@ -416,20 +421,27 @@ impl Kremvax {
         for url in &relays {
             client.add_relay(url.clone()).await?;
         }
-        // One attempt per relay: an unreachable relay fails at once
-        // instead of holding everything up.
-        let attempt = client.try_connect().timeout(timeout).await;
+        // One attempt per relay, side by side: an unreachable relay fails at
+        // once instead of holding everything up. A relay listed twice has
+        // one connection.
+        let distinct: HashSet<&RelayUrl> = relays.iter().collect();
+        let attempts = distinct.into_iter().map(async |url| {
+            opts.progress.tell(url, || Step::Connecting);
+            let outcome = client.try_connect_relay(url, opts.timeout).await;
+            let problem = outcome.err().map(|why| format!("could not connect: {why}"));
+            opts.progress.tell(url, || Step::Connected {
+                took: started.elapsed(),
+                problem: problem.clone(),
+            });
+            (url, problem)
+        });
+        let problems: HashMap<_, _> = join_all(attempts).await.into_iter().collect();
         let connecting = started.elapsed();
         let mut reports = Vec::with_capacity(relays.len());
         for url in &relays {
-            let mut report = RelayReport::new(url.clone(), attempt.success.contains_key(url));
-            if !report.connected {
-                let why = attempt.failed.get(url).map(String::as_str);
-                report.problems.push(format!(
-                    "could not connect: {}",
-                    why.unwrap_or("no answer in time")
-                ));
-            }
+            let problem = &problems[url];
+            let mut report = RelayReport::new(url.clone(), problem.is_none());
+            report.problems.extend(problem.clone());
             if let Some(relay) = client.relay(url).await? {
                 report.traffic.watch(relay.stats().clone());
             }
@@ -466,6 +478,7 @@ impl Kremvax {
                 report: relay_report,
                 found: &mut found,
                 followed: None,
+                group: None,
             };
             pass.fetch_groups(&report.groups).await?;
             pass.fetch_replies_to_me().await?;
@@ -557,6 +570,7 @@ impl Kremvax {
                 report: relay_report,
                 found: &mut ignored,
                 followed: None,
+                group: None,
             };
             let mut complete = true;
             for filter in &filters {
@@ -647,6 +661,7 @@ impl Kremvax {
                 report: relay_report,
                 found: &mut *found,
                 followed: None,
+                group: None,
             };
             for filter in &filters {
                 let (events, _) = pass.fetch(filter.clone()).await;
@@ -703,6 +718,7 @@ impl Kremvax {
             {
                 continue;
             }
+            opts.progress.tell(&relay.url, || Step::Offering);
             let started = Instant::now();
             let outcome = client
                 .send_event(event)
@@ -710,15 +726,21 @@ impl Kremvax {
                 .ok_timeout(opts.timeout)
                 .await;
             let accepted = matches!(&outcome, Ok(o) if o.success.contains_key(&relay.url));
-            relay.traffic.offered(accepted, started.elapsed());
+            let took = started.elapsed();
+            relay.traffic.offered(accepted, took, false);
             let why = match outcome {
-                Ok(_) if accepted => {
-                    relay.accepted += 1;
-                    self.state.forget_missed(&relay.url, &post.id)?;
-                    continue;
-                }
-                Ok(output) => why_not(&output.failed, &relay.url),
-                Err(e) => e.to_string(),
+                Ok(_) if accepted => None,
+                Ok(output) => Some(why_not(&output.failed, &relay.url)),
+                Err(e) => Some(e.to_string()),
+            };
+            opts.progress.tell(&relay.url, || Step::Offered {
+                took,
+                problem: why.clone(),
+            });
+            let Some(why) = why else {
+                relay.accepted += 1;
+                self.state.forget_missed(&relay.url, &post.id)?;
+                continue;
             };
             self.state.missed_again(&relay.url, &post.id, &why)?;
             failed.insert(relay.url.clone());
@@ -747,6 +769,9 @@ impl Kremvax {
             .collect();
         for entry in self.state.outbox()? {
             let id = entry.event.id;
+            for url in &connected {
+                opts.progress.tell(url, || Step::Offering);
+            }
             let started = Instant::now();
             let outcome = if connected.is_empty() {
                 Ok(Output::new(id))
@@ -760,9 +785,18 @@ impl Kremvax {
             // All of them were offered it at once, so each has the time the
             // slowest took.
             let waited = started.elapsed();
-            for relay in report.relays.iter_mut().filter(|r| r.connected) {
+            let offered = report.relays.iter_mut().filter(|r| r.connected);
+            for (ix, relay) in offered.enumerate() {
                 let accepted = matches!(&outcome, Ok(o) if o.success.contains_key(&relay.url));
-                relay.traffic.offered(accepted, waited);
+                relay.traffic.offered(accepted, waited, ix > 0);
+                opts.progress.tell(&relay.url, || Step::Offered {
+                    took: waited,
+                    problem: match &outcome {
+                        Ok(_) if accepted => None,
+                        Ok(output) => Some(why_not(&output.failed, &relay.url)),
+                        Err(e) => Some(e.to_string()),
+                    },
+                });
             }
             let reason = match outcome {
                 Ok(output) if !output.success.is_empty() => {
@@ -883,18 +917,26 @@ pub(crate) struct RelayPass<'a> {
     /// groups with a top-level name (see [`keeps`]). `None` in a sync,
     /// which asks only for what the user wants.
     pub followed: Option<&'a HashSet<GroupName>>,
+    /// The group being asked about, in a sync that goes through them.
+    pub group: Option<InGroup>,
 }
 
 impl RelayPass<'_> {
     async fn fetch_groups(&mut self, groups: &[GroupName]) -> Result<()> {
         // Threads this relay had been asked about before this sync.
         let asked = self.kremvax.state.relay_threads(self.url)?;
-        for group in groups {
+        for (ix, group) in groups.iter().enumerate() {
             if self.report.cut_short {
                 break;
             }
+            self.group = Some(InGroup {
+                name: group.clone(),
+                number: ix + 1,
+                of: groups.len(),
+            });
             self.sync_group(group, &asked).await?;
         }
+        self.group = None;
         Ok(())
     }
 
@@ -1382,15 +1424,28 @@ impl RelayPass<'_> {
             return (0, Vec::new(), false);
         }
         let question = Question::of(filter);
+        let asked = || Asked {
+            question,
+            group: self.group.clone(),
+        };
+        let progress = &self.opts.progress;
+        progress.tell(self.url, || Step::Asking(asked()));
         let started = Instant::now();
-        let (events, end) = match ask(self.client, self.url, filter, self.opts.timeout).await {
+        let answer = ask(self.client, self.url, filter, self.opts.timeout).await;
+        let took = started.elapsed();
+        let (events, end) = match answer {
             Ok(answer) => answer,
             Err(e) => {
+                let problem = e.to_string();
+                progress.tell(self.url, || Step::Answered {
+                    asked: asked(),
+                    items: 0,
+                    took,
+                    problem: Some(problem.clone()),
+                });
                 self.report.interrupted += 1;
-                self.report
-                    .traffic
-                    .asked(question, 0, false, started.elapsed());
-                self.problem(e.to_string());
+                self.report.traffic.asked(question, 0, false, took);
+                self.problem(problem);
                 return (0, Vec::new(), false);
             }
         };
@@ -1398,38 +1453,43 @@ impl RelayPass<'_> {
         if !matches!(end, End::HungUp { asked: false }) {
             self.report
                 .traffic
-                .asked(question, events.len(), finished, started.elapsed());
+                .asked(question, events.len(), finished, took);
         }
-        match end {
-            End::Complete => {}
+        let problem = match end {
+            End::Complete => None,
             End::TimedOut => {
                 self.report.interrupted += 1;
-                self.problem("a query did not finish in time; it will be asked again".into());
+                Some("a query did not finish in time; it will be asked again".to_string())
             }
             End::Refused(why) => match why.strip_prefix("rate-limited:") {
                 Some(why) => {
                     self.report.interrupted += 1;
                     self.report.cut_short = true;
-                    self.problem(format!(
+                    Some(format!(
                         "asked Kremvax to slow down ({}); the rest will be asked for next time",
                         why.trim()
-                    ));
+                    ))
                 }
                 // Perhaps only this kind of question, so the others are
                 // still asked.
-                None => {
-                    self.problem(format!(
-                        "refused a question ({why}); it will be asked again"
-                    ));
-                }
+                None => Some(format!(
+                    "refused a question ({why}); it will be asked again"
+                )),
             },
             End::HungUp { .. } => {
                 self.report.interrupted += 1;
                 self.report.cut_short = true;
-                self.problem(
-                    "hung up before it was done; the rest will be asked for next time".into(),
-                );
+                Some("hung up before it was done; the rest will be asked for next time".to_string())
             }
+        };
+        progress.tell(self.url, || Step::Answered {
+            asked: asked(),
+            items: events.len(),
+            took,
+            problem: problem.clone(),
+        });
+        if let Some(problem) = problem {
+            self.problem(problem);
         }
         let returned = events.len();
         let (matching, other): (Vec<Event>, Vec<Event>) = events
@@ -1462,6 +1522,7 @@ impl RelayPass<'_> {
     ) -> Result<Accepted> {
         let now = Timestamp::now();
         let latest_allowed = latest_allowed();
+        let before = (self.report.new, self.report.duplicates);
         let mut got = Accepted::default();
         for event in events {
             if event.verify().is_err() || event.created_at > latest_allowed {
@@ -1503,6 +1564,13 @@ impl RelayPass<'_> {
             }
         }
         self.report.traffic.stored(question, got.new_events.len());
+        let new = self.report.new - before.0;
+        let duplicates = self.report.duplicates - before.1;
+        if new + duplicates > 0 {
+            self.opts
+                .progress
+                .tell(self.url, || Step::Stored { new, duplicates });
+        }
         Ok(got)
     }
 

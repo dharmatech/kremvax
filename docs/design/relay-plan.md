@@ -136,6 +136,7 @@ the same posts, likes and deletions.
 | Tool | What it is for |
 |---|---|
 | `kremvax sync --traffic`, `kremvax traffic --daily` | Real use |
+| `kremvax sync --verbose` | Every question of one sync, in order, and how long its answer took |
 | `tools/measure-sync.py` | Made-up groups, posts and people. `--check` counts again from outside |
 | `tools/relay-proxy.py` | Every message between Kremvax and a relay |
 | `tools/measure-traffic.py` | Kremvax beside other programs |

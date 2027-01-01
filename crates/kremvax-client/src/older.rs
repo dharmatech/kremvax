@@ -78,7 +78,7 @@ impl Kremvax {
         group: &GroupName,
         opts: &SyncOptions,
     ) -> Result<OlderReport> {
-        let (line, relays) = self.connect(opts.timeout).await?;
+        let (line, relays) = self.connect(opts).await?;
         let mut report = OlderReport {
             group: group.clone(),
             threads: 0,
@@ -121,6 +121,7 @@ impl Kremvax {
                     report: relay,
                     found: &mut found,
                     followed: None,
+                    group: None,
                 };
                 match step {
                     Step::Threads => {

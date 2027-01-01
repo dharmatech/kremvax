@@ -17,6 +17,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 
+# The size of the terminal, for the lines `sync` shows while it runs.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["termios"] }
+
 [dev-dependencies]
 nostr-sdk = { workspace = true, features = ["local-relay"] }
 tempfile = { workspace = true }

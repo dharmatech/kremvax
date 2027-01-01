@@ -4383,6 +4383,7 @@ version = "0.1.0-alpha.27"
 dependencies = [
  "kremvax-client",
  "nostr-sdk",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

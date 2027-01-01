@@ -154,7 +154,7 @@ impl Kremvax {
     /// them. It is a few requests to each relay. Sync positions don't move,
     /// and the user isn't subscribed to the group.
     pub async fn download_with(&self, id: &EventId, opts: &SyncOptions) -> Result<Downloaded> {
-        let (line, mut relays) = self.connect(opts.timeout).await?;
+        let (line, mut relays) = self.connect(opts).await?;
         let fetched = self
             .download_inner(&line.client, id, opts, &mut relays)
             .await;
@@ -186,6 +186,7 @@ impl Kremvax {
                 report,
                 found: &mut found,
                 followed: None,
+                group: None,
             };
             if !self.store.has(id).await? {
                 let (events, _) = pass.fetch(Filter::new().id(*id)).await;

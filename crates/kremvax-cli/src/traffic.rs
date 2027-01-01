@@ -88,7 +88,7 @@ fn kb(bytes: u64) -> String {
     format!("{:.1}", bytes as f64 / 1000.0)
 }
 
-fn seconds(d: Duration) -> String {
+pub fn seconds(d: Duration) -> String {
     format!("{:.1}", d.as_secs_f64())
 }
 
@@ -153,10 +153,8 @@ pub fn print_report(relays: &[RelayReport], took: Took) {
 
 fn render_report(relays: &[RelayReport], took: Took) -> String {
     let mut out = String::new();
-    let mut waited = Duration::ZERO;
     for relay in relays.iter().filter(|r| r.connected) {
         let total = relay.traffic.total();
-        waited += total.waited;
         let _ = write!(
             out,
             "\nTraffic with {}: {}, {}, {} KB up, {} KB down",
@@ -172,15 +170,19 @@ fn render_report(relays: &[RelayReport], took: Took) -> String {
         };
         out.push_str(&render_kinds(&relay.traffic, "  "));
     }
-    let _ = writeln!(
-        out,
-        "\nIt took {} s: {} s to connect, {} s waiting for answers, and the rest on this \
+    let _ = writeln!(out, "\n{}", render_took(took));
+    out
+}
+
+/// How long a sync or a scan took, in a sentence.
+pub fn render_took(took: Took) -> String {
+    format!(
+        "It took {} s: {} s to connect, {} s waiting for answers, and the rest on this \
          computer.",
         seconds(took.all),
         seconds(took.connecting),
-        seconds(waited),
-    );
-    out
+        seconds(took.waiting),
+    )
 }
 
 fn render_history(history: &TrafficHistory, step: Step) -> String {

@@ -83,6 +83,16 @@ impl Default for ScanOptions {
     }
 }
 
+impl ScanOptions {
+    /// For what a scan does as a sync does.
+    fn for_relays(&self) -> SyncOptions {
+        SyncOptions {
+            timeout: self.timeout,
+            ..SyncOptions::default()
+        }
+    }
+}
+
 /// What a scan did.
 #[derive(Debug, Clone, Default)]
 pub struct ScanReport {
@@ -172,7 +182,7 @@ impl Kremvax {
         prefix: Option<&GroupName>,
         opts: &ScanOptions,
     ) -> Result<ScanReport> {
-        let (line, relays) = self.connect(opts.timeout).await?;
+        let (line, relays) = self.connect(&opts.for_relays()).await?;
         let mut report = ScanReport {
             relays,
             ..ScanReport::default()
@@ -191,10 +201,7 @@ impl Kremvax {
         opts: &ScanOptions,
         report: &mut ScanReport,
     ) -> Result<()> {
-        let sync_opts = SyncOptions {
-            timeout: opts.timeout,
-            ..SyncOptions::default()
-        };
+        let sync_opts = opts.for_relays();
         let followed: HashSet<GroupName> = self.subscriptions()?.into_iter().collect();
         // Replies stored by earlier scans whose thread had not arrived.
         let orphans = self.orphans(prefix, &followed).await?;
@@ -363,6 +370,7 @@ impl Run<'_> {
                 report: relay_report,
                 found: self.found,
                 followed: Some(self.followed),
+                group: None,
             };
             for query in queries {
                 scan_query(&mut pass, query).await?;
@@ -384,6 +392,7 @@ impl Run<'_> {
                 report: relay_report,
                 found: self.found,
                 followed: Some(self.followed),
+                group: None,
             };
             pass.fetch_missing(replies.to_vec()).await?;
         }

@@ -5,6 +5,7 @@
 //! (see the `json` module). All behavior lives in the library.
 
 mod json;
+mod progress;
 mod traffic;
 
 use std::fmt::Write as _;
@@ -17,8 +18,9 @@ use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
     Activity, Author, BrowseList, Draft, Event, EventId, GroupName, GroupNode, Kremvax, Likes,
     LikesOfYou, Mentionable, Missed, Mute, Muted, MutedEntry, OlderReport, Paths, ProfileUpdate,
-    ReadingMode, RelayReport, ScanReport, Shown, ThreadView, compose, config, trust,
+    ReadingMode, RelayReport, ScanReport, Shown, SyncOptions, ThreadView, compose, config, trust,
 };
+use progress::Live;
 use serde::Serialize;
 
 const USAGE: &str = "\
@@ -57,11 +59,14 @@ Groups:
   groups                      List the groups you follow
 
 Reading (works offline):
-  sync [--traffic]            Send your queued posts, then fetch new ones
+  sync [--verbose] [--traffic]
+                              Send your queued posts, then fetch new ones
                               in your groups, and replies to you and likes
                               of your posts in any group, subscribed or not.
-                              --traffic also shows what it asked of each
-                              relay, and the data and time that took
+                              In a terminal, it shows what it is doing.
+                              --verbose lists every question instead, as it
+                              is answered. --traffic also shows what it asked
+                              of each relay, and the data and time that took
   replies                     List the replies to you: posts that answer
                               yours, are in threads you started, or mention
                               you, in any group. Your reading mode and
@@ -470,8 +475,12 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         }
         "sync" => {
             let traffic = take_flag(&mut args, "--traffic");
+            let verbose = take_flag(&mut args, "--verbose");
             positional(args, [])?;
-            sync(&k, traffic, json).await?;
+            if verbose && json {
+                return usage("--verbose doesn't go with --json, which prints one object");
+            }
+            sync(&k, traffic, verbose, json).await?;
         }
         "traffic" => traffic::command(&k, args, json)?,
         "replies" => {
@@ -849,8 +858,23 @@ async fn groups(k: &Kremvax, json: bool) -> Res {
     Ok(())
 }
 
-async fn sync(k: &Kremvax, traffic: bool, json: bool) -> Res {
-    let report = k.sync().await?;
+async fn sync(k: &Kremvax, traffic: bool, verbose: bool, json: bool) -> Res {
+    let mut opts = SyncOptions::default();
+    let mut live = None;
+    if verbose {
+        opts.progress = progress::log(&k.relays(), &k.subscriptions()?);
+    } else if !json {
+        live = progress::Live::start(&k.relays());
+        opts.progress = live.as_ref().map(Live::listener).unwrap_or_default();
+    }
+    let result = k.sync_with(&opts).await;
+    if let Some(live) = live {
+        live.stop();
+    }
+    let report = result?;
+    if verbose {
+        println!();
+    }
     if json {
         if report.relays.iter().all(|r| !r.connected) {
             return Err(unreached("no relay could be reached", &report.relays));
@@ -872,7 +896,10 @@ async fn sync(k: &Kremvax, traffic: bool, json: bool) -> Res {
             println!("  {}: {}", short_id(id), clean(why));
         }
     }
-    print_relays(&report.relays);
+    print_relays(&report.relays, true);
+    if !traffic {
+        println!("{}", traffic::render_took(report.took));
+    }
     print_missed(&k.missed()?);
     if report.new_posts > 0 {
         println!("{} to read.", plural_new(report.new_posts, "post"));
@@ -1086,11 +1113,16 @@ fn render_likes_of_you(found: &LikesOfYou) -> String {
     out
 }
 
-/// What each relay did in a sync or a scan.
-fn print_relays(relays: &[RelayReport]) {
+/// What each relay did in a sync or a scan, and with `times`, how long
+/// Kremvax waited for its answers.
+fn print_relays(relays: &[RelayReport], times: bool) {
     for r in relays {
         if r.connected {
-            println!("{}: {} new, {} already here", r.url, r.new, r.duplicates);
+            print!("{}: {} new, {} already here", r.url, r.new, r.duplicates);
+            if times {
+                print!(", {} s", traffic::seconds(r.traffic.total().waited));
+            }
+            println!();
         } else {
             println!("{}: not reached", r.url);
         }
@@ -1190,7 +1222,7 @@ fn print_scan(report: &ScanReport) {
     } else {
         println!("Scanned everything under {}.", names.join(", "));
     }
-    print_relays(&report.relays);
+    print_relays(&report.relays, false);
 }
 
 /// One line of the Browse table: a group, or a branch with everything
@@ -1337,7 +1369,7 @@ fn print_older(report: &OlderReport, unreached: bool) {
         (0, false) => println!("Your relays have no older threads in {group}."),
         (n, _) => println!("Fetched {} in {group}.", plural(n, "older thread")),
     }
-    print_relays(&report.relays);
+    print_relays(&report.relays, false);
 }
 
 async fn print_threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {

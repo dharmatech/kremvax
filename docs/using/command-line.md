@@ -166,6 +166,40 @@ store, and `post` and `reply` queue posts in an outbox that `sync` sends
 to all your relays. If one of them is down or refuses a post, later syncs
 offer it that post again.
 
+## Watch a sync
+
+In a terminal, `kremvax sync` has a line for each relay while it runs: what
+it is asking, and how long it has waited for that relay so far. The relays
+are asked one after another.
+
+```text
+wss://relay.primal.net  2 new, 38 already here    8.8 s
+wss://relay.ditto.pub   group 4 of 7: likes       2.1 s
+wss://relay.example     waiting its turn
+So far                                           12.0 s
+```
+
+When it is done, a summary takes their place, with the time for each relay
+and in all. Into a file or another program, it prints the summary alone.
+
+`kremvax sync --verbose` lists every question as it is answered, and every
+post sent, which is good for finding out why a sync is slow, and for
+showing to others:
+
+```text
+    AT  RELAY             ASKED FOR       GROUP           ITEMS  SECONDS
+   0.7  relay.ditto.pub   (connected)                                0.7
+   0.9  relay.primal.net  (connected)                                0.9
+   1.2  relay.primal.net  new threads     comp.lang.lisp      1      0.3
+   1.4  relay.primal.net  new replies     comp.lang.lisp      3      0.2
+   1.4  relay.primal.net  2 new
+```
+
+`AT` is the time since the start, and `SECONDS` how long the relay took.
+`ITEMS` are what it sent back, and a line such as `2 new` follows when
+Kremvax didn't have some of them. What went wrong is at the end of the line.
+The log names your relays and your groups, and nothing else about you.
+
 ## What a sync asks of your relays
 
 `kremvax sync --traffic` also shows what the sync asked of each relay, by

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 dirs = { workspace = true }
+futures = "0.3"
 kremvax-core = { path = "../kremvax-core" }
 nostr = { workspace = true }
 nostr-database = { workspace = true }
@@ -19,7 +20,6 @@ serde = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
-futures = "0.3"
 # The Markdown parser GPUI Kit's text view uses, to check text::markdown.
 markdown = "1"
 nostr-sdk = { workspace = true, features = ["local-relay"] }

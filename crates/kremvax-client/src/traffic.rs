@@ -191,6 +191,9 @@ pub struct Traffic {
     pub asked: BTreeMap<Question, Tally>,
     /// The user's posts, likes, profile and so on, sent to this relay.
     pub sent: Tally,
+    /// The part of `sent.waited` in which another relay was offered the same
+    /// thing, and that is in its count too.
+    shared: Duration,
     meter: Option<Meter>,
 }
 
@@ -233,6 +236,7 @@ impl Traffic {
             self.asked.entry(*question).or_default().add(tally);
         }
         self.sent.add(&other.sent);
+        self.shared += other.shared;
     }
 
     /// Count what goes by on the connection `stats` is about.
@@ -305,8 +309,12 @@ impl Traffic {
         }
     }
 
-    /// The relay was offered a post of the user's.
-    pub(crate) fn offered(&mut self, accepted: bool, waited: Duration) {
+    /// The relay was offered a post of the user's: `together` with others,
+    /// of which the first has counted the wait already, or by itself.
+    pub(crate) fn offered(&mut self, accepted: bool, waited: Duration, together: bool) {
+        if together {
+            self.shared += waited;
+        }
         self.sent.count += 1;
         self.sent.failed += usize::from(!accepted);
         self.sent.waited += waited;
@@ -349,11 +357,14 @@ impl Errand {
 /// How long a sync or a scan took.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Took {
-    /// From start to end. What is left after connecting and waiting for the
-    /// relays' answers ([`Tally::waited`]) is work on this computer.
+    /// From start to end. What is left after `connecting` and `waiting` is
+    /// work on this computer.
     pub all: Duration,
     /// Connecting to the relays, to all of them at once.
     pub connecting: Duration,
+    /// Waiting for the relays' answers. Less than their [`Tally::waited`]
+    /// added up, when something was sent to several at once.
+    pub waiting: Duration,
 }
 
 /// Open connections to the relays, for one errand.
@@ -726,6 +737,10 @@ impl Kremvax {
         let took = Took {
             all: line.started.elapsed(),
             connecting: line.connecting,
+            waiting: relays
+                .iter()
+                .map(|r| r.traffic.total().waited - r.traffic.shared)
+                .sum(),
         };
         // A sync that worked hasn't failed because its statistics could not
         // be written: they have a gap then.

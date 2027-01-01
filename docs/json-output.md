@@ -613,7 +613,8 @@ or null if it couldn't be reached.
 ```
 
 This is the library's `SyncReport` as it is. It is printed when the
-sync ends; there are no progress lines. `groups` are the groups the
+sync ends; there are no progress lines, and `--verbose`, which prints some,
+is a usage error here. `groups` are the groups the
 sync asked about, the subscribed ones. Replies to you and likes of your
 posts are fetched whatever you subscribe to, so when `groups` is empty,
 they are all that was fetched. `replies` names the new ones, newest first, as the

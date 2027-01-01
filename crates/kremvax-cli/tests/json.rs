@@ -784,3 +784,47 @@ async fn a_front_end_asks_for_older_threads() {
     let e = err(&home, &["threads", "test.kremvax", "--older"], 1);
     assert_eq!(e["relays"][0]["connected"], false);
 }
+
+/// A sync says how long each relay took, and with `--verbose`, each
+/// question. Into a file or another program, it draws nothing in place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_says_what_took_how_long() {
+    let relay = start_relay().await;
+    let url = relay.url().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let alice = dir.path().join("alice");
+    ok(&alice, &["init", "--relay", &url]);
+    ok(&alice, &["subscribe", "test.kremvax"]);
+    ok(&alice, &["profile", "set", "--name", "alice"]);
+
+    let log = text(&alice, &["sync", "--verbose"]);
+    let lines: Vec<&str> = log.lines().collect();
+    assert!(lines[0].starts_with("kremvax ") && lines[0].ends_with(", 1 relay, 1 group"));
+    let words = |line: &str| -> Vec<String> { line.split_whitespace().map(Into::into).collect() };
+    assert_eq!(
+        words(lines[2]),
+        ["AT", "RELAY", "ASKED", "FOR", "GROUP", "ITEMS", "SECONDS"]
+    );
+    assert_eq!(words(lines[3])[1..3], [&url, "(connected)"]);
+    assert_eq!(words(lines[4])[1..4], [&url, "(item", "sent)"]);
+    assert_eq!(
+        words(lines[5])[1..6],
+        [&url, "new", "threads", "test.kremvax", "0"]
+    );
+
+    // Then the same summary as without.
+    for args in [&["sync", "--verbose"][..], &["sync"]] {
+        let said = text(&alice, args);
+        assert!(!said.contains('\u{1b}'));
+        let summary = said.lines().rev().take(2).collect::<Vec<_>>();
+        assert!(summary[1].starts_with(&format!("{url}: 0 new, 1 already here, ")));
+        assert!(summary[1].ends_with(" s"));
+        assert!(summary[0].starts_with("It took "));
+    }
+    // The long report ends with that line already.
+    let said = text(&alice, &["sync", "--traffic"]);
+    assert_eq!(said.matches("It took ").count(), 1);
+
+    let e = err(&alice, &["sync", "--verbose"], 2);
+    assert_eq!(e["kind"], "usage");
+}
