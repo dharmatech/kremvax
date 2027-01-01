@@ -49,8 +49,8 @@ is new comes twice ([more](relay-ranking.md#in-short)).
 to [spreading posts](backup-relays.md).
 
 The design of step 2 is [the short check](short-check.md), which has step 3 in
-it too. It was reviewed once more on 2026-12-31. Where it differs from this
-page, it says so.
+it too. It was reviewed once more on 2026-12-31, and is being built. Where it
+differs from this page, it says so.
 
 ## Later, when something calls for it
 
@@ -100,16 +100,15 @@ the next whole sync: late, and not never.
   the same day: a like in `comp.lang.lisp` grows by 54 bytes, and a sync
   asks what it asked before.
 
+- **How often the whole sync runs, and what goes with it:** once a day, and in
+  the window every hour until the end of January 2027 (2026-12-31). [All four
+  decisions](short-check.md#decided).
+
 ## For the user to decide
 
 1. Release step 1 by itself, before step 2 is built? Recommended: yes. The
    more people have it by then, the fewer likes come late.
-2. How often the whole sync runs by itself. Recommended: when the last one
-   is more than a day old, and for the first weeks more than an hour. The
-   same for the graphical client, when it starts too, and for `kremvax
-   sync`. It also decides how late a post shows that was sent long after it
-   was written. If a day is too long: send at once from the command line.
-3. Stop there and go back to spreading posts? Recommended: yes, after step
+2. Stop there and go back to spreading posts? Recommended: yes, after step
    3, and step 4 before we invite many people, or read from more relays.
 
 [More on each](relay-ranking.md#the-decisions-that-are-the-users).

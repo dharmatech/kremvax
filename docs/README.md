@@ -55,7 +55,7 @@ that have since changed.
   line each, in order ([why that order](design/relay-ranking.md), and [what
   relays accept](design/relay-limits.md))
 - [The short check](design/short-check.md): a sync that costs next to
-  nothing when nothing is new. A design, not built
+  nothing when nothing is new. Being built
 - [Backup relays](design/backup-relays.md): seeing where posts are, and
   keeping more copies
 - [Testing against real relays](relay-testing.md)

@@ -1,7 +1,8 @@
 # The short check: design
 
-Date: 2026-12-31. Status: **a design, reviewed once** and changed after it.
-Nothing here is built.
+Date: 2026-12-31. Status: **being built,** in [the order
+below](#the-order-to-build-it). The design was reviewed once, and what was
+open is [decided](#decided).
 
 This is step 2 of [the plan](relay-plan.md), together with step 3, people.
 [The ranking](relay-ranking.md#2-a-short-check-between-whole-syncs) says why
@@ -30,7 +31,7 @@ seconds and 105 questions. It would take 24 questions and **2 to 4 seconds
 | A whole sync runs **in place of** a check | The check always runs, **and** what is due after it | The check finds something today's sync doesn't: a new reply in an old thread that isn't here (tried). And whatever the whole sync still finds is then exactly what checks miss |
 | Whole syncs are counted **for each relay** | For each relay **and group** | A strict relay stops us part way, and today each sync starts over with the same groups. With 30 groups and 100 questions a sync, 25 groups had threads after one sync, and still 25 after four (tried) |
 | 7 questions | 8: profiles and trust lists apart | In one question, every other list those people keep in other clients comes along. One of 500 people is 37 KB |
-| The same interval everywhere | The graphical client more often at first | From the command line you wait for it. See [decision 1](#decisions-for-you) |
+| The same interval everywhere | The graphical client more often at first | From the command line you wait for it. See [decision 1](#decided) |
 
 ## The eight questions
 
@@ -71,8 +72,8 @@ gives what we measured before.
 
 - the relay was never asked about it in full;
 - you followed the group after that, also if you had followed it before;
-- the last time is more than a day ago (an hour in the window, [at
-  first](#decisions-for-you));
+- the last time is more than a day ago (an hour in the window, [until
+  the end of January 2027](#decided));
 - a [flood](#3-floods) cut a check short since.
 
 Two more things are due in the same way, each as one: **"you"**, which is
@@ -271,8 +272,8 @@ What the second step changes:
 | **Sync** | A sync, always, with everything that is due |
 | **Whole sync,** new, under **Details** | The check, and then everything |
 
-Whether it also checks while the window is in the background is [for you to
-decide](#decisions-for-you).
+**While the window is in the background** it checks once an hour, and at once
+when you come back to it.
 
 Today, posts that `kremvax sync` fetched in a terminal show up in the window
 only after its own next sync.
@@ -344,24 +345,24 @@ The cure would be a small change to [the protocol](../spec.md#42-reply), and
 would help only with what is written from then on. Decided on 2026-12-31:
 leave it for now.
 
-## Decisions for you
+## Decided
 
-1. **How often is every group asked about in full?** We recommend once a day.
-   Until the end of January 2027, every hour in the window only, to see what
-   the checks miss. It costs about 2 MB a day for each relay instead of 0.9.
-   From the command line, every hour would mean that someone who syncs twice a
+By the user, on 2026-12-31:
+
+1. **Every group is asked about in full once a day.** Until the end of January
+   2027, every hour in the window only, to see what the checks miss. That
+   costs about 2 MB a day for each relay instead of 0.9. The command line is
+   daily from the start: every hour would mean that someone who syncs twice a
    day always waits the full 42 seconds.
-2. **Should the command line send at once?** We recommend yes, for posts,
-   replies, likes, deletions and trust, as the last piece.
-3. **Should the window check less while it is in the background?** We recommend
-   yes: every 5 minutes in front, once an hour behind, and at once when you
-   come back to it. With two hours of use a day, that is about 46 checks
-   instead of 288. Nothing tells you of new posts in the background anyway,
-   but on a second screen the counts would be up to an hour old.
-
-Two more follow from the above, unless you object: posts in groups below the
-one you follow are not kept, and the button for a whole sync is under
-**Details**.
+2. **The command line sends at once:** posts, replies, likes, deletions and
+   trust. It is the last piece.
+3. **The window checks every 5 minutes while in front,** once an hour in the
+   background, and at once when you come back to it. With two hours of use a
+   day, that is about 46 checks instead of 288. Nothing tells you of new posts
+   in the background anyway, but on a second screen the counts can be up to an
+   hour old.
+4. **Posts in groups below a followed one are not kept,** and the **Whole
+   sync** button is under **Details**.
 
 ## The order to build it
 
@@ -380,7 +381,7 @@ piece 6.
 | 7 | The eight questions together | Full answers lose nothing, and the tests of piece 2 again. You compare the times |
 | 8 | The window | Its own tests, and you try it |
 | 9 | [The protocol](../spec.md) and the other pages | |
-| 10 | Sending at once, if you want it | Its own tests, with no relay in reach too |
+| 10 | Sending at once | Its own tests, with no relay in reach too |
 
 If piece 4 gets too big, asking again for the people you trust in a flood is
 the first thing to leave out.
