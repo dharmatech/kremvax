@@ -318,6 +318,30 @@ async fn an_old_thread_comes_whole() {
     assert_eq!(doorman.asked(), 8, "once");
 }
 
+/// Many of them are asked for by their ids, in one question or as many as it
+/// takes.
+#[tokio::test]
+async fn many_old_threads_come_at_once() {
+    for (cap, questions) in [(0, 1), (100, 2)] {
+        let (relay, url, doorman) = guarded().await;
+        let dir = tempfile::tempdir().unwrap();
+        let k = reader(&dir, &[url]).await;
+        let keys = Keys::generate();
+        for n in 0..40 {
+            let t = aged(thread(&lang(), &format!("T{n}"), "x"), &keys, 60 * DAY + n);
+            add(&relay, &[&t, &aged(answer(&t, &t, "Alive"), &keys, n)]).await;
+        }
+        doorman.cap(cap);
+        doorman.heard();
+        let report = check(&k).await;
+        assert!(report.relays[0].problems.is_empty());
+        let heard = doorman.heard();
+        let by_id = heard.iter().filter(|f| f.ids.is_some());
+        assert_eq!(by_id.count(), questions);
+        assert_eq!(k.threads(&lang()).await.unwrap().len(), 40);
+    }
+}
+
 /// If a relay doesn't tell all of an old thread, the next whole sync asks it
 /// from the thread's own date, so nothing in it is lost.
 #[tokio::test]

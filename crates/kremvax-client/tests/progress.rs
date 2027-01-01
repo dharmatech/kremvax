@@ -54,6 +54,7 @@ fn agree(report: &SyncReport, heard: &[Progress]) {
             let before = &steps[ix - 1];
             match step {
                 Step::Connecting | Step::Connected { .. } => panic!("connected twice"),
+                Step::Checking { .. } => panic!("a whole sync has no check"),
                 Step::Asking(asked) => {
                     assert!(matches!(&steps[ix + 1], Step::Answered { asked: a, .. } if a == asked))
                 }

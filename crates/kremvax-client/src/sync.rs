@@ -1541,6 +1541,16 @@ impl<'a> RelayPass<'a> {
             if returned < PAGE_CHECK.min(limit) {
                 return (out, true, false);
             }
+            if let Some(ids) = &mut page.ids {
+                // Some relays look at the ids alone, so asking for what is
+                // older than these would bring the same again, and again. Ask
+                // for those that didn't come.
+                ids.retain(|id| !seen.contains(id));
+                if ids.is_empty() || out.len() == before {
+                    return (out, true, false);
+                }
+                continue;
+            }
             if !past_recent {
                 // A busy group: there is more to come than `max`.
                 page = page.limit(PAGE_LIMIT);

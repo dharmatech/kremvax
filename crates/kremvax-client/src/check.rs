@@ -33,6 +33,7 @@ use nostr_sdk::prelude::*;
 use crate::Kremvax;
 use crate::asked::{CheckQuestion, DAY_SECS, Rule, What};
 use crate::error::Result;
+use crate::progress::Step;
 use crate::store::{CHUNK, profiles_filter, tagged_filter};
 use crate::sync::{
     About, DRIFT_SECS, Found, Keep, RelayPass, RelayReport, SyncOptions, back, latest_allowed,
@@ -329,6 +330,9 @@ impl Kremvax {
         let questions: Vec<CheckQuestion> = parts.iter().map(|p| p.question).collect();
         let from = self.begin_checks(&url, &questions, now)?;
         self.state.tried(&url, &whats, now)?;
+        opts.progress.tell(&url, || Step::Checking {
+            questions: parts.len(),
+        });
         // Nothing is stored here yet.
         let mut nothing = Found::default();
         let mut pass = RelayPass::new(self, client, &url, opts, relay, &mut nothing);

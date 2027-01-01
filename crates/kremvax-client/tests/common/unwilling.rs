@@ -66,6 +66,10 @@ impl QueryPolicy for Doorman {
         _addr: &'a SocketAddr,
     ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
         self.heard.lock().unwrap().push(query.clone());
+        // As khatru: when a question names ids, it looks at nothing else.
+        if query.ids.is_some() {
+            (query.since, query.until) = (None, None);
+        }
         let cap = self.cap.load(Ordering::SeqCst);
         if cap > 0 && query.limit.is_none_or(|limit| limit > cap) {
             query.limit = Some(cap / 4);

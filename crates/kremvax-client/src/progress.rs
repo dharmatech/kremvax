@@ -39,6 +39,9 @@ pub enum Step {
         took: Duration,
         problem: Option<String>,
     },
+    /// A short check begins, of so many questions, or more if an answer
+    /// comes in pages or there is a flood. All relays are asked at once.
+    Checking { questions: usize },
     /// A question goes out. Its [`Step::Answered`] is the next step with
     /// this relay.
     Asking(Asked),
