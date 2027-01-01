@@ -31,7 +31,7 @@ use kremvax_core::{GroupName, Post, classify};
 use nostr_sdk::prelude::*;
 
 use crate::Kremvax;
-use crate::asked::{CheckQuestion, DAY_SECS, Rule, What};
+use crate::asked::{CheckQuestion, DAY_SECS, Rule, Turn, What};
 use crate::error::Result;
 use crate::progress::Step;
 use crate::store::{CHUNK, profiles_filter, tagged_filter};
@@ -140,6 +140,9 @@ impl Kremvax {
     /// Ask every connected relay what is new since the last check, all of
     /// them at the same time, and store what they sent. Returns, for each
     /// relay that answered that in full, whose profile it was asked for.
+    ///
+    /// `next` is the rule by which groups are asked about in full right
+    /// after this, if they are.
     pub(crate) async fn check(
         &self,
         client: &Client,
@@ -147,6 +150,7 @@ impl Kremvax {
         groups: &[GroupName],
         relays: &mut [RelayReport],
         found: &mut Found,
+        next: Option<Rule>,
     ) -> Result<HashMap<RelayUrl, HashSet<PublicKey>>> {
         let now = Timestamp::now();
         let people = self.circle().await?;
@@ -172,7 +176,7 @@ impl Kremvax {
             }
         }
 
-        self.keep_what_came(client, opts, groups, &mut asked, found)
+        self.keep_what_came(client, opts, groups, &mut asked, found, next)
             .await?;
 
         // Now that it is stored, the next check goes on from here.
@@ -223,6 +227,7 @@ impl Kremvax {
         groups: &[GroupName],
         asked: &mut [Asked<'_>],
         found: &mut Found,
+        next: Option<Rule>,
     ) -> Result<()> {
         let followed: HashSet<GroupName> = groups.iter().cloned().collect();
         let keep = Keep::Check(&followed);
@@ -286,10 +291,18 @@ impl Kremvax {
             pass.fetch_parents(&to_me).await?;
         }
         // A thread that wasn't here, and isn't new: everything in it is
-        // missing too. Each relay may have a part of that.
+        // missing too. Each relay may have a part of that. A relay that is
+        // about to be asked about the whole group tells it then.
+        let followed_since: HashMap<GroupName, Timestamp> =
+            self.state.subscribed()?.into_iter().collect();
         for (group, threads) in &old {
+            let since = followed_since.get(group).copied();
             for (relay, ..) in asked.iter_mut() {
                 let url = relay.url.clone();
+                let times = self.state.asked(&url, &What::Group(group.clone()))?;
+                if next.is_some_and(|rule| matches!(rule.turn(times, since), Turn::Now { .. })) {
+                    continue;
+                }
                 let mut pass = RelayPass::new(self, client, &url, opts, relay, found);
                 pass.fetch_about(group, &HashSet::new(), About::Only(threads))
                     .await?;

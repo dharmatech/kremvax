@@ -104,6 +104,37 @@ async fn what_only_the_whole_sync_finds_is_counted() {
     assert_eq!(report.new_posts, 2);
 }
 
+/// An old thread that a check brings is asked about with its group, when that
+/// is due, and not twice.
+#[tokio::test]
+async fn old_threads_are_asked_about_once() {
+    let (relay, url, doorman) = guarded().await;
+    let dir = tempfile::tempdir().unwrap();
+    let k = person(&dir, "reader", std::slice::from_ref(&url)).await;
+    let few = SyncOptions {
+        threads_at_once: 1,
+        first_window: Duration::from_secs(DAY),
+        ..opts()
+    };
+    k.catch_up_with(&few).await.unwrap();
+    for (n, days) in [(1, 1), (2, 0)] {
+        let keys = Keys::generate();
+        let old = aged(thread(&lisp(), "Old", "Old"), &keys, 60 * DAY);
+        let early = reply(&old, &old, "Early", None, None).unwrap();
+        let early = aged(early, &keys, 50 * DAY);
+        let alive = reply(&old, &old, "Alive", None, None).unwrap();
+        add(&relay, &[&old, &early, &aged(alive, &keys, 5)]).await;
+        time_passes(&k, "#%", days * DAY);
+        doorman.heard();
+        k.catch_up_with(&few).await.unwrap();
+        let heard = doorman.heard();
+        assert_eq!(heard.iter().filter(|f| for_replies(f)).count(), 1);
+        assert_eq!(k.threads(&lisp()).await.unwrap().len(), n);
+        assert_eq!(k.thread(&old.id).await.unwrap().posts.len(), 3);
+        assert!(asked_about(&k, &url, &old.id));
+    }
+}
+
 #[tokio::test]
 async fn following_a_group_asks_about_that_group_alone() {
     let (relay, url, doorman) = guarded().await;

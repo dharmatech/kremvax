@@ -559,6 +559,14 @@ impl Kremvax {
         report.groups = self.state.subscriptions()?;
         let mut found = Found::default();
         let now = Timestamp::now();
+        let rule = Rule {
+            now,
+            after_secs: match scope {
+                Scope::Whole => 0,
+                _ => opts.whole_after.as_secs(),
+            },
+            by_timer: opts.by_timer && !matches!(scope, Scope::Whole),
+        };
         let checked = match scope {
             Scope::Whole => {
                 // The next check goes on from here.
@@ -569,16 +577,10 @@ impl Kremvax {
             }
             Scope::Check | Scope::CatchUp => {
                 let (groups, relays) = (&report.groups, &mut report.relays);
-                self.check(client, opts, groups, relays, &mut found).await?
+                let next = matches!(scope, Scope::CatchUp).then_some(rule);
+                self.check(client, opts, groups, relays, &mut found, next)
+                    .await?
             }
-        };
-        let rule = Rule {
-            now,
-            after_secs: match scope {
-                Scope::Whole => 0,
-                _ => opts.whole_after.as_secs(),
-            },
-            by_timer: opts.by_timer && !matches!(scope, Scope::Whole),
         };
         if !matches!(scope, Scope::Check) {
             self.ask_in_full(client, opts, report, &mut found, rule)
