@@ -17,6 +17,7 @@ nostr-sdk = { workspace = true }
 nostr-sqlite = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
+tokio = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
@@ -24,7 +25,6 @@ toml = { workspace = true }
 markdown = "1"
 nostr-sdk = { workspace = true, features = ["local-relay"] }
 tempfile = { workspace = true }
-tokio = { workspace = true }
 # Go-betweens that count messages, for `tests/traffic.rs`, and that hang up,
 # for `tests/unanswered.rs`.
 tokio-tungstenite = "0.28"

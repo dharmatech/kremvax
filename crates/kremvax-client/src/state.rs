@@ -31,7 +31,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use kremvax_core::GroupName;
 use nostr_sdk::prelude::*;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::asked::{CHECK, LIST, PROFILE, Times, What};
 use crate::error::{Error, Result};
@@ -730,7 +730,9 @@ impl State {
     /// one counts again, it is asked for in full.
     pub fn forget_lists_but(&self, counting: &HashSet<PublicKey>) -> Result<()> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        // It reads before it writes, so it has to say from the start that it
+        // will write: SQLite doesn't wait for another program otherwise.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare(
                 "SELECT DISTINCT what FROM asked WHERE substr(what, 1, length(?1)) = ?1",

@@ -137,8 +137,8 @@ checks for a day. While a clock is more than 10 minutes fast, checks miss
 things, and the whole sync finds them.
 
 **Two programs at once,** such as the window and a terminal, can share both
-files. The library for the event store gives up when another program has just
-written, so we try again there.
+files. The library for the event store doesn't wait for another program that is
+writing, so we do, for up to five seconds.
 
 **An older Kremvax** can still open the file: the table is added without a new
 schema version, as `missed` and `reached` were. It ignores the table and

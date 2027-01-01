@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use kremvax_core::GroupName;
 use nostr_sdk::prelude::*;
@@ -15,9 +16,9 @@ use crate::error::Result;
 /// Ids per filter when a filter lists ids (spec section 6).
 pub const CHUNK: usize = 200;
 
-/// How often to try again to save an event while another program is writing.
-/// Each try waits for it, for up to five seconds.
-const SAVE_TRIES: usize = 50;
+/// How long to wait to save an event while another program is writing: as long
+/// as the state database does.
+const WAIT_TO_SAVE: Duration = Duration::from_secs(5);
 
 /// Large enough to mean "everything" for a local query.
 const LOCAL_LIMIT: usize = 1_000_000;
@@ -89,15 +90,20 @@ impl Store {
     /// Save an event the caller has already verified. Returns true when it
     /// was new, false for a duplicate.
     ///
-    /// The library reads before it writes, and SQLite refuses that at once
-    /// when another program has written in between, as when the window and a
-    /// terminal sync at the same time. Trying again is all it takes.
+    /// The library reads before it writes, and then SQLite doesn't wait for
+    /// another program that is writing, or has written in between, as when
+    /// the window and a terminal sync at the same time. It fails at once. So
+    /// the waiting is done here, a little longer each time.
     pub async fn save(&self, event: &Event) -> Result<bool> {
-        let mut tries = 0;
+        let until = Instant::now() + WAIT_TO_SAVE;
+        let mut pause = Duration::from_millis(1);
         loop {
             match self.db.save_event(event).await {
                 Ok(status) => return Ok(matches!(status, SaveEventStatus::Success)),
-                Err(e) if tries < SAVE_TRIES && e.to_string().contains("is locked") => tries += 1,
+                Err(e) if Instant::now() < until && e.to_string().contains("is locked") => {
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(Duration::from_millis(50));
+                }
                 Err(e) => return Err(e.into()),
             }
         }
