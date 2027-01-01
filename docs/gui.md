@@ -92,6 +92,12 @@ read. Mutes and the reading mode apply, so the header counts what they
 leave out. It stays selected when switching between Subscribed and
 Browse; choosing a group leaves it.
 
+The window syncs with `Kremvax::catch_up_with`. `pace.rs` says when: a timer
+looks every minute whether it is time, going by whether the window is in
+front (`observe_window_activation`). `Why` says what a sync is for, and with
+that how thorough it is, and whether another program's sync a moment ago
+(`Kremvax::last_checked`) will do instead.
+
 The status line says what the last sync covered (`ui::sync_news`): new
 replies to you and new mentions of you, then new likes of your posts, and
 nothing new in your groups, or, with no subscriptions, that nothing else
@@ -509,8 +515,6 @@ Mac.
 - Keyboard navigation beyond the tree's Up and Down (next unread, page
   down) and a scrollbar on the thread.
 - Times are in UTC, as in the command-line tool.
-- Background sync every five minutes was not watched running; the timer
-  code is small, and syncs at startup and after posting were seen.
 - Windows (Phase 5). The Mac build is new and hasn't been tried on a
   real Mac; see [macos.md](macos.md).
 - **Choose file…** on the first-run screen was not tried: under the

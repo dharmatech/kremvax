@@ -83,18 +83,17 @@ use kremvax_client::text::Linked;
 use kremvax_client::{
     Author, BrowseList, Downloaded, EventId, Fetched, GroupName, GroupNode, GroupSummary, Kremvax,
     LikesOfYou, Missed, Mute, Muted, OutboxEntry, PostView, PublicKey, ReadingMode, RepliesToYou,
-    Result, ScanReport, Shown, SyncReport, ThreadLayout, ThreadSummary, ThreadView, Timestamp,
-    text, view,
+    Result, ScanReport, Shown, SyncOptions, SyncReport, ThreadLayout, ThreadSummary, ThreadView,
+    Timestamp, text, view,
 };
 
 use crate::backend::Backend;
 use crate::compose::{Compose, ComposeEvent};
+use crate::pace;
 use crate::settings::{Settings, SettingsEvent};
 use crate::tree::{self, Guide};
 use crate::ui::{self, SteadyClicks};
 
-/// How often background sync runs.
-const AUTO_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Indentation per level of the thread tree.
 const INDENT: f32 = 20.0;
 /// Widest a post's text gets, for comfortable reading.
@@ -315,11 +314,41 @@ struct Tasks {
     _timer: Option<Task<()>>,
 }
 
-#[derive(Default)]
+/// Why the window syncs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Why {
+    /// It is time, or the user came back to the window.
+    Time,
+    /// The user did something that others should see, such as a post.
+    Change,
+    /// The user asked for it.
+    Asked,
+    /// The user asked for everything in full.
+    Whole,
+}
+
+impl Why {
+    fn options(self, now: Timestamp) -> SyncOptions {
+        SyncOptions {
+            whole_after: match self {
+                Self::Whole => Duration::ZERO,
+                _ => pace::whole_after(now),
+            },
+            by_timer: self < Self::Asked,
+            ..SyncOptions::default()
+        }
+    }
+}
+
 struct SyncState {
     running: bool,
     /// Another sync was asked for while one ran, such as after posting.
-    again: bool,
+    again: Option<Why>,
+    /// When the last one began.
+    began: Option<Timestamp>,
+    /// Whether the user has the window in front. It opens there, and not
+    /// every desktop says so.
+    in_front: bool,
     last: Option<LastSync>,
     outbox: Vec<OutboxEntry>,
     /// Relays that lack something another relay has.
@@ -327,9 +356,51 @@ struct SyncState {
     details: bool,
 }
 
+impl Default for SyncState {
+    fn default() -> Self {
+        Self {
+            running: false,
+            again: None,
+            began: None,
+            in_front: true,
+            last: None,
+            outbox: Vec::new(),
+            missed: Vec::new(),
+            details: false,
+        }
+    }
+}
+
 enum LastSync {
-    Done { at: Timestamp, report: SyncReport },
-    Failed { at: Timestamp, error: String },
+    Done {
+        at: Timestamp,
+        report: SyncReport,
+    },
+    Failed {
+        at: Timestamp,
+        error: String,
+    },
+    /// Another program did it, such as `kremvax sync` in a terminal, so that
+    /// there was no need to. The window shows what that brought.
+    Elsewhere {
+        at: Timestamp,
+    },
+}
+
+/// Sync, unless it is only that time has passed, nothing waits to be sent,
+/// and another program has just done it.
+async fn sync(kremvax: &Kremvax, why: Why) -> Result<LastSync> {
+    let now = Timestamp::now();
+    if why == Why::Time
+        && let Some(at) = kremvax.last_checked()?
+        && pace::just_now(Some(at), now)
+        && kremvax.outbox()?.is_empty()
+    {
+        return Ok(LastSync::Elsewhere { at });
+    }
+    let report = kremvax.catch_up_with(&why.options(now)).await?;
+    let at = Timestamp::now();
+    Ok(LastSync::Done { at, report })
 }
 
 /// What no relay has yet, and the relays that lack something another has.
@@ -538,6 +609,9 @@ impl Workspace {
                     this.go_back(window, cx);
                 }
             }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.front_changed(window.is_window_active(), cx);
+            }),
         ];
         let layout = backend.kremvax().thread_layout();
         let mut this = Self {
@@ -581,10 +655,10 @@ impl Workspace {
         this.refresh_outbox(cx);
         this.tasks._timer = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(AUTO_SYNC_EVERY).await;
+                cx.background_executor().timer(pace::TICK).await;
                 let alive = this.update(cx, |this, cx| {
-                    if this.backend.kremvax().auto_sync() {
-                        this.start_sync(cx);
+                    if pace::is_due(this.sync.in_front, this.sync.began, Timestamp::now()) {
+                        this.sync_by_itself(Why::Time, cx);
                     }
                 });
                 if alive.is_err() {
@@ -592,9 +666,7 @@ impl Workspace {
                 }
             }
         }));
-        if this.backend.kremvax().auto_sync() {
-            this.start_sync(cx);
-        }
+        this.sync_by_itself(Why::Time, cx);
         this
     }
 
@@ -1276,9 +1348,7 @@ impl Workspace {
                         this.open_thread(id, cx);
                     }
                     this.refresh_outbox(cx);
-                    if this.backend.kremvax().auto_sync() {
-                        this.start_sync(cx);
-                    }
+                    this.sync_by_itself(Why::Change, cx);
                 }
                 Err(e) => this.report(e, cx),
             },
@@ -1301,9 +1371,7 @@ impl Workspace {
     fn trust_changed(&mut self, cx: &mut Context<Self>) {
         self.marks_changed(cx);
         self.refresh_outbox(cx);
-        if self.backend.kremvax().auto_sync() {
-            self.start_sync(cx);
-        }
+        self.sync_by_itself(Why::Change, cx);
     }
 
     /// Redraw the marks beside people's names, in the thread list and the
@@ -1845,7 +1913,7 @@ impl Workspace {
                     this.refresh_groups(cx);
                     this.refresh_browse(cx);
                     if this.backend.kremvax().auto_sync() {
-                        this.start_sync(cx);
+                        this.start_sync(Why::Change, cx);
                     } else {
                         this.notice = Some(Notice {
                             text: "Subscribed. Sync to fetch the group's posts.".into(),
@@ -1897,26 +1965,43 @@ impl Workspace {
         }
     }
 
-    fn start_sync(&mut self, cx: &mut Context<Self>) {
+    /// The window came to the front, or went behind others. Back in front, it
+    /// syncs at once, unless it has just done that.
+    fn front_changed(&mut self, in_front: bool, cx: &mut Context<Self>) {
+        let back = in_front && !self.sync.in_front;
+        self.sync.in_front = in_front;
+        if back && !pace::just_now(self.sync.began, Timestamp::now()) {
+            self.sync_by_itself(Why::Time, cx);
+        }
+    }
+
+    /// Sync without being asked to, if the user wants that.
+    fn sync_by_itself(&mut self, why: Why, cx: &mut Context<Self>) {
+        if self.backend.kremvax().auto_sync() {
+            self.start_sync(why, cx);
+        }
+    }
+
+    fn start_sync(&mut self, why: Why, cx: &mut Context<Self>) {
         if self.sync.running {
-            self.sync.again = true;
+            // The one that runs will do, if it is only time.
+            if why > Why::Time {
+                self.sync.again = self.sync.again.max(Some(why));
+            }
             return;
         }
         self.sync.running = true;
+        self.sync.began = Some(Timestamp::now());
         cx.notify();
         self.tasks.sync = Some(self.backend.run(
             cx,
-            |k| async move { (k.sync().await, unsent(&k)) },
+            move |k| async move { (sync(&k, why).await, unsent(&k)) },
             |this, (result, unsent), cx| {
-                let at = Timestamp::now();
                 this.sync.running = false;
-                this.sync.last = Some(match result {
-                    Ok(report) => LastSync::Done { at, report },
-                    Err(e) => LastSync::Failed {
-                        at,
-                        error: e.to_string(),
-                    },
-                });
+                this.sync.last = Some(result.unwrap_or_else(|e| LastSync::Failed {
+                    at: Timestamp::now(),
+                    error: e.to_string(),
+                }));
                 this.show_outbox(unsent, cx);
                 this.refresh_me(cx);
                 this.refresh_groups(cx);
@@ -1929,8 +2014,8 @@ impl Workspace {
                 if let Pane::Settings { view, .. } = &this.pane {
                     view.update(cx, |settings, cx| settings.refresh(cx));
                 }
-                if std::mem::take(&mut this.sync.again) {
-                    this.start_sync(cx);
+                if let Some(why) = this.sync.again.take() {
+                    this.start_sync(why, cx);
                 }
                 cx.notify();
             },
@@ -1994,9 +2079,7 @@ impl Workspace {
                     this.refresh_browse(cx);
                     this.refresh_threads(cx);
                     this.refresh_outbox(cx);
-                    if this.backend.kremvax().auto_sync() {
-                        this.start_sync(cx);
-                    }
+                    this.sync_by_itself(Why::Change, cx);
                 }
                 ComposeEvent::Cancelled => this.pane = Pane::Thread,
             }
@@ -2066,7 +2149,7 @@ impl Workspace {
                     })
                     .loading(self.sync.running)
                     .disabled(self.sync.running)
-                    .on_click(cx.listener(|this, _, _, cx| this.start_sync(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.start_sync(Why::Asked, cx))),
             )
             .child(
                 Button::new("settings")
@@ -3723,6 +3806,9 @@ impl Workspace {
             (Some(LastSync::Failed { at, error }), false) => {
                 format!("Sync failed at {}: {error}", view::utc_datetime(*at))
             }
+            (Some(LastSync::Elsewhere { at }), false) => {
+                format!("Another Kremvax synced at {}.", view::utc_datetime(*at))
+            }
             (Some(LastSync::Done { at, report }), false) => {
                 let at = view::utc_datetime(*at);
                 let mut text = format!("Synced at {at}: {}", ui::sync_news(report));
@@ -3791,21 +3877,19 @@ impl Workspace {
         panel = panel.child(ui::section("Last sync", cx));
         match &self.sync.last {
             None => panel = panel.child(ui::hint("Kremvax hasn't synced since it started.", cx)),
+            Some(LastSync::Elsewhere { .. }) => {
+                panel = panel.child(ui::hint(
+                    "Another Kremvax, such as `kremvax sync` in a terminal, had just done it. \
+                     You see what it brought.",
+                    cx,
+                ))
+            }
             Some(LastSync::Failed { error, .. }) => {
                 panel = panel.child(ui::error_text(error.clone(), cx))
             }
             Some(LastSync::Done { report, .. }) => {
                 for r in &report.relays {
-                    let state = if r.connected {
-                        format!(
-                            "{} accepted, {} received, {} new",
-                            ui::plural(r.accepted, "item"),
-                            r.received,
-                            r.new
-                        )
-                    } else {
-                        "not reached".to_string()
-                    };
+                    let state = ui::relay_result(r, report.groups.len());
                     panel = panel.child(
                         h_flex()
                             .gap_3()
@@ -3816,17 +3900,38 @@ impl Workspace {
                                     .child(state),
                             ),
                     );
-                    for problem in &r.problems {
+                    for note in ui::relay_notes(r, report.groups.len()) {
                         panel = panel.child(
                             div()
                                 .pl(px(272.))
                                 .text_color(theme.muted_foreground)
-                                .child(problem.clone()),
+                                .child(note),
                         );
                     }
                 }
             }
         }
+        panel = panel.child(
+            h_flex()
+                .pt_1()
+                .gap_3()
+                .items_center()
+                .child(
+                    Button::new("whole-sync")
+                        .xsmall()
+                        .label("Whole sync")
+                        .disabled(self.sync.running)
+                        .on_click(cx.listener(|this, _, _, cx| this.start_sync(Why::Whole, cx))),
+                )
+                .child(ui::hint(
+                    format!(
+                        "Asks about every group in full, which finds most of what came late. \
+                         It takes longer. Kremvax does it by itself {}.",
+                        pace::how_often_whole(Timestamp::now())
+                    ),
+                    cx,
+                )),
+        );
 
         panel = panel.child(ui::section("Not sent yet", cx));
         if self.sync.outbox.is_empty() {
@@ -4431,9 +4536,11 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        NAME_LINE, Notice, NoticeButton, OpenThread, ScrollStrategy, ThreadRow, Workspace,
+        LastSync, NAME_LINE, Notice, NoticeButton, OpenThread, ScrollStrategy, ThreadRow, Why,
+        Workspace,
     };
     use crate::backend::{Backend, runtime};
+    use crate::pace;
 
     /// The third post of the thread, which quotes a quote.
     const QUOTING: &str = "Kay wrote:\n> Kay wrote:\n> > a\n> > b\n> > c\n> > d\n>\n> Two\n\nThree";
@@ -4524,6 +4631,36 @@ mod tests {
                 .update_window(self.window, |_, window, cx| window.press(key, cx))
                 .unwrap();
             self.cx.run_until_parked();
+        }
+
+        /// Start a sync, and wait for it and what it asks for after it.
+        fn sync(&mut self, start: impl FnOnce(&mut Workspace, &mut Context<Workspace>)) {
+            self.update(|this, _, cx| start(this, cx));
+            self.wait_until(|s| s.reading(|this| !this.sync.running));
+        }
+
+        fn reading<R>(&mut self, read: impl FnOnce(&Workspace) -> R) -> R {
+            self.workspace.read_with(self.cx, |this, _| read(this))
+        }
+
+        /// How many threads the list shows.
+        fn listed(&mut self) -> usize {
+            self.reading(|this| this.threads.len())
+        }
+
+        /// As if the window's last sync had begun so many seconds ago.
+        fn last_synced(&mut self, secs: u64) {
+            let began = Timestamp::from(Timestamp::now().as_secs() - secs);
+            self.update(|this, _, _| this.sync.began = Some(began));
+        }
+
+        /// Kay starts another thread, and sends it.
+        fn kay_writes(&self, subject: &str) {
+            let group = GroupName::parse("comp.lang.lisp").unwrap();
+            runtime().block_on(async {
+                self.kay.post_thread(&group, subject, "x").await.unwrap();
+                self.kay.sync().await.unwrap();
+            });
         }
 
         /// Draw frames until `done`, while commands finish.
@@ -4619,6 +4756,149 @@ mod tests {
             let unread = view.posts.iter().enumerate().filter(|(_, p)| p.unread);
             unread.map(|(i, _)| i).collect()
         }
+    }
+
+    /// A post that came too late for the checks. Sync doesn't bring it, and
+    /// Whole sync, under Details, does.
+    #[gpui_kit::test]
+    fn whole_sync_finds_what_came_late(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let math = GroupName::parse("sci.math").unwrap();
+        screen.backend.kremvax().subscribe(&math).unwrap();
+        screen.sync(|this, cx| this.start_sync(Why::Asked, cx));
+        let hour_ago = Timestamp::from(Timestamp::now().as_secs() - 60 * 60);
+        let late = thread(&math, "Late", "x").custom_created_at(hour_ago);
+        let late = late.finalize(&Keys::generate()).unwrap();
+        runtime()
+            .block_on(screen._relay.add_event(late.clone()))
+            .unwrap();
+        let here = |s: &Screen| {
+            let found = s.backend.kremvax().thread(&late.id);
+            runtime().block_on(found).is_ok()
+        };
+
+        screen.click("sync");
+        screen.wait_until(|s| s.reading(|this| !this.sync.running));
+        assert!(!here(&screen));
+        screen.update(|this, _, _| this.sync.details = true);
+        screen.click("whole-sync");
+        screen.wait_until(|s| s.reading(|this| !this.sync.running));
+        assert!(here(&screen));
+        let (whole, late) = screen.reading(|this| match &this.sync.last {
+            Some(LastSync::Done { report, .. }) => {
+                (report.relays[0].whole, report.relays[0].only_whole)
+            }
+            _ => panic!("no report"),
+        });
+        assert_eq!((whole, late), (2, 1));
+    }
+
+    /// In the background it waits an hour, and back in front it syncs at once.
+    /// The window hears of both from the desktop.
+    #[gpui_kit::test]
+    fn coming_back_to_the_window_syncs(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        screen.update(|this, _, cx| this.open_thread(posts[0], cx));
+        screen.wait_until(|s| s.listed() == 1);
+        screen.backend.kremvax().set_auto_sync(true).unwrap();
+        // Whether a sync has begun since `last_synced`. It may be over already.
+        let synced = |s: &mut Screen| {
+            s.cx.run_until_parked();
+            let now = Timestamp::now();
+            let began = s.reading(|this| pace::just_now(this.sync.began, now));
+            s.wait_until(|s| s.reading(|this| !this.sync.running));
+            began
+        };
+        let tick = |s: &mut Screen| {
+            s.cx.executor().advance_clock(pace::TICK);
+            synced(s)
+        };
+        let to_front = |s: &mut Screen, window: AnyWindowHandle| {
+            s.cx.update_window(window, |_, window, _| window.activate_window())
+                .unwrap();
+            synced(s)
+        };
+        let window = screen.window;
+        to_front(&mut screen, window);
+
+        // Another window in front of it.
+        let other = screen.cx.add_window(|_, _| gpui_kit::Empty);
+        to_front(&mut screen, other.into());
+        assert!(screen.reading(|this| !this.sync.in_front));
+        screen.kay_writes("New");
+        screen.last_synced(10 * 60);
+        assert!(!tick(&mut screen), "not in the background");
+        assert!(to_front(&mut screen, window), "at once");
+        screen.wait_until(|s| s.listed() == 2);
+
+        // While it stays in front, every few minutes.
+        screen.last_synced(4 * 60);
+        assert!(!tick(&mut screen));
+        screen.last_synced(5 * 60);
+        assert!(tick(&mut screen));
+        // In the background, every hour.
+        to_front(&mut screen, other.into());
+        screen.last_synced(60 * 60);
+        assert!(tick(&mut screen));
+
+        // And never, if the user wants none of it.
+        screen.backend.kremvax().set_auto_sync(false).unwrap();
+        screen.last_synced(3 * 60 * 60);
+        assert!(!tick(&mut screen));
+        assert!(!to_front(&mut screen, window));
+    }
+
+    /// When `kremvax sync` in a terminal has just done it, the window shows
+    /// what that brought and asks no relay, unless something waits to be sent.
+    #[gpui_kit::test]
+    fn a_sync_in_a_terminal_will_do(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        screen.update(|this, _, cx| this.open_thread(posts[0], cx));
+        screen.wait_until(|s| s.listed() == 1);
+        screen.kay_writes("New");
+        let paths = screen.backend.kremvax().paths().clone();
+        runtime().block_on(async {
+            let terminal = Kremvax::open(paths).await.unwrap();
+            terminal.catch_up().await.unwrap();
+        });
+        // Nothing to hear from the relay, as that would bring this one too.
+        screen.kay_writes("Newer");
+        screen.sync(|this, cx| this.start_sync(Why::Time, cx));
+        let elsewhere =
+            |this: &Workspace| matches!(this.sync.last, Some(LastSync::Elsewhere { .. }));
+        assert!(screen.reading(elsewhere));
+        screen.wait_until(|s| s.listed() == 2);
+
+        let group = GroupName::parse("comp.lang.lisp").unwrap();
+        let mine = screen.backend.kremvax().post_thread(&group, "Mine", "x");
+        runtime().block_on(mine).unwrap();
+        screen.sync(|this, cx| this.start_sync(Why::Time, cx));
+        assert!(!screen.reading(elsewhere));
+        screen.wait_until(|s| s.listed() == 4);
+        assert!(screen.reading(|this| this.sync.outbox.is_empty()));
+    }
+
+    /// What the user does while a sync runs is followed by another, as
+    /// thorough as the most that was asked for. Time passing isn't.
+    #[gpui_kit::test]
+    fn a_change_during_a_sync_is_sent_after_it(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        screen.update(|this, _, cx| {
+            this.start_sync(Why::Asked, cx);
+            this.start_sync(Why::Time, cx);
+            assert_eq!(this.sync.again, None);
+            this.start_sync(Why::Whole, cx);
+            this.start_sync(Why::Change, cx);
+            assert_eq!(this.sync.again, Some(Why::Whole));
+        });
+        screen.wait_until(|s| s.reading(|this| !this.sync.running));
+        let whole = screen.reading(|this| match &this.sync.last {
+            Some(LastSync::Done { report, .. }) => report.relays[0].whole,
+            _ => panic!("no report"),
+        });
+        assert_eq!(whole, 1, "the second one was whole");
     }
 
     #[gpui_kit::test]

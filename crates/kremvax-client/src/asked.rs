@@ -120,7 +120,7 @@ impl What {
     /// How the table has it.
     pub(crate) fn key(&self) -> String {
         match self {
-            Self::Question(question) => format!("check {}", question.as_str()),
+            Self::Question(question) => format!("{CHECK}{}", question.as_str()),
             Self::Group(group) => group.identifier(),
             Self::You => "you".to_string(),
             Self::People => "people".to_string(),
@@ -130,7 +130,9 @@ impl What {
     }
 }
 
-/// What the keys of [`What::List`] and [`What::Profile`] begin with.
+/// What the keys of [`What::Question`], [`What::List`] and [`What::Profile`]
+/// begin with.
+pub(crate) const CHECK: &str = "check ";
 pub(crate) const LIST: &str = "list ";
 pub(crate) const PROFILE: &str = "profile ";
 

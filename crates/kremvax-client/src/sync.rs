@@ -162,8 +162,9 @@ pub struct SyncOptions {
     /// how far short checks look back. Zero asks every relay about
     /// everything.
     pub whole_after: Duration,
-    /// Whether a timer started the sync, and not the user. Then a relay that
-    /// didn't answer something in full is left alone with that for an hour.
+    /// Whether the user didn't ask for the sync: a timer started it, or it
+    /// follows something they did, such as a like. Then a relay that didn't
+    /// answer something in full is left alone with that for an hour.
     pub by_timer: bool,
     /// Who hears of each step while the sync runs.
     pub progress: Listener,

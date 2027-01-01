@@ -612,7 +612,7 @@ impl Render for Settings {
             .child(
                 Checkbox::new("auto-sync")
                     .checked(k.auto_sync())
-                    .label("Sync on my own every 5 minutes, and right after I post")
+                    .label("Sync on my own every 5 minutes, every hour in the background, and right after I post")
                     .on_click(
                         cx.listener(|this, checked: &bool, _, cx| this.set_auto_sync(*checked, cx)),
                     ),

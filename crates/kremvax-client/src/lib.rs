@@ -1054,6 +1054,13 @@ impl Kremvax {
             .collect())
     }
 
+    /// When a program with this home last asked any of its relays what is new,
+    /// whether the relay answered or not: this one, or another, such as
+    /// `kremvax sync` in a terminal.
+    pub fn last_checked(&self) -> Result<Option<Timestamp>> {
+        self.state.last_checked(&self.relays())
+    }
+
     /// The remembered sync positions.
     pub fn sync_positions(&self) -> Result<Vec<SyncPosition>> {
         self.state.positions()

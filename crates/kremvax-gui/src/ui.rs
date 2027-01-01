@@ -8,8 +8,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
 use gpui_kit::*;
 use kremvax_client::{
-    Activity, Author, Likes, LinkedPost, OlderReport, Posted, PublicKey, SyncReport, Timestamp,
-    text, view,
+    Activity, Author, Likes, LinkedPost, OlderReport, Posted, PublicKey, RelayReport, SyncReport,
+    Timestamp, text, view,
 };
 
 /// A color for a person, the same every time.
@@ -385,6 +385,61 @@ pub fn sync_news(report: &SyncReport) -> String {
     text
 }
 
+/// What a sync did with one relay, of `groups` the user follows: `1 item
+/// accepted, 52 received, 1 new, whole sync`.
+pub fn relay_result(relay: &RelayReport, groups: usize) -> String {
+    if !relay.connected {
+        return "not reached".to_string();
+    }
+    let mut text = format!(
+        "{} accepted, {} received, {} new",
+        plural(relay.accepted, "item"),
+        relay.received,
+        relay.new
+    );
+    match relay.whole {
+        0 => {}
+        n if n >= groups => text.push_str(", whole sync"),
+        n => text.push_str(&format!(", {n} of {} in full", plural(groups, "group"))),
+    }
+    text
+}
+
+/// What else there is to say about it: what went wrong, what the short checks
+/// had missed, and what the relay is still to be asked about.
+pub fn relay_notes(relay: &RelayReport, groups: usize) -> Vec<String> {
+    let mut notes = relay.problems.clone();
+    if relay.only_whole > 0 {
+        let how = if relay.whole >= groups {
+            "with the whole sync"
+        } else {
+            "by asking in full"
+        };
+        let what = plural(relay.only_whole, "item");
+        notes.push(format!("{what} came only {how}"));
+    }
+    if let Some(left) = relay.waiting {
+        let what = [
+            (left.groups > 0).then(|| plural(left.groups, "group")),
+            left.you.then(|| "replies to you".to_string()),
+            left.people.then(|| "people you trust".to_string()),
+        ];
+        let what: Vec<String> = what.into_iter().flatten().collect();
+        let when = match left.until {
+            Some(until) => format!(
+                "after {}, or when you click Sync",
+                view::utc_datetime(until)
+            ),
+            None => "at the next sync".to_string(),
+        };
+        notes.push(format!(
+            "not asked about in full yet: {}. That goes on {when}",
+            what.join(", ")
+        ));
+    }
+    notes
+}
+
 /// A heart: an outline, or filled for a post the user likes.
 pub fn heart(filled: bool) -> Icon {
     // Lucide's heart, whose set has no filled one.
@@ -598,12 +653,13 @@ pub fn sentence(text: &str) -> String {
 mod tests {
     // Not `super::*`: GPUI's prelude has a `test` macro of its own.
     use super::{
-        likes_tip, new_for_you, older_notice, posted_notice, replies_and_mentions, sync_news,
+        likes_tip, new_for_you, older_notice, posted_notice, relay_notes, relay_result,
+        replies_and_mentions, sync_news,
     };
     use kremvax_client::nostr_sdk::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
     use kremvax_client::{
         Author, EventId, GroupName, LikedPost, Likes, OlderReport, Posted, RelayReport, RelayUrl,
-        SyncReport, Timestamp,
+        SyncReport, Timestamp, Waiting,
     };
 
     #[test]
@@ -672,6 +728,65 @@ mod tests {
             waiting: None,
             traffic: Default::default(),
         }
+    }
+
+    #[test]
+    fn details_say_what_each_relay_was_asked_about() {
+        let asked = |whole, only_whole| RelayReport {
+            received: 53,
+            new: 1,
+            whole,
+            only_whole,
+            ..relay("wss://relay.example")
+        };
+        let quiet = asked(0, 0);
+        let first = "0 items accepted, 53 received, 1 new";
+        assert_eq!(relay_result(&quiet, 8), first);
+        assert!(relay_notes(&quiet, 8).is_empty());
+        let whole = asked(8, 1);
+        assert_eq!(relay_result(&whole, 8), format!("{first}, whole sync"));
+        assert_eq!(
+            relay_notes(&whole, 8),
+            ["1 item came only with the whole sync"]
+        );
+
+        let waiting = |until| {
+            Some(Waiting {
+                groups: 6,
+                you: true,
+                people: true,
+                until,
+            })
+        };
+        let strict = |until| RelayReport {
+            problems: vec!["asked Kremvax to slow down".into()],
+            waiting: waiting(until),
+            ..asked(2, 3)
+        };
+        let strict_now = strict(None);
+        assert_eq!(
+            relay_result(&strict_now, 8),
+            format!("{first}, 2 of 8 groups in full")
+        );
+        let left = "not asked about in full yet: 6 groups, replies to you, people you trust.";
+        assert_eq!(
+            relay_notes(&strict_now, 8),
+            [
+                "asked Kremvax to slow down",
+                "3 items came only by asking in full",
+                &format!("{left} That goes on at the next sync"),
+            ]
+        );
+        let later = strict(Some(Timestamp::from(1_798_761_600)));
+        assert_eq!(
+            relay_notes(&later, 8)[2],
+            format!("{left} That goes on after 2027-01-01 00:00 UTC, or when you click Sync")
+        );
+        let away = RelayReport {
+            connected: false,
+            ..relay("wss://away.example")
+        };
+        assert_eq!(relay_result(&away, 8), "not reached");
     }
 
     #[test]

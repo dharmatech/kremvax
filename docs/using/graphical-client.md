@@ -120,14 +120,34 @@ posts](formatting.md) says which Markdown works.
 
 **Sync** sends what you wrote and fetches new posts.
 
-The client also syncs at startup, every five minutes, and right after
-you post; Settings turns that off.
+Kremvax also syncs by itself; Settings turns that off:
+
+- when it starts, and every 5 minutes while its window is in front;
+- every hour while the window is in the background, and at once when you
+  come back to it;
+- right after you post, like something, follow a group, or change whom you
+  trust.
+
+If you have just run `kremvax sync` in a terminal, the window shows what that
+brought, and asks your relays nothing.
 
 The line at the bottom says how the last sync went and what it covered
 (it says so when you aren't subscribed to any groups), and **Details**
 shows each relay's result, anything not sent yet, and anything one of
 your relays missed while another took it. Kremvax keeps offering that
 relay what it missed for a week.
+
+### Whole sync
+
+Most syncs are [short checks](command-line.md#short-checks-and-whole-syncs):
+they ask only what is new, and take a few seconds. Now and then Kremvax asks
+about each of your groups in full, which finds most of what came late: every
+hour until the end of January 2027, to see what the checks miss, and once a
+day after that.
+
+**Whole sync,** under **Details,** does it now. Details also says what came
+only that way, and what a relay hasn't been asked about yet, because it
+refused or hung up.
 
 ## Read more
 

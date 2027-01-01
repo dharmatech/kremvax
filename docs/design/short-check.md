@@ -21,8 +21,8 @@ throwaway program did it on relays on this computer.
   this. `kremvax sync --whole` asks about everything in full.
 
 For one person's 8 groups and 3 relays, a sync with nothing new took 42
-seconds and 105 questions. It would take 24 questions and **2 to 4 seconds
-(estimate)**: 1.4 to connect, then the slowest relay's slowest answer.
+seconds and 105 questions. It takes 24 questions and **2.1 seconds** now: 1.0 to
+connect, then the slowest relay's slowest answer.
 
 ## Where this differs from the plan
 
@@ -254,7 +254,7 @@ It gets faster in two steps, so that each can be tried by itself:
 |---|---|---|
 | Today | 42 s | |
 | **First step:** all relays at the same time, each asked its eight questions in turn | 6 s (measured on 2026-12-31: 1.1 to connect, 5.0 for the slowest relay) | Little |
-| **Second step:** the eight questions together | 2 to 4 s (estimate) | Most of the risk |
+| **Second step:** the eight questions together | **2.1 s** (measured on 2026-12-31: 1.0 to connect, 0.9 for the slowest relay) | Most of the risk |
 
 On a relay on this computer, eight small answers took 326 ms one after another,
 and 10 ms together.
@@ -290,16 +290,16 @@ What the second step changes:
 
 | When | What it does |
 |---|---|
-| At the start, and every 5 minutes | A sync. If another program has checked in the last 2 minutes and nothing waits to be sent, it only shows what that one brought |
-| After a post, a like, or a change of trust | A sync, always |
-| **Sync** | A sync, always, with everything that is due |
+| At the start, every 5 minutes in front, every hour in the background, and when you come back to the window | A sync. If another program has checked in the last 2 minutes and nothing waits to be sent, it only shows what that one brought |
+| After a post, a like, following a group, or a change of trust | A sync, always |
+| **Sync** | A sync, always, and everything that is due, also where a relay refused a moment ago |
 | **Whole sync,** new, under **Details** | The check, and then everything |
 
-**While the window is in the background** it checks once an hour, and at once
-when you come back to it.
+The first two leave a relay alone for an hour with what it refused, as a sync
+by a timer does. Coming back within 2 minutes of the last sync starts none.
 
-Today, posts that `kremvax sync` fetched in a terminal show up in the window
-only after its own next sync.
+Up to alpha.27, posts that `kremvax sync` fetched in a terminal showed up in the
+window only after its own next sync.
 
 ## 9. The library, and what the reports say
 

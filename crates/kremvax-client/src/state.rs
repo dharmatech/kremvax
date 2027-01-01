@@ -33,7 +33,7 @@ use kremvax_core::GroupName;
 use nostr_sdk::prelude::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::asked::{LIST, PROFILE, Times, What};
+use crate::asked::{CHECK, LIST, PROFILE, Times, What};
 use crate::error::{Error, Result};
 use crate::mute::Mute;
 
@@ -610,6 +610,22 @@ impl State {
                 Ok(times.optional()?.unwrap_or_default())
             })
             .collect()
+    }
+
+    /// When any of `relays` was last asked the questions of a short check, by
+    /// whichever program.
+    pub fn last_checked(&self, relays: &[RelayUrl]) -> Result<Option<Timestamp>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT max(tried) FROM asked WHERE relay = ?1 AND substr(what, 1, length(?2)) = ?2",
+        )?;
+        let mut last = None;
+        for relay in relays {
+            let tried: Option<i64> =
+                stmt.query_row(params![relay.as_str(), CHECK], |r| r.get(0))?;
+            last = last.max(tried.map(time));
+        }
+        Ok(last)
     }
 
     /// `relay` is about to be asked about `whats`. Written before asking, so
@@ -1190,6 +1206,26 @@ mod tests {
             );
         }
         assert_eq!(s.asked(&a, &profiles[0]).unwrap().at, Some(at), "kept");
+    }
+
+    #[test]
+    fn the_last_check_is_that_of_any_relay() {
+        let s = State::open_in_memory().unwrap();
+        let [a, b, other] = ["a", "b", "other"]
+            .map(|name| RelayUrl::parse(&format!("wss://{name}.example")).unwrap());
+        let relays = [a.clone(), b.clone()];
+        let t = |secs: u64| Timestamp::from(secs);
+        assert_eq!(s.last_checked(&relays).unwrap(), None);
+        s.tried(&a, &[What::You, What::People], t(900)).unwrap();
+        assert_eq!(s.last_checked(&relays).unwrap(), None, "not a check");
+        let posts = What::Question(CheckQuestion::Posts);
+        let likes = What::Question(CheckQuestion::Likes);
+        s.tried(&a, &[posts.clone(), likes], t(100)).unwrap();
+        s.tried(&b, std::slice::from_ref(&posts), t(200)).unwrap();
+        s.tried(&other, &[posts], t(300)).unwrap();
+        assert_eq!(s.last_checked(&relays).unwrap(), Some(t(200)));
+        assert_eq!(s.last_checked(&relays[..1]).unwrap(), Some(t(100)));
+        assert_eq!(s.last_checked(&[]).unwrap(), None);
     }
 
     #[test]

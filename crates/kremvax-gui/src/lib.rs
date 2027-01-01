@@ -21,6 +21,7 @@ mod completion;
 pub mod compose;
 mod desktop;
 mod fonts;
+mod pace;
 pub mod settings;
 mod tree;
 mod ui;
