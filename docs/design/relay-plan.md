@@ -24,7 +24,8 @@ and with 60 stored posts or 10,000.
 
 After the first three steps, that holds for the check every 5 minutes, though
 each group still adds 78 bytes to what it sends. For the whole sync, groups
-stop mattering only with step 7.
+stop mattering only with step 7, and stored posts only where a relay offers
+negentropy (step 6).
 
 ## First
 
@@ -33,26 +34,29 @@ stop mattering only with step 7.
 | 1 | **Tag likes and deletion requests with their group** | Step 2 can ask for them by the group's name. It helps only with what is sent from then on, so it goes first | Small. Changes [the protocol](../spec.md) |
 | 2 | **A short check between whole syncs:** "anything in my groups since I last asked?", by name, every 5 minutes. Today's sync stays as the **whole sync,** and runs about once a day | 6 questions, 2 KB up, 0.3 KB down, and the same with 10,000 posts. With 1,000 groups: 6 questions, 80 KB up | Medium |
 | 3 | **People: only what changed** since the last check, and someone new whole, once | 2.4 KB down for each person trusted: 2.4 MB with 1,000 | Small, inside step 2 |
-| 4 | **A cheaper first scan in Browse** | Much of 3.7 MB from Ditto and 0.6 MB from Primal, which one person's took, for 3 new items. Everyone pays it, once for each relay | Not known. No idea yet for how |
 
-With the first three, a day of the graphical client is about 0.7 MB and
-1,800 questions for each relay, instead of 16 MB and 9,800 (estimate). Two
-relays would take about 3 seconds to check, instead of 14.
+With these three, a day of the graphical client is about 0.7 MB and 1,800
+questions for each relay, instead of 16 MB and 9,800 (estimate, for 65
+stored posts). Two relays would take about 3 seconds to check, instead of
+14.
+
+What they don't save: the whole sync still grows with stored posts, and what
+is new comes twice ([more](relay-ranking.md#in-short)).
 
 **After step 3 we stop,** watch `kremvax traffic` for some days, and go back
-to [spreading posts](backup-relays.md). Step 4 comes before we invite many
-people or add relays.
+to [spreading posts](backup-relays.md).
 
 ## Later, when something calls for it
 
 | | Step | When | What it gets us |
 |---|---|---|---|
+| 4 | **A cheaper first scan in Browse** | Before we invite many people, or read from more relays | Much of 3.7 MB from Ditto and 0.6 MB from Primal, which one person's took, for 3 new items. Every newcomer pays it, once for each relay. [Three ideas for how](relay-ranking.md#4-a-cheaper-first-scan-in-browse) |
 | 5 | **Remembering which relay has which post** | With spreading posts | "Which relays have my posts?" without asking: 87 KB for 64 posts today |
 | 6 | **Negentropy for the whole sync** | With spreading posts | "Do we have the same?" for about 1 KB, where a relay offers it. Finds posts that arrived late |
 | 7 | **Whole sync: all groups in one question of each kind,** and reading the store once | Someone follows over 20 groups, or holds thousands of posts | 28 of 34 questions become 4. Kremvax's own work stops growing with groups: 43 seconds today, with 100 groups and 10,000 posts |
 | 8 | **Staying connected,** with the short check's questions left open | Posts should arrive in seconds | No connecting 288 times a day. Graphical client only |
 | 9 | **Not holding questions back** (Nagle's algorithm) | Any time | Time only: 40 ms a question on a local relay |
-| 10 | **Asking by branch** when many groups are followed | Hundreds of groups | 80 KB up becomes 1.4. Posts of groups you don't follow come along |
+| 10 | **Asking by branch** when many groups are followed | Hundreds of groups | 80 KB up becomes 1.4. Posts of groups you don't follow come along, and the threads of every hashtag group: a count on Ditto first |
 | 11 | **Showing traffic in the graphical client** | Any time | Nothing itself. [Described](relay-traffic.md#showing-it-in-the-graphical-client) |
 
 ## Not needed, if the first three are done
@@ -63,7 +67,7 @@ people or add relays.
 | **Likes and deletions by kind** (`"#k": ["1111"]`) | Brings those of all of Nostr: 10 to 20 in a quiet check, by our estimate |
 | **Likes only when a thread is opened** | With step 1 they come by name. Reading would no longer work offline |
 | **Waiting longer** while nothing happens | A quiet check is 2 KB |
-| **Sending without a whole sync** | Comes with step 2: a post or a like is followed by a short check |
+| **Sending without a whole sync** | Comes with step 2 in the graphical client: a post or a like is followed by a short check. From the command line it is one cure for [late posts](relay-ranking.md#late-posts) |
 | **Asking about groups in turns** | One question can name 2,000 groups |
 
 ## What the short check leaves to the whole sync
@@ -77,8 +81,10 @@ the next whole sync: late, and not never.
    group. None seen so far.
 3. **Likes of your posts** in groups you don't follow.
 4. **Posts that reach a relay more than 10 minutes late,** such as one
-   written offline. In a busy group, one that is later still can be missed
-   for good, as it can today ([more](relay-ranking.md#late-posts)).
+   written offline, or sent from the command line at the next sync. With the
+   graphical client open, they show up to a day late. In a busy group, one
+   that is later still can be missed for good, as it can today
+   ([more, and what could help](relay-ranking.md#late-posts)).
 
 ## For the user to decide
 
@@ -87,9 +93,10 @@ the next whole sync: late, and not never.
 2. How often the whole sync runs by itself. Recommended: when the last one
    is more than a day old, and for the first weeks more than an hour. The
    same for the graphical client, when it starts too, and for `kremvax
-   sync`.
+   sync`. It also decides how late a post shows that was sent long after it
+   was written. If a day is too long: send at once from the command line.
 3. Stop there and go back to spreading posts? Recommended: yes, after step
-   3, and step 4 before we invite many people or add relays.
+   3, and step 4 before we invite many people, or read from more relays.
 
 [More on each](relay-ranking.md#the-decisions-that-are-the-users).
 
