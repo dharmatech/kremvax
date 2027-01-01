@@ -185,6 +185,15 @@ impl Rule {
         }
     }
 
+    /// Whether something is due that is asked for once and then only for
+    /// changes, as people's profiles and trust lists are.
+    pub fn once(&self, times: Times) -> Turn {
+        match times.at {
+            Some(at) if at <= self.now => Turn::NotDue,
+            _ => self.turn(Times { at: None, ..times }, None),
+        }
+    }
+
     /// From when a short check asks a question with these `times`: where it
     /// was left off, but not further back than a day, when everything is due
     /// anyway and would come twice. The first time, as far back as `margin`
@@ -292,6 +301,16 @@ mod tests {
         // at every sync until then.
         let asked = times(ago(60), ago(60));
         assert_eq!(rule.turn(asked, ahead(DAY_SECS)), Turn::NotDue);
+    }
+
+    #[test]
+    fn a_profile_is_asked_for_once() {
+        let timer = rule(HOUR, true);
+        assert_eq!(timer.once(Times::default()), FIRST);
+        assert_eq!(timer.once(times(ago(90 * DAY_SECS), None)), Turn::NotDue);
+        assert!(matches!(timer.once(times(None, ago(60))), Turn::Later(_)));
+        assert_eq!(rule(HOUR, false).once(times(None, ago(60))), FIRST);
+        assert_eq!(timer.once(times(ahead(60), ahead(60))), FIRST);
     }
 
     #[test]

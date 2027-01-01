@@ -54,7 +54,7 @@ use crate::reading::Reading;
 use crate::state::FROM_THE_START;
 use crate::store::group_filter;
 use crate::sync::{
-    DRIFT_SECS, Found, RelayPass, RelayReport, SyncOptions, back, latest_allowed, threads_key,
+    DRIFT_SECS, Found, Keep, RelayPass, RelayReport, SyncOptions, back, latest_allowed, threads_key,
 };
 use crate::traffic::{Errand, Question, Took};
 use crate::view::BrowseList;
@@ -364,7 +364,7 @@ impl Run<'_> {
             let url = relay_report.url.clone();
             let (kremvax, client, opts) = (self.kremvax, self.client, self.opts);
             let mut pass = RelayPass::new(kremvax, client, &url, opts, relay_report, self.found);
-            pass.followed = Some(self.followed);
+            pass.keep = Keep::Scan(self.followed);
             for query in queries {
                 scan_query(&mut pass, query).await?;
             }
@@ -379,7 +379,7 @@ impl Run<'_> {
             let url = relay_report.url.clone();
             let (kremvax, client, opts) = (self.kremvax, self.client, self.opts);
             let mut pass = RelayPass::new(kremvax, client, &url, opts, relay_report, self.found);
-            pass.followed = Some(self.followed);
+            pass.keep = Keep::Scan(self.followed);
             pass.fetch_missing(replies.to_vec()).await?;
         }
         Ok(())
@@ -405,7 +405,8 @@ async fn scan_query(pass: &mut RelayPass<'_>, query: &Query) -> Result<()> {
         FirstTime::ThreadsIn(group) => {
             let recent = position.is_none().then(|| pass.recent());
             let new = pass.look_back(group, None, recent, &HashSet::new()).await?;
-            return pass.fetch_missing(new).await;
+            pass.fetch_missing(new).await?;
+            return Ok(());
         }
     };
     // Posts dated far ahead are dropped, and mustn't take the places of the

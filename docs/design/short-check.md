@@ -174,6 +174,9 @@ whole sync would have brought:
   one you follow answers two questions, and only one of them wants it.
 - **Posts in the groups below** one you follow are dropped: following
   `comp.lang` doesn't show `comp.lang.lisp` today either. Browse fetches them.
+- **The thread of a reply decides,** not its tags. If the thread isn't here,
+  a reply whose tags name only groups you don't follow is dropped without
+  asking for it. Otherwise the thread is fetched first.
 - **Dropped items don't count** as new or as "already here". The traffic
   statistics count them as arrived, so we can see what comes along.
 - **A like that comes before its post** is dropped, and comes with the next
@@ -204,7 +207,8 @@ relays together. So it doesn't matter which relay has which.
   first time. When a list stops counting, as when you mute someone, it is
   forgotten that it was asked for.
 - **Having no profile is an answer too,** so nobody is asked about in full again
-  at every check.
+  at every check. Being refused isn't one: that person is asked about again at
+  the next sync, or after an hour if a timer started it.
 - **Once a day, also in the first weeks:** 2.4 KB a person is too much for every
   hour.
 - **Trust lists before profiles.** A new list can name new people, whose

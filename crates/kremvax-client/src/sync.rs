@@ -73,13 +73,14 @@
 //! everyone trusted, and of the people the user chose not to trust.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::Hash;
 use std::time::{Duration, Instant};
 
 use futures::future::join_all;
 use kremvax_core::{GroupName, Post, classify, liked, reaction_target};
 use nostr_sdk::prelude::*;
 
-use crate::asked::CheckQuestion;
+use crate::asked::{CheckQuestion, DAY_SECS, Rule, Turn, What};
 use crate::error::{Error, Result};
 use crate::explore::keeps;
 use crate::progress::{Asked, InGroup, Listener, Step};
@@ -256,6 +257,9 @@ pub struct RelayReport {
     /// Questions whose answer was cut off, or didn't come in time, so that
     /// asking again may bring it. Not those the relay refused.
     pub interrupted: usize,
+    /// Questions not answered in full, for whatever reason: those, the ones
+    /// the relay refused, and the ones left out after that.
+    pub incomplete: usize,
     /// A scan of every group stopped at its limit, leaving older posts out.
     pub capped: bool,
     /// What went by: questions, answers and posts sent, in bytes and time.
@@ -275,6 +279,7 @@ impl RelayReport {
             problems: Vec::new(),
             cut_short: false,
             interrupted: 0,
+            incomplete: 0,
             capped: false,
             traffic: Traffic::default(),
         }
@@ -504,7 +509,15 @@ impl Kremvax {
             Scope::Whole => self.ask_in_full(client, opts, report, &mut found).await?,
             Scope::Check => {
                 let (groups, relays) = (&report.groups, &mut report.relays);
-                self.check(client, opts, groups, relays, &mut found).await?;
+                let checked = self.check(client, opts, groups, relays, &mut found).await?;
+                let rule = Rule {
+                    now: Timestamp::now(),
+                    after_secs: DAY_SECS,
+                    by_timer: false,
+                };
+                let authors = std::mem::take(&mut found.people);
+                self.fetch_new_people(client, opts, relays, rule, &checked, authors)
+                    .await?;
             }
         }
         // Last, once the trust lists that decide what the reading mode
@@ -644,6 +657,115 @@ impl Kremvax {
                 .await?;
         }
         Ok(self.trust_web().await?.people().to_vec())
+    }
+
+    /// Ask each connected relay about the people it was never asked about:
+    /// the trust lists that have begun to count, and then the profiles of
+    /// those who are trusted now, and of `authors`, who wrote something that
+    /// is new here. An author whose profile the relay was asked for before is
+    /// asked about from then on, unless a check just did that: `checked` says
+    /// whom each relay was asked about.
+    async fn fetch_new_people(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        relays: &mut [RelayReport],
+        rule: Rule,
+        checked: &HashMap<RelayUrl, HashSet<PublicKey>>,
+        authors: HashSet<PublicKey>,
+    ) -> Result<()> {
+        // Trust lists first: they name more people.
+        let mutes = self.mutes()?;
+        let mut counting: HashSet<PublicKey> = HashSet::new();
+        for hop in 1..self.trust_depth() {
+            let web = self.trust_web_to(hop).await?;
+            let vouchers: Vec<PublicKey> = web
+                .at(hop as usize)
+                .filter(|pk| !mutes.author(pk))
+                .copied()
+                .collect();
+            for relay in relays.iter_mut().filter(|r| r.connected) {
+                let lists: Vec<What> = vouchers.iter().copied().map(What::List).collect();
+                let times = self.state.asked_each(&relay.url, &lists)?;
+                let due = vouchers.iter().zip(times);
+                let due = due.filter(|(_, t)| matches!(rule.once(*t), Turn::Now { .. }));
+                let whom: Vec<_> = due.map(|(pk, _)| (*pk, Timestamp::zero())).collect();
+                self.fetch_of_people(client, opts, relay, rule.now, whom, What::List)
+                    .await?;
+            }
+            counting.extend(vouchers);
+        }
+        self.state.forget_lists_but(&counting)?;
+
+        let mut everyone: HashSet<PublicKey> = authors.clone();
+        everyone.extend(self.trust_web().await?.people());
+        everyone.extend(self.state.distrusts()?.into_iter().map(|(pk, _)| pk));
+        for relay in relays.iter_mut().filter(|r| r.connected) {
+            let mut people: Vec<PublicKey> = everyone.iter().copied().collect();
+            let unanswered = self.state.profiles_unanswered(&relay.url)?.into_iter();
+            people.extend(
+                unanswered
+                    .map(|(pk, _)| pk)
+                    .filter(|pk| !everyone.contains(pk)),
+            );
+            let profiles: Vec<What> = people.iter().copied().map(What::Profile).collect();
+            let times = self.state.asked_each(&relay.url, &profiles)?;
+            let asked_now = checked.get(&relay.url);
+            let mut whom = Vec::new();
+            for (pk, times) in people.into_iter().zip(times) {
+                match (rule.once(times), times.at) {
+                    (Turn::Now { .. }, _) => whom.push((pk, Timestamp::zero())),
+                    (Turn::NotDue, Some(at))
+                        if authors.contains(&pk)
+                            && !asked_now.is_some_and(|people| people.contains(&pk)) =>
+                    {
+                        whom.push((pk, back(at, DRIFT_SECS)));
+                    }
+                    _ => {}
+                }
+            }
+            self.fetch_of_people(client, opts, relay, rule.now, whom, What::Profile)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Ask one relay for the trust lists or the profiles of some people, as
+    /// `what` says, each from the time given with them, and note that it was
+    /// asked, and where it answered.
+    async fn fetch_of_people(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        relay: &mut RelayReport,
+        now: Timestamp,
+        whom: Vec<(PublicKey, Timestamp)>,
+        what: fn(PublicKey) -> What,
+    ) -> Result<()> {
+        let make = match what(self.public_key()) {
+            What::List(_) => trust::trust_list_filter,
+            _ => profiles_filter,
+        };
+        let url = relay.url.clone();
+        let mut ignored = Found::default();
+        let mut pass = RelayPass::new(self, client, &url, opts, relay, &mut ignored);
+        for (people, since) in plan_chunks(whom, CHUNK) {
+            if pass.report.cut_short {
+                break;
+            }
+            let rows: Vec<What> = people.iter().copied().map(what).collect();
+            self.state.tried(&url, &rows, now)?;
+            let mut filter = make(&people);
+            if since > Timestamp::zero() {
+                filter = filter.since(since);
+            }
+            let (events, complete) = pass.fetch(filter).await;
+            pass.accept(events).await?;
+            if complete {
+                self.state.answered(&url, &rows, now, now)?;
+            }
+        }
+        Ok(())
     }
 
     /// Fetch the profiles of `authors` from every connected relay.
@@ -884,18 +1006,18 @@ pub(crate) fn threads_key(group: &GroupName) -> String {
 /// Split `(id, since)` pairs into filters of at most `size` ids. Ids with
 /// similar `since` values go together, and each chunk asks from the
 /// earliest `since` in it. An id listed twice keeps its earliest `since`.
-pub(crate) fn plan_chunks(
-    items: impl IntoIterator<Item = (EventId, Timestamp)>,
+pub(crate) fn plan_chunks<Id: Copy + Ord + Hash>(
+    items: impl IntoIterator<Item = (Id, Timestamp)>,
     size: usize,
-) -> Vec<(Vec<EventId>, Timestamp)> {
-    let mut earliest: HashMap<EventId, Timestamp> = HashMap::new();
+) -> Vec<(Vec<Id>, Timestamp)> {
+    let mut earliest: HashMap<Id, Timestamp> = HashMap::new();
     for (id, since) in items {
         earliest
             .entry(id)
             .and_modify(|s| *s = (*s).min(since))
             .or_insert(since);
     }
-    let mut sorted: Vec<(EventId, Timestamp)> = earliest.into_iter().collect();
+    let mut sorted: Vec<(Id, Timestamp)> = earliest.into_iter().collect();
     sorted.sort_by_key(|(id, since)| (*since, *id));
     sorted
         .chunks(size.max(1))
@@ -914,8 +1036,18 @@ pub(crate) struct Found {
     pub posts: HashSet<EventId>,
     /// New likes, of anyone's posts.
     pub likes: HashSet<EventId>,
-    /// Posts a scan received and dropped (see [`RelayPass::followed`]).
+    /// Posts a scan or a check received and dropped (see [`Keep`]).
     pub dropped: HashSet<EventId>,
+}
+
+impl Found {
+    /// Have the profiles fetched of those who made the likes among `events`,
+    /// so that they can be named: enough for any thread that isn't flooded.
+    /// The people trusted have theirs fetched anyway.
+    pub(crate) fn name_likers(&mut self, events: &[Event]) {
+        let likers = events.iter().filter(|e| liked(e).is_some());
+        self.people.extend(likers.map(|e| e.pubkey).take(CHUNK));
+    }
 }
 
 /// What [`RelayPass::accept`] kept.
@@ -927,6 +1059,32 @@ pub(crate) struct Accepted {
     pub new_events: Vec<Event>,
 }
 
+/// What a pass keeps of what a relay sends. The rest is dropped, and doesn't
+/// count as new or as already here.
+#[derive(Clone, Copy)]
+pub(crate) enum Keep<'a> {
+    /// Everything: it was asked for because the user wants it.
+    Everything,
+    /// In a scan, every post but those in groups with a top-level name that
+    /// aren't among these, which the user follows (see [`keeps`]).
+    Scan(&'a HashSet<GroupName>),
+    /// In a short check, what a whole sync would have brought: posts in these
+    /// groups, which the user follows, and those that are to the user, likes
+    /// of what is stored here, and requests to delete it.
+    Check(&'a HashSet<GroupName>),
+}
+
+/// Which of a group's threads [`RelayPass::fetch_about`] asks about.
+#[derive(Clone, Copy)]
+pub(crate) enum About<'a> {
+    /// All of them.
+    Every,
+    /// Those this relay was never asked about.
+    Unasked,
+    /// These alone, which have just arrived.
+    Only(&'a HashSet<EventId>),
+}
+
 /// Fetching from one relay.
 pub(crate) struct RelayPass<'a> {
     pub kremvax: &'a Kremvax,
@@ -936,10 +1094,8 @@ pub(crate) struct RelayPass<'a> {
     pub report: &'a mut RelayReport,
     /// What this pass and the others store for the first time.
     pub found: &'a mut Found,
-    /// In a scan, the groups the user follows: it drops posts in other
-    /// groups with a top-level name (see [`keeps`]). `None` in a sync,
-    /// which asks only for what the user wants.
-    pub followed: Option<&'a HashSet<GroupName>>,
+    /// What to keep of what the relay sends.
+    pub keep: Keep<'a>,
     /// The group being asked about, in a sync that goes through them.
     pub group: Option<InGroup>,
     /// The question of a short check being asked, which its filter alone
@@ -964,7 +1120,7 @@ impl<'a> RelayPass<'a> {
             opts,
             report,
             found,
-            followed: None,
+            keep: Keep::Everything,
             group: None,
             check: None,
         }
@@ -1004,7 +1160,7 @@ impl<'a> RelayPass<'a> {
             new.extend(self.look_back(group, None, recent, &HashSet::new()).await?);
         }
         self.fetch_missing(new).await?;
-        self.fetch_about(group, asked, false).await
+        self.fetch_about(group, asked, About::Every).await
     }
 
     /// From when on the first look at a group takes every thread.
@@ -1066,19 +1222,20 @@ impl<'a> RelayPass<'a> {
     /// reactions to and deletion requests for all its posts. `asked` are the
     /// threads this relay was asked about before.
     ///
-    /// With `only_unasked`, leave out those: for older threads that have
-    /// just arrived. Positions don't move then, since what else is new in
-    /// the group wasn't asked for.
+    /// For some of the threads only, as when older ones have just arrived,
+    /// positions don't move, since what else is new in the group wasn't asked
+    /// for.
     pub(crate) async fn fetch_about(
         &mut self,
         group: &GroupName,
         asked: &HashSet<EventId>,
-        only_unasked: bool,
+        about: About<'_>,
     ) -> Result<()> {
         let state = &self.kremvax.state;
         let store = &self.kremvax.store;
         let id = group.identifier();
-        let interrupted = self.report.interrupted;
+        let (interrupted, incomplete) = (self.report.interrupted, self.report.incomplete);
+        let every = matches!(about, About::Every);
 
         // 2. Replies to every thread in the group stored locally.
         let threads: Vec<Event> = store
@@ -1086,7 +1243,11 @@ impl<'a> RelayPass<'a> {
             .await?
             .into_iter()
             .filter(|e| matches!(classify(e), Some(Post::Thread { group: g }) if &g == group))
-            .filter(|e| !(only_unasked && asked.contains(&e.id)))
+            .filter(|e| match about {
+                About::Every => true,
+                About::Unasked => !asked.contains(&e.id),
+                About::Only(these) => these.contains(&e.id),
+            })
             .collect();
         let thread_ids: Vec<EventId> = threads.iter().map(|t| t.id).collect();
         let key = format!("replies {id}");
@@ -1100,7 +1261,7 @@ impl<'a> RelayPass<'a> {
             .map(|t| (t.id, since_for(&t.id, t.created_at)));
         let (replies_complete, newest, new_events) =
             self.fetch_chunks(items, replies_filter).await?;
-        if let (true, false, Some(newest)) = (replies_complete, only_unasked, newest) {
+        if let (true, true, Some(newest)) = (replies_complete, every, newest) {
             state.advance_position(self.url, &key, newest)?;
         }
         self.fetch_missing(new_events).await?;
@@ -1122,7 +1283,7 @@ impl<'a> RelayPass<'a> {
                 .await?
                 .into_iter()
                 .filter(|e| matches!(classify(e), Some(Post::LooseReply { .. })))
-                .filter(|e| !only_unasked || self.found.posts.contains(&e.id)),
+                .filter(|e| every || self.found.posts.contains(&e.id)),
         );
         // Ask about posts in threads this relay was asked about before from
         // the position on, and about the rest from when they were written.
@@ -1146,7 +1307,7 @@ impl<'a> RelayPass<'a> {
         let items = since_position(state.position(self.url, &key)?);
         let place = format!("in {group}");
         let (complete, newest) = self.fetch_reactions(&place, items).await?;
-        if let (true, false, Some(newest)) = (complete, only_unasked, newest) {
+        if let (true, true, Some(newest)) = (complete, every, newest) {
             state.advance_position(self.url, &key, newest)?;
         }
 
@@ -1159,14 +1320,21 @@ impl<'a> RelayPass<'a> {
         let reactions = self.reactions_to_check(&wanted).await?;
         let items = since_position(state.position(self.url, &key)?).chain(reactions);
         let (complete, newest, _) = self.fetch_chunks(items, deletions_filter).await?;
-        if let (true, false, Some(newest)) = (complete, only_unasked, newest) {
+        if let (true, true, Some(newest)) = (complete, every, newest) {
             state.advance_position(self.url, &key, newest)?;
         }
 
         // From now on, only what is new in these threads is asked for. Not
         // if any answer was cut off: a thread may have older likes that
         // didn't arrive, and the group's position for likes is past them.
-        if replies_complete && self.report.interrupted == interrupted {
+        // And a check leaves the thread to the next whole sync unless every
+        // question was answered: that one asks from the thread's own date,
+        // as long as it isn't noted here.
+        let answered = match about {
+            About::Only(_) => self.report.incomplete == incomplete,
+            _ => replies_complete && self.report.interrupted == interrupted,
+        };
+        if answered {
             state.add_relay_threads(self.url, &thread_ids)?;
         }
         Ok(())
@@ -1216,13 +1384,7 @@ impl<'a> RelayPass<'a> {
             complete &= done;
             let got = self.accept(events).await?;
             newest = newest.max(got.newest);
-            // Profiles, so that people can be named: enough for any thread
-            // that isn't flooded. The people trusted have theirs fetched
-            // anyway.
-            let likers = got.new_events.iter().filter(|e| liked(e).is_some());
-            self.found
-                .people
-                .extend(likers.map(|e| e.pubkey).take(CHUNK));
+            self.found.name_likers(&got.new_events);
         }
         if !cut_short.is_empty() {
             let mut people = self.kremvax.trust_web().await?.people().to_vec();
@@ -1312,7 +1474,7 @@ impl<'a> RelayPass<'a> {
     /// post the user wrote in another client: the reply then hangs under
     /// it rather than under the thread's first post. ([`Self::fetch_missing`]
     /// fetches a reply's thread, not its parent.)
-    async fn fetch_parents(&mut self, replies: &[Event]) -> Result<()> {
+    pub(crate) async fn fetch_parents(&mut self, replies: &[Event]) -> Result<()> {
         let mut want: Vec<EventId> = Vec::new();
         for event in replies {
             if let Some(Post::Reply { parent, .. }) = classify(event)
@@ -1350,8 +1512,9 @@ impl<'a> RelayPass<'a> {
     }
 
     /// Fetch threads and parents that new posts point to but that are not
-    /// stored (spec section 5.3).
-    pub(crate) async fn fetch_missing(&mut self, mut pending: Vec<Event>) -> Result<()> {
+    /// stored (spec section 5.3). Returns those stored now.
+    pub(crate) async fn fetch_missing(&mut self, mut pending: Vec<Event>) -> Result<Vec<Event>> {
+        let mut fetched = Vec::new();
         for _ in 0..MISSING_ROUNDS {
             let mut want: Vec<EventId> = Vec::new();
             for event in &pending {
@@ -1375,8 +1538,9 @@ impl<'a> RelayPass<'a> {
                 let (events, _) = self.fetch(Filter::new().ids(chunk.iter().copied())).await;
                 pending.extend(self.accept(events).await?.new_events);
             }
+            fetched.extend(pending.iter().cloned());
         }
-        Ok(())
+        Ok(fetched)
     }
 
     /// Ask this relay for everything matching one filter, a page at a
@@ -1418,6 +1582,7 @@ impl<'a> RelayPass<'a> {
             let before = out.len();
             out.extend(events.into_iter().filter(|e| seen.insert(e.id)));
             if !finished {
+                self.report.incomplete += 1;
                 return (out, false, false);
             }
             let past_recent = recent.is_none_or(|r| oldest.is_some_and(|t| t < r));
@@ -1454,6 +1619,7 @@ impl<'a> RelayPass<'a> {
             };
             page = page.until(until);
         }
+        self.report.incomplete += 1;
         self.report.problems.push(format!(
             "stopped after {MAX_PAGES} pages; the rest will be asked for next time"
         ));
@@ -1626,12 +1792,37 @@ impl<'a> RelayPass<'a> {
         Ok(got)
     }
 
-    /// Whether this is a scan, and `event` a post in a group it doesn't
-    /// keep. A reply is in the group of its thread (spec section 5.4) or,
-    /// while its thread isn't stored, in the one its index tags name.
+    /// Whether `event` is something this pass doesn't keep ([`Keep`]). A
+    /// reply is in the group of its thread (spec section 5.4) or, while its
+    /// thread isn't stored, in the one its index tags name.
     async fn drops(&self, event: &Event) -> Result<bool> {
-        let Some(followed) = self.followed else {
-            return Ok(false);
+        let followed = match self.keep {
+            Keep::Everything => return Ok(false),
+            Keep::Scan(followed) => followed,
+            Keep::Check(followed) => {
+                let store = &self.kremvax.store;
+                match event.kind {
+                    Kind::Comment if self.kremvax.is_to_me(event) => return Ok(false),
+                    Kind::Comment => followed,
+                    Kind::Reaction => {
+                        return Ok(match reaction_target(event) {
+                            Some(post) => !store.has(&post).await?,
+                            None => true,
+                        });
+                    }
+                    Kind::EventDeletion => {
+                        // Only its author's own events.
+                        for id in event.tags.event_ids() {
+                            let named = store.event(&id).await?;
+                            if named.is_some_and(|e| e.pubkey == event.pubkey) {
+                                return Ok(false);
+                            }
+                        }
+                        return Ok(true);
+                    }
+                    _ => return Ok(false),
+                }
+            }
         };
         if let Some(Post::Reply { thread, .. }) = classify(event)
             && self.found.dropped.contains(&thread)
@@ -1639,7 +1830,10 @@ impl<'a> RelayPass<'a> {
             return Ok(true);
         }
         let group = self.kremvax.group_of(event).await?;
-        Ok(group.is_some_and(|g| !keeps(&g, followed)))
+        Ok(match self.keep {
+            Keep::Check(_) => group.is_none_or(|g| !followed.contains(&g)),
+            _ => group.is_some_and(|g| !keeps(&g, followed)),
+        })
     }
 }
 
@@ -1691,7 +1885,7 @@ mod tests {
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].0, vec![ids[0], ids[1]]);
         assert_eq!(chunks[0].1, Timestamp::from(30));
-        assert!(plan_chunks([], 200).is_empty());
+        assert!(plan_chunks::<EventId>([], 200).is_empty());
     }
 
     #[test]

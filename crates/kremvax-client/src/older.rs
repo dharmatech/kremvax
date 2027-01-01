@@ -19,7 +19,7 @@ use nostr_sdk::prelude::*;
 use crate::Kremvax;
 use crate::error::Result;
 use crate::state::FROM_THE_START;
-use crate::sync::{Found, RelayPass, RelayReport, SyncOptions, threads_key};
+use crate::sync::{About, Found, RelayPass, RelayReport, SyncOptions, threads_key};
 use crate::traffic::{Errand, Took};
 
 /// What [`Kremvax::older_threads`] did.
@@ -128,7 +128,7 @@ impl Kremvax {
                     }
                     Step::About => {
                         let asked = self.state.relay_threads(&url)?;
-                        pass.fetch_about(group, &asked, true).await?;
+                        pass.fetch_about(group, &asked, About::Unasked).await?;
                     }
                 }
             }

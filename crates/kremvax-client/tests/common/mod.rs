@@ -3,6 +3,7 @@
 // Each test file uses a different subset.
 #![allow(dead_code)]
 
+pub mod checking;
 pub mod unwilling;
 
 use std::time::Duration;

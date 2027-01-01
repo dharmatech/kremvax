@@ -670,6 +670,15 @@ impl Kremvax {
         })
     }
 
+    /// Whether `post` tags the user as the author of the post it answers or
+    /// of its thread, or mentions them.
+    pub(crate) fn is_to_me(&self, post: &Event) -> bool {
+        let me = self.public_key().to_hex();
+        post.tags
+            .iter()
+            .any(|t| matches!(t.kind(), "p" | "P") && t.content() == Some(me.as_str()))
+    }
+
     /// Posts among `events` whose author asked to delete them (spec 5.6).
     async fn deleted_among(&self, events: &[&Event]) -> Result<HashSet<EventId>> {
         let authors: HashMap<EventId, PublicKey> =

@@ -23,15 +23,20 @@
 //! of them have answered or run out of time, posts before the likes of them,
 //! so that it doesn't matter which relay has which.
 
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
 use futures::future::join_all;
-use kremvax_core::GroupName;
+use kremvax_core::{GroupName, Post, classify};
 use nostr_sdk::prelude::*;
 
 use crate::Kremvax;
 use crate::asked::{CheckQuestion, Rule, What};
 use crate::error::Result;
 use crate::store::{CHUNK, profiles_filter, tagged_filter};
-use crate::sync::{DRIFT_SECS, Found, RelayPass, RelayReport, SyncOptions, back, latest_allowed};
+use crate::sync::{
+    About, DRIFT_SECS, Found, Keep, RelayPass, RelayReport, SyncOptions, back, latest_allowed,
+};
 use crate::traffic::Question;
 use crate::trust;
 
@@ -51,6 +56,19 @@ struct Answer {
     events: Vec<Event>,
     /// Whether the relay answered in full, up to the most a check takes.
     complete: bool,
+}
+
+/// A relay, what it answered, and how long that took.
+type Asked<'a> = (&'a mut RelayReport, Vec<Answer>, Duration);
+
+/// What `answers` have of these kinds, each item once: some answer two
+/// questions, such as a reply to the user in a group they follow.
+fn sent(answers: &[Answer], kinds: &[Kind]) -> Vec<Event> {
+    let mut seen = HashSet::new();
+    let all = answers.iter().flat_map(|a| &a.events);
+    all.filter(|e| kinds.contains(&e.kind) && seen.insert(e.id))
+        .cloned()
+        .collect()
 }
 
 /// The people a check asks about.
@@ -115,7 +133,8 @@ fn questions(me: &PublicKey, groups: &[GroupName], people: &Circle) -> Vec<Part>
 
 impl Kremvax {
     /// Ask every connected relay what is new since the last check, all of
-    /// them at the same time, and store what they sent.
+    /// them at the same time, and store what they sent. Returns, for each
+    /// relay that answered that in full, whose profile it was asked for.
     pub(crate) async fn check(
         &self,
         client: &Client,
@@ -123,9 +142,10 @@ impl Kremvax {
         groups: &[GroupName],
         relays: &mut [RelayReport],
         found: &mut Found,
-    ) -> Result<()> {
+    ) -> Result<HashMap<RelayUrl, HashSet<PublicKey>>> {
         let now = Timestamp::now();
-        let parts = questions(&self.public_key(), groups, &self.circle().await?);
+        let people = self.circle().await?;
+        let parts = questions(&self.public_key(), groups, &people);
 
         let connected = relays.iter_mut().filter(|r| r.connected);
         let asking = connected.map(async |relay| {
@@ -134,7 +154,7 @@ impl Kremvax {
             let waited = relay.traffic.total().waited - before;
             Ok::<_, crate::Error>((relay, answers, waited))
         });
-        let asked: Result<Vec<_>> = join_all(asking).await.into_iter().collect();
+        let asked: Result<Vec<Asked>> = join_all(asking).await.into_iter().collect();
         let mut asked = asked?;
         // All of them were asked at once, so only the slowest was waited for.
         let slowest = asked.iter().map(|(.., waited)| *waited).enumerate();
@@ -145,21 +165,8 @@ impl Kremvax {
             }
         }
 
-        // What a like or a deletion request is about comes before it.
-        for stage in [
-            &[Kind::Comment][..],
-            &[Kind::Reaction],
-            &[Kind::EventDeletion],
-            &[trust::TRUST_LIST_KIND, Kind::Metadata],
-        ] {
-            for (relay, answers, _) in &mut asked {
-                let sent = answers.iter().flat_map(|a| &a.events);
-                let these: Vec<Event> = sent.filter(|e| stage.contains(&e.kind)).cloned().collect();
-                let url = relay.url.clone();
-                let mut pass = RelayPass::new(self, client, &url, opts, relay, found);
-                pass.accept_from(Question::ShortCheck, these).await?;
-            }
-        }
+        self.keep_what_came(client, opts, groups, &mut asked, found)
+            .await?;
 
         // Now that it is stored, the next check goes on from here.
         for (relay, answers, _) in &asked {
@@ -170,6 +177,121 @@ impl Kremvax {
                     let what = [What::Question(question)];
                     self.state.answered(&relay.url, &what, at, now)?;
                 }
+            }
+        }
+        // Whose profiles each relay was just asked for.
+        let named: HashSet<PublicKey> = people.everyone.iter().copied().collect();
+        let complete = |answers: &[Answer]| {
+            let mut profiles = answers
+                .iter()
+                .filter(|a| a.question == CheckQuestion::Profiles);
+            profiles.all(|a| a.complete)
+        };
+        let whom = asked
+            .iter()
+            .filter(|(_, answers, _)| complete(answers))
+            .map(|(relay, ..)| (relay.url.clone(), named.clone()))
+            .collect();
+        Ok(whom)
+    }
+
+    /// Store what the relays sent, as a whole sync would have: posts in the
+    /// groups the user follows, and those to the user, then likes of what is
+    /// stored here, and then requests to delete it.
+    async fn keep_what_came(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        groups: &[GroupName],
+        asked: &mut [Asked<'_>],
+        found: &mut Found,
+    ) -> Result<()> {
+        let followed: HashSet<GroupName> = groups.iter().cloned().collect();
+        let keep = Keep::Check(&followed);
+
+        // Whether a reply is kept depends on the group of its thread, so
+        // threads come first: those among what came, and then those that
+        // replies point to, from whichever relay has them.
+        let mut pointing: Vec<Event> = Vec::new();
+        let mut replies: Vec<Vec<Event>> = Vec::new();
+        for (relay, answers, _) in asked.iter_mut() {
+            let (theirs, others): (Vec<Event>, Vec<Event>) = sent(answers, &[Kind::Comment])
+                .into_iter()
+                .partition(|e| matches!(classify(e), Some(Post::Reply { .. })));
+            let url = relay.url.clone();
+            let mut pass = RelayPass::new(self, client, &url, opts, relay, found);
+            pass.keep = keep;
+            let others = pass.accept_from(Question::ShortCheck, others).await?;
+            pointing.extend(others.new_events);
+            replies.push(theirs);
+        }
+        for reply in replies.iter().flatten() {
+            if !self.store.has(&reply.id).await? && reply.verify().is_ok() {
+                pointing.push(reply.clone());
+            }
+        }
+        let (to_me, others): (Vec<Event>, Vec<Event>) =
+            pointing.into_iter().partition(|e| self.is_to_me(e));
+        // A reply that names a group the user doesn't follow is dropped
+        // without asking for its thread. Unless the thread is here, and is in
+        // another group than that.
+        let mut wanted = Vec::new();
+        for event in others {
+            let group = self.group_of(&event).await?;
+            if group.is_none_or(|g| followed.contains(&g)) {
+                wanted.push(event);
+            }
+        }
+        let mut old: HashMap<GroupName, HashSet<EventId>> = HashMap::new();
+        for (relay, ..) in asked.iter_mut() {
+            let url = relay.url.clone();
+            let mut pass = RelayPass::new(self, client, &url, opts, relay, found);
+            let mut fetched = pass.fetch_missing(to_me.clone()).await?;
+            pass.keep = keep;
+            fetched.extend(pass.fetch_missing(wanted.clone()).await?);
+            for event in fetched {
+                if let Some(Post::Thread { group }) = classify(&event)
+                    && followed.contains(&group)
+                {
+                    old.entry(group).or_default().insert(event.id);
+                }
+            }
+        }
+        for ((relay, ..), theirs) in asked.iter_mut().zip(replies) {
+            let url = relay.url.clone();
+            let mut pass = RelayPass::new(self, client, &url, opts, relay, found);
+            pass.keep = keep;
+            let new = pass.accept_from(Question::ShortCheck, theirs).await?;
+            pass.keep = Keep::Everything;
+            let (to_me, _): (Vec<Event>, Vec<Event>) =
+                new.new_events.into_iter().partition(|e| self.is_to_me(e));
+            pass.fetch_parents(&to_me).await?;
+        }
+        // A thread that wasn't here, and isn't new: everything in it is
+        // missing too. Each relay may have a part of that.
+        for (group, threads) in &old {
+            for (relay, ..) in asked.iter_mut() {
+                let url = relay.url.clone();
+                let mut pass = RelayPass::new(self, client, &url, opts, relay, found);
+                pass.fetch_about(group, &HashSet::new(), About::Only(threads))
+                    .await?;
+            }
+        }
+
+        // What a like or a deletion request is about came before it, from
+        // whichever relay.
+        for kinds in [
+            &[Kind::Reaction][..],
+            &[Kind::EventDeletion],
+            &[trust::TRUST_LIST_KIND, Kind::Metadata],
+        ] {
+            for (relay, answers, _) in asked.iter_mut() {
+                let url = relay.url.clone();
+                let mut pass = RelayPass::new(self, client, &url, opts, relay, found);
+                pass.keep = keep;
+                let these = sent(answers, kinds);
+                let new = pass.accept_from(Question::ShortCheck, these).await?;
+                found.name_likers(&new.new_events);
             }
         }
         Ok(())
