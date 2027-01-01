@@ -9,7 +9,7 @@ each, in the order we would take them.
 
 - [The ranking](relay-ranking.md): the reasons for the order, and what each
   step saves
-- [The short check](short-check.md): the design of steps 2 and 3, to review
+- [The short check](short-check.md): the design of steps 2 and 3
 - [What relays accept in one question](relay-limits.md), and what other
   clients do
 - [What Kremvax asks of relays](relay-traffic.md), and
@@ -48,9 +48,9 @@ is new comes twice ([more](relay-ranking.md#in-short)).
 **After step 3 we stop,** watch `kremvax traffic` for some days, and go back
 to [spreading posts](backup-relays.md).
 
-Before step 2 is built, its design is reviewed once more: [the short
-check](short-check.md), which has step 3 in it too. Where it differs from
-this page, it says so.
+The design of step 2 is [the short check](short-check.md), which has step 3 in
+it too. It was reviewed once more on 2026-12-31. Where it differs from this
+page, it says so.
 
 ## Later, when something calls for it
 

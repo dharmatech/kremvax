@@ -1,6 +1,7 @@
 # The short check: design
 
-Date: 2026-12-31. Status: **a design to review.** Nothing here is built.
+Date: 2026-12-31. Status: **a design, reviewed once** and changed after it.
+Nothing here is built.
 
 This is step 2 of [the plan](relay-plan.md), together with step 3, people.
 [The ranking](relay-ranking.md#2-a-short-check-between-whole-syncs) says why
@@ -12,9 +13,9 @@ throwaway program did it on relays on this computer.
 - **Every sync starts with a short check:** eight questions to each relay,
   all at once, "anything new since I last asked?" For each relay that is
   about 2.5 KB up and 0.3 KB down, with 65 stored posts or 10,000.
-- **Then it asks in full about whatever is due:** each group, and each
-  person, that a relay hasn't been asked about in full for a day. Those are
-  today's questions, by today's code.
+- **Then it asks in full about whatever is due:** each group that a relay
+  hasn't been asked about in full for a day, and the same for people. Those
+  are today's questions, by today's code.
 - **Nobody has to choose.** `kremvax sync` and the graphical client both do
   this. `kremvax sync --whole` asks about everything in full.
 
@@ -34,18 +35,25 @@ seconds and 105 questions. It would take 24 questions and **2 to 4 seconds
 ## The eight questions
 
 ```text
+{"kinds":[1111],   "#p":[me]}                 about you: replies to you
+{"kinds":[1111],   "#P":[me]}                 about you: posts in your threads
+{"kinds":[7],      "#p":[me], "#k":["1111"]}  about you: likes of your posts
 {"kinds":[1111,5], "#t":[group names]}        posts and deletion requests
 {"kinds":[7],      "#t":[group names]}        likes
 {"kinds":[1111],   "#I":[group ids]}          threads from other clients
-{"kinds":[1111],   "#p":[me]}                 replies to you
-{"kinds":[1111],   "#P":[me]}                 posts in your threads
-{"kinds":[7],      "#p":[me], "#k":["1111"]}  likes of your posts
 {"kinds":[30000],  "authors":[people], "#d":["kremvax-trust"]}
 {"kinds":[0],      "authors":[people]}
 ```
 
-Each asks from 10 minutes before the last time this relay answered it in
-full. Without groups, the first three are left out.
+- **From when:** 10 minutes before the last time this relay answered that
+  question in full. The first time, 10 minutes ago: everything is due then
+  anyway.
+- **Never from more than a day ago.** After a longer break everything is due,
+  and it would all come twice.
+- **Never more than eight open at once.** A question names at most 200 people,
+  so with many there are more questions. Those go in a second round, since
+  some relays take only 10 at once.
+- Without groups, the three about groups are left out.
 
 | One quiet check, one relay | KB up | KB down |
 |---|---|---|
@@ -59,29 +67,38 @@ gives what we measured before.
 
 ## 1. When something is asked about in full
 
-**A group or a person is due on a relay** when one of these is true:
+**A group is due on a relay** when one of these is true:
 
 - the relay was never asked about it in full;
 - you followed the group after that, also if you had followed it before;
-- the last time is more than a day ago (an hour for groups, [at
+- the last time is more than a day ago (an hour in the window, [at
   first](#decisions-for-you));
 - a [flood](#3-floods) cut a check short since.
 
-What is left of today's sync counts as one more group, "you": replies to you,
-your own profile, and likes of your posts in groups you don't follow.
+Two more things are due in the same way, each as one: **"you"**, which is
+replies to you, your own profile, and likes of your posts in groups you don't
+follow; and [**people**](#5-people), always once a day.
 
 | What happens | What is asked |
 |---|---|
 | You follow a group | That group in full, and nothing else |
 | You trust someone | Their list and profile in full, then those of the people they trust |
 | You add a relay | Everything, there only |
-| `kremvax sync --whole`, or **Whole sync** under **Details** in the window | Everything, everywhere |
+| `kremvax sync --whole`, or **Whole sync** under **Details** in the window | The check, and then everything, everywhere |
 
 **Only a full answer counts.** If a relay refuses, hangs up or is too slow,
-what it was asked about stays due, and is tried again after an hour. What it
-wasn't asked about yet is next, at the next sync. So a strict relay gets
-through all groups in a few syncs, and one that never answers in full is asked
-once an hour, not every 5 minutes.
+what it was asked about stays due:
+
+- **A sync that a timer starts** leaves it alone for an hour. What wasn't asked
+  about yet is next, at the next sync. So a strict relay gets through all
+  groups in a few syncs, and one that never answers in full is asked once an
+  hour, not every 5 minutes.
+- **A sync that you start** tries everything that is due. If the Wi-Fi drops,
+  running `kremvax sync` again is enough.
+- **After importing a key,** your profile and trust list don't wait either,
+  since you can't change them until they have been fetched.
+
+The report says what is still waiting, and until when.
 
 ## 2. What it remembers
 
@@ -91,10 +108,13 @@ One new table in `state.db`:
 asked (relay, what, at, tried)
 ```
 
-- `what` is one of the eight questions, a group, a person, or "you".
+- `what` is one of the eight questions, a group, "you" or "people". Besides,
+  for each person, `list` and `profile`: whether the relay was ever asked for
+  them in full.
 - `at`: for a question, the time to ask from next. For the others, when the
   last full answer began.
-- `tried`: when it was last asked, answered or not.
+- `tried`: when it was last asked, written before asking. So the window leaves
+  alone what a terminal is just doing.
 
 **Each question has its own time,** so one that a relay always refuses doesn't
 hold back the other seven.
@@ -102,9 +122,10 @@ hold back the other seven.
 **The whole sync's positions don't move in a check.** That keeps its wide look
 back for [late posts](#6-late-posts).
 
-**A time later than now counts as never.** Otherwise a clock that was once a
-day fast would silence the checks for a day. While a clock is more than 10
-minutes fast, checks miss things, and the whole sync finds them.
+**Times only move forward, but one that is later than now counts as never, and
+is replaced.** Otherwise a clock that was once a day fast would silence the
+checks for a day. While a clock is more than 10 minutes fast, checks miss
+things, and the whole sync finds them.
 
 **An older Kremvax** can still open the file: the table is added without a new
 schema version, as `missed` and `reached` were. It ignores the table and
@@ -113,23 +134,24 @@ time. Nothing is lost either way.
 
 ## 3. Floods
 
-A check takes at most the newest 2,000 items for each question, as today's
-sync does for likes. If there were more:
+A check takes at most the newest 500 items for each question. If there were
+more:
 
 1. It asks once more for those of the people you trust, as for likes today.
 2. The next check starts from this one, without the 10 minutes, so the flood
    doesn't come again.
-3. All groups become due on that relay. Each is then asked about by itself, so
-   the flood can't hide the others. That happens in the same sync, but at most
-   once an hour.
+3. All groups become due on that relay, or "you" if the question was about
+   you. Each group is then asked about by itself, so the flood can't hide the
+   others. That happens in the same sync, but at most once an hour for syncs
+   that a timer starts.
 
 Anyone can write any group's name on a like or a post. The most they can
 cause this way is one whole sync an hour.
 
-Tried with 5,000 new posts in one group: the newest 2,000 are 2.6 MB. Today's
-sync takes 5.4 MB, and **takes them again at every sync**, until someone
-writes something 10 minutes newer. The whole sync would still do that, but
-once a day.
+Tried with 5,000 new posts in one group: the newest 2,000 were 2.6 MB, so 500
+are about 0.7. Today's sync takes 5.4 MB, and **takes them again at every
+sync**, until someone writes something 10 minutes newer. The whole sync would
+still do that, but once a day.
 
 ## 4. What comes along, and what is kept
 
@@ -143,28 +165,43 @@ whole sync would have brought:
 | A deletion request | it names something stored here, by the same author |
 | A profile or trust list | always |
 
+- **Kept if any of the questions keeps it.** A reply to you in a group below
+  one you follow answers two questions, and only one of them wants it.
 - **Posts in the groups below** one you follow are dropped: following
   `comp.lang` doesn't show `comp.lang.lisp` today either. Browse fetches them.
-- **Dropped items don't count** as new or as "already here".
+- **Dropped items don't count** as new or as "already here". The traffic
+  statistics count them as arrived, so we can see what comes along.
 - **A like that comes before its post** is dropped, and comes with the next
   whole sync, which asks for it by the post.
 - **An old thread that wasn't here** is fetched with all its replies, likes
-  and deletion requests, once, when a new reply points to it.
+  and deletion requests when a new reply points to it, by the code for [older
+  threads](relay-traffic.md#older-threads). It counts as asked about only if
+  the relay answered all of that. Otherwise the next whole sync asks from the
+  thread's own date. Without this care, older replies could be lost for good.
 
 Posts are stored before likes, and likes before deletion requests, from all
 relays together. So it doesn't matter which relay has which.
 
 ## 5. People
 
-- **The check** asks for changed profiles and trust lists of you, everyone
-  trusted, and those you chose not to trust. Trust lists are asked only of
-  people whose list counts.
-- **Someone new** is asked about in full, once for each relay: a person you
-  have just trusted, the people on their list, or the author of a new post.
-  Having no profile is an answer too, so they aren't asked about again at
-  every check.
-- **Once a day,** everyone in full. Also in the first weeks: 2.4 KB a person is
-  too much for every hour.
+| Who | What is asked, for each relay |
+|---|---|
+| You, everyone trusted, and those you chose not to trust | Changed profiles, in every check |
+| Those of them whose trust list counts | Changed lists, in every check |
+| The same people, once a day | Everything in full, in one go |
+| Someone new among them | Their profile in full, once |
+| Someone whose list starts to count, or counts again | Their list in full, once |
+| The author of a new post, never asked about before | Their profile in full |
+| The author of a new post, asked about before | Their profile, if it changed since |
+
+- **Lists and profiles are remembered apart.** If trust reaches one step
+  further, someone whose profile we have may need their list fetched for the
+  first time. When a list stops counting, as when you mute someone, it is
+  forgotten that it was asked for.
+- **Having no profile is an answer too,** so nobody is asked about in full again
+  at every check.
+- **Once a day, also in the first weeks:** 2.4 KB a person is too much for every
+  hour.
 - **Trust lists before profiles.** A new list can name new people, whose
   profiles are then asked for in the same sync.
 
@@ -182,36 +219,48 @@ up to a day late.
 
 **We recommend the first.** `kremvax post` keeps a post until the next
 `kremvax sync`, and that is where most late posts come from. If no relay can be
-reached, the post waits, as it does now. The other two can be added later, if
-whole syncs go on finding late posts.
+reached within 3 seconds, the post waits, as it does now. The other two can be
+added later, if whole syncs go on finding late posts.
 
 ## 7. Time
 
-- **All relays at the same time, and all eight questions together.** On a
-  relay on this computer, eight small answers took 326 ms one after another,
-  and 10 ms together.
-- **What is found is stored when all have answered,** or run out of time, which
-  is 10 seconds as now.
+It gets faster in two steps, so that each can be tried by itself:
+
+| | One sync with nothing new, 3 relays | What is new |
+|---|---|---|
+| Today | 42 s | |
+| **First step:** all relays at the same time, each asked its eight questions in turn | about 7 s (estimate) | Little |
+| **Second step:** the eight questions together | 2 to 4 s (estimate) | Most of the risk |
+
+On a relay on this computer, eight small answers took 326 ms one after another,
+and 10 ms together.
+
+- **What is found is stored when all relays have answered,** or run out of
+  time, which is 10 seconds as now.
 - **What is due is asked as today:** one relay after another, one question
-  after another. That part still takes as long as now: for the sync above, 42
-  seconds once a day. Side by side would be about 26, and can come later.
+  after another. For the sync above that is 42 seconds, once a day. Side by
+  side would be about 26, and can come later.
 
-What changes because of it:
+What the first step changes:
 
-- **Our Nostr library can lose items without a word.** It keeps 2,048 messages
-  for whoever reads them, and if the reader falls behind, it ends the answer as
-  if it were complete. We saw that happen with room for 64, and never with
-  2,048. Eight full pages are up to 8,000 messages, so we would make room for
-  16,384.
+- **The live lines:** several relays are busy at once, so each keeps its own
+  line. Today only one relay has its turn.
+- **Waiting time** in the summary: that of the slowest relay, and not all of
+  them added up.
+
+What the second step changes:
+
 - **Refusals:** each question keeps its own notes, put together at the end. If
   a relay says "slow down" to one, it is asked nothing more in this sync.
   Answers already on their way still count.
 - **`progress.rs`:** "the answer is the next step after its question" no longer
   holds in a check. Each answer already says which question it belongs to.
-- **The live lines:** a relay's clock runs while any answer is open, and its
-  line says `checking, 5 of 8 answered`.
-- **Waiting time** is from the first question to the last answer, and not the
-  eight added up.
+- **The live lines** say `checking, 5 of 8 answered`.
+- **More room in our Nostr library.** If its reader falls far behind, it ends
+  an answer as if it were complete, without a word. We saw that only with room
+  for 64 messages, never with its usual 2,048, not even with a reader held up
+  for 2 seconds. Eight full pages are up to 8,000 messages, so we would set
+  16,384, to be safe.
 
 ## 8. The graphical client
 
@@ -219,8 +268,11 @@ What changes because of it:
 |---|---|
 | At the start, and every 5 minutes | A sync. If another program has checked in the last 2 minutes and nothing waits to be sent, it only shows what that one brought |
 | After a post, a like, or a change of trust | A sync, always |
-| **Sync** | A sync, always |
-| **Whole sync,** new, under **Details** | Everything in full |
+| **Sync** | A sync, always, with everything that is due |
+| **Whole sync,** new, under **Details** | The check, and then everything |
+
+Whether it also checks while the window is in the background is [for you to
+decide](#decisions-for-you).
 
 Today, posts that `kremvax sync` fetched in a terminal show up in the window
 only after its own next sync.
@@ -230,7 +282,8 @@ only after its own next sync.
 - **`sync()` stays as it is:** everything in full, no check. So its tests stay
   too. It also notes the times in `asked`.
 - **`catch_up()` is new:** the check, then what is due. Both programs use it.
-  `SyncOptions` says how old is too old.
+  `SyncOptions` says how old is too old, and who started it. `--whole` is the
+  same with everything due, so it also finds what only the check finds.
 - **`SyncReport`** says for each relay how many groups were asked about in
   full, and how many items only that found. A group's first time doesn't count.
 - **`kremvax sync`** says so in words:
@@ -263,13 +316,14 @@ we compare what each shows, case by case:
 | A thread from another client, without our tags | Yes | Yes |
 | Likes of your posts, from any client that says `k` | Yes | Yes |
 | A reply that doesn't name the group | Only if it is to you | Yes |
+| A reply to you, in a group below one you follow | Yes | Yes |
 | Likes and deletion requests without tags | Only likes of your posts | Yes |
 | A like of your post taken back, in a group you don't follow | No | Yes |
 | A post that arrived an hour late | No | Yes, in a quiet group |
-| A new reply in an old thread that isn't here | **Yes** | **No,** unless you get older threads |
+| A new reply in an old thread that isn't here | **Yes,** if one runs within a day | **No,** unless you get older threads |
 
-Every "No" in the middle must become a "Yes" after one whole sync. Then the
-same with a flood of posts, a flood of likes, a relay that refuses one
+Every "No" in the middle must become a "Yes" after one whole sync, as far as
+the right column says so. Then the same with a flood of posts, a flood of likes, a relay that refuses one
 question, one that says "slow down", one that hangs up after a few items, and
 three relays that each have a part.
 
@@ -292,13 +346,18 @@ leave it for now.
 
 ## Decisions for you
 
-1. **How often is everything asked about in full?** We recommend once a day.
-   For the first weeks, every hour in the graphical client only, to see what
+1. **How often is every group asked about in full?** We recommend once a day.
+   Until the end of January 2027, every hour in the window only, to see what
    the checks miss. It costs about 2 MB a day for each relay instead of 0.9.
    From the command line, every hour would mean that someone who syncs twice a
    day always waits the full 42 seconds.
 2. **Should the command line send at once?** We recommend yes, for posts,
-   replies, likes, deletions and trust, as a last piece of its own.
+   replies, likes, deletions and trust, as the last piece.
+3. **Should the window check less while it is in the background?** We recommend
+   yes: every 5 minutes in front, once an hour behind, and at once when you
+   come back to it. With two hours of use a day, that is about 46 checks
+   instead of 288. Nothing tells you of new posts in the background anyway,
+   but on a second screen the counts would be up to an hour old.
 
 Two more follow from the above, unless you object: posts in groups below the
 one you follow are not kept, and the button for a whole sync is under
@@ -307,15 +366,21 @@ one you follow are not kept, and the button for a whole sync is under
 ## The order to build it
 
 Each piece is a commit with its own tests. Nothing changes for anyone before
-piece 5.
+piece 6.
 
 | | Piece | Tested by |
 |---|---|---|
-| 1 | The table, and the rule for what is due | Made-up times: a day old, followed again, a clock that was fast, an older Kremvax |
-| 2 | Asking all eight together, at all relays | Full answers lose nothing, one refused, "slow down", hanging up, two slow relays |
+| 1 | The table, and the rule for what is due | Made-up times: a day old, followed again, a clock that was fast, an older Kremvax, two programs at once |
+| 2 | Asking all relays at the same time, questions in turn | Two slow relays, one that refuses, says "slow down" or hangs up |
 | 3 | What is kept, old threads, and people | One test for each row of the tables in 4 and 5 |
 | 4 | `catch_up()`: check, then what is due; floods | The two readers, and a strict relay with 30 groups |
-| 5 | The command line: reports, live lines, `--whole` | Its own tests, and you try it |
-| 6 | The graphical client | Its own tests, and you try it |
-| 7 | Measuring, [the protocol](../spec.md) and the other pages | `measure-sync.py`, before and after |
-| 8 | Sending at once, if you want it | Its own tests, with no relay in reach too |
+| 5 | Measuring | `measure-sync.py`, before and after |
+| 6 | The command line: reports, live lines, `--whole` | Its own tests, of which some sync twice and need `--whole` |
+| | **You try it on your relays** | `kremvax sync --verbose` |
+| 7 | The eight questions together | Full answers lose nothing, and the tests of piece 2 again. You compare the times |
+| 8 | The window | Its own tests, and you try it |
+| 9 | [The protocol](../spec.md) and the other pages | |
+| 10 | Sending at once, if you want it | Its own tests, with no relay in reach too |
+
+If piece 4 gets too big, asking again for the people you trust in a flood is
+the first thing to leave out.
