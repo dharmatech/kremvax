@@ -150,7 +150,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.27", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads"] }
+{ "version": "0.1.0-alpha.27", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -172,6 +172,7 @@ of their own:
 | `new_posts` | 0.1.0-alpha.21 | `new_posts` in `sync` |
 | `traffic` | 0.1.0-alpha.27 | the `traffic` command, and `--traffic` on `sync` and `browse --scan` |
 | `older_threads` | 0.1.0-alpha.27 | `may_have_older` and `older` in `threads`, and `threads --older` |
+| `whole_sync` | 0.1.0-alpha.28 | `sync --whole`, and `asked_in_full` and `only_in_full` for each relay in `sync` |
 
 ### `groups`
 
@@ -606,7 +607,9 @@ or null if it couldn't be reached.
       "duplicates": 28,
       "invalid": 0,
       "problems": [],
-      "capped": false
+      "capped": false,
+      "asked_in_full": 0,
+      "only_in_full": 0
     }
   ]
 }
@@ -623,7 +626,11 @@ only mention you: neither answers one of your posts nor is in a thread
 you started. `new_posts` is how many new posts there are to read: those
 `groups` counts as unread, and those in `replies` and `mentions`, which may
 be in other groups. A relay's `new` counts everything it brought, likes,
-profiles and deletion requests too. `likes` names your posts with likes that this sync brought
+profiles and deletion requests too. `asked_in_full` is how many of the
+groups the relay was asked about in full, which happens once a day, and with
+`sync --whole`. `only_in_full` is how many of its new items only came that
+way: what the [short checks](using/command-line.md#short-checks-and-whole-syncs)
+since the last time had missed. `likes` names your posts with likes that this sync brought
 and that are new, as the `likes` command says.
 
 ### `traffic`
@@ -656,7 +663,7 @@ and add a `traffic` to each relay:
 `items` are what the relay sent back, and `new` those stored for the first
 time. `unanswered` questions were refused, cut off, or not answered in
 time.
-`asked` has an entry for each kind of question asked: `threads`,
+`asked` has an entry for each kind of question asked: `short_check`, `threads`,
 `replies`, `likes`, `deletions`, `replies_to_you`, `profiles`,
 `trust_lists`, `posts_by_id`, and in a scan `under_name` and
 `every_group`. `other` is for any other, and more kinds may come. `sent`

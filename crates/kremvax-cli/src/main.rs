@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 use kremvax_client::nostr_sdk::prelude::{PublicKey, ToBech32};
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
@@ -59,10 +60,13 @@ Groups:
   groups                      List the groups you follow
 
 Reading (works offline):
-  sync [--verbose] [--traffic]
+  sync [--whole] [--verbose] [--traffic]
                               Send your queued posts, then fetch new ones
                               in your groups, and replies to you and likes
                               of your posts in any group, subscribed or not.
+                              That is quick. Once a day for each relay, it
+                              also asks about everything in full, which finds
+                              what came late; --whole does that now.
                               In a terminal, it shows what it is doing.
                               --verbose lists every question instead, as it
                               is answered. --traffic also shows what it asked
@@ -476,11 +480,12 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         "sync" => {
             let traffic = take_flag(&mut args, "--traffic");
             let verbose = take_flag(&mut args, "--verbose");
+            let whole = take_flag(&mut args, "--whole");
             positional(args, [])?;
             if verbose && json {
                 return usage("--verbose doesn't go with --json, which prints one object");
             }
-            sync(&k, traffic, verbose, json).await?;
+            sync(&k, whole, traffic, verbose, json).await?;
         }
         "traffic" => traffic::command(&k, args, json)?,
         "replies" => {
@@ -858,8 +863,11 @@ async fn groups(k: &Kremvax, json: bool) -> Res {
     Ok(())
 }
 
-async fn sync(k: &Kremvax, traffic: bool, verbose: bool, json: bool) -> Res {
+async fn sync(k: &Kremvax, whole: bool, traffic: bool, verbose: bool, json: bool) -> Res {
     let mut opts = SyncOptions::default();
+    if whole {
+        opts.whole_after = Duration::ZERO;
+    }
     let mut live = None;
     if verbose {
         opts.progress = progress::log(&k.relays(), &k.subscriptions()?);
@@ -867,7 +875,7 @@ async fn sync(k: &Kremvax, traffic: bool, verbose: bool, json: bool) -> Res {
         live = progress::Live::start(&k.relays());
         opts.progress = live.as_ref().map(Live::listener).unwrap_or_default();
     }
-    let result = k.sync_with(&opts).await;
+    let result = k.catch_up_with(&opts).await;
     if let Some(live) = live {
         live.stop();
     }
@@ -896,7 +904,7 @@ async fn sync(k: &Kremvax, traffic: bool, verbose: bool, json: bool) -> Res {
             println!("  {}: {}", short_id(id), clean(why));
         }
     }
-    print_relays(&report.relays, true);
+    print_relays(&report.relays, Some(report.groups.len()));
     if !traffic {
         println!("{}", traffic::render_took(report.took));
     }
@@ -1113,32 +1121,69 @@ fn render_likes_of_you(found: &LikesOfYou) -> String {
     out
 }
 
-/// What each relay did in a sync or a scan, and with `times`, how long
-/// Kremvax waited for its answers.
-fn print_relays(relays: &[RelayReport], times: bool) {
+/// What each relay did in a sync or a scan. For a sync, `groups` is how many
+/// the user follows.
+fn print_relays(relays: &[RelayReport], groups: Option<usize>) {
     for r in relays {
-        if r.connected {
-            print!("{}: {} new, {} already here", r.url, r.new, r.duplicates);
-            if times {
-                print!(", {} s", traffic::seconds(r.traffic.total().waited));
-            }
-            println!();
-        } else {
-            println!("{}: not reached", r.url);
-        }
-        for problem in &r.problems {
-            println!("  {}", clean(problem));
-        }
-        if r.capped {
-            println!("  stopped at its limit; older posts were left out");
-        }
-        if r.invalid > 0 {
-            println!(
-                "  dropped {} (bad signature, future date, or not what was asked for)",
-                plural(r.invalid, "event")
-            );
-        }
+        print!("{}", describe_relay(r, groups));
     }
+}
+
+fn describe_relay(r: &RelayReport, groups: Option<usize>) -> String {
+    let mut out = String::new();
+    if r.connected {
+        let _ = write!(
+            out,
+            "{}: {} new, {} already here",
+            r.url, r.new, r.duplicates
+        );
+        if let Some(groups) = groups {
+            let _ = write!(out, ", {} s", traffic::seconds(r.traffic.total().waited));
+            let _ = match r.whole {
+                0 => Ok(()),
+                n if n >= groups => write!(out, ", whole sync"),
+                n => write!(out, ", {n} of {} in full", plural(groups, "group")),
+            };
+        }
+        let _ = writeln!(out);
+    } else {
+        let _ = writeln!(out, "{}: not reached", r.url);
+    }
+    for problem in &r.problems {
+        let _ = writeln!(out, "  {}", clean(problem));
+    }
+    if r.only_whole > 0 {
+        let how = if Some(r.whole) >= groups {
+            "with the whole sync"
+        } else {
+            "by asking in full"
+        };
+        let _ = writeln!(out, "  {} came only {how}", plural(r.only_whole, "item"));
+    }
+    if let Some(left) = r.waiting {
+        let left = [
+            (left.groups > 0).then(|| plural(left.groups, "group")),
+            left.you.then(|| "replies to you".to_string()),
+            left.people.then(|| "people you trust".to_string()),
+        ];
+        let left: Vec<String> = left.into_iter().flatten().collect();
+        let _ = writeln!(
+            out,
+            "  not asked about in full yet: {}. The next `kremvax sync` goes on with that",
+            left.join(", ")
+        );
+    }
+    if r.capped {
+        let _ = writeln!(out, "  stopped at its limit; older posts were left out");
+    }
+    if r.invalid > 0 {
+        let _ = writeln!(
+            out,
+            "  dropped {} (bad signature, future date, or not what was asked for)",
+            plural(r.invalid, "event")
+        );
+    }
+    out
 }
 
 /// The relays that haven't taken everything another relay has.
@@ -1222,7 +1267,7 @@ fn print_scan(report: &ScanReport) {
     } else {
         println!("Scanned everything under {}.", names.join(", "));
     }
-    print_relays(&report.relays, false);
+    print_relays(&report.relays, None);
 }
 
 /// One line of the Browse table: a group, or a branch with everything
@@ -1369,7 +1414,7 @@ fn print_older(report: &OlderReport, unreached: bool) {
         (0, false) => println!("Your relays have no older threads in {group}."),
         (n, _) => println!("Fetched {} in {group}.", plural(n, "older thread")),
     }
-    print_relays(&report.relays, false);
+    print_relays(&report.relays, None);
 }
 
 async fn print_threads(k: &Kremvax, group: &GroupName, all: bool) -> Res {
@@ -2754,10 +2799,78 @@ fn clean(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use kremvax_client::{RelayUrl, Waiting};
+
     use super::*;
 
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_sync_says_what_each_relay_was_asked_about() {
+        let relay = RelayReport {
+            url: RelayUrl::parse("wss://relay.example").unwrap(),
+            connected: true,
+            accepted: 0,
+            received: 53,
+            new: 1,
+            duplicates: 52,
+            invalid: 0,
+            problems: vec![],
+            cut_short: false,
+            interrupted: 0,
+            incomplete: 0,
+            capped: false,
+            whole: 0,
+            only_whole: 0,
+            waiting: None,
+            traffic: Default::default(),
+        };
+        let first = "wss://relay.example: 1 new, 52 already here";
+        let said = |r: &RelayReport, groups| -> Vec<String> {
+            let text = describe_relay(r, groups);
+            text.lines().map(str::to_string).collect()
+        };
+        assert_eq!(said(&relay, Some(8)), [format!("{first}, 0.0 s")]);
+        // A scan says less.
+        assert_eq!(said(&relay, None), [first]);
+
+        let whole = RelayReport {
+            whole: 8,
+            only_whole: 1,
+            ..relay.clone()
+        };
+        assert_eq!(
+            said(&whole, Some(8)),
+            [
+                format!("{first}, 0.0 s, whole sync"),
+                "  1 item came only with the whole sync".to_string(),
+            ]
+        );
+        let waiting = Some(Waiting {
+            groups: 6,
+            you: true,
+            people: false,
+            until: None,
+        });
+        let strict = RelayReport {
+            whole: 2,
+            only_whole: 3,
+            waiting,
+            problems: vec!["asked Kremvax to slow down".into()],
+            ..relay
+        };
+        assert_eq!(
+            said(&strict, Some(8)),
+            [
+                &format!("{first}, 0.0 s, 2 of 8 groups in full"),
+                "  asked Kremvax to slow down",
+                "  3 items came only by asking in full",
+                "  not asked about in full yet: 6 groups, replies to you. The next `kremvax \
+                 sync` goes on with that",
+            ]
+        );
     }
 
     #[test]

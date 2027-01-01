@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use kremvax_client::asked::CheckQuestion;
 use kremvax_client::progress::{Asked, Step};
 use kremvax_client::{GroupName, Listener, Progress, RelayUrl};
 
@@ -106,9 +107,9 @@ fn window_size() -> (usize, usize) {
 struct Lines {
     started: Instant,
     relays: Vec<Line>,
-    /// The relay heard of last. What it was asked stays on its line until
-    /// another has its turn, so that the line doesn't flicker between two
-    /// questions.
+    /// The relay whose turn it was last, when they are asked one after
+    /// another. What it was asked stays on its line until another has its
+    /// turn, so that the line doesn't flicker between two questions.
     current: usize,
     /// The widest text so far, so that the times stay where they are.
     widest: usize,
@@ -132,6 +133,13 @@ enum Doing {
     NotReached,
     /// Connected, and nothing since.
     Nothing,
+    /// In a short check, which asks all relays at once.
+    Checking {
+        /// How many questions there are, as far as is known.
+        of: usize,
+        asked: usize,
+        answered: usize,
+    },
     Asking(Asked),
     Offering,
 }
@@ -159,10 +167,25 @@ impl Lines {
         let Some(ix) = self.relays.iter().position(|l| l.url == progress.relay) else {
             return;
         };
-        self.current = ix;
+        let in_check = match &progress.step {
+            Step::Asking(asked) | Step::Answered { asked, .. } => asked.check.is_some(),
+            Step::Checking { .. } => true,
+            _ => false,
+        };
+        if !in_check {
+            self.current = ix;
+        }
         let line = &mut self.relays[ix];
         match progress.step {
             Step::Connecting => {}
+            Step::Checking { questions } => {
+                line.asked = true;
+                line.doing = Doing::Checking {
+                    of: questions,
+                    asked: 0,
+                    answered: 0,
+                };
+            }
             Step::Connected { problem, .. } => {
                 line.since = None;
                 line.doing = match problem {
@@ -170,10 +193,16 @@ impl Lines {
                     Some(_) => Doing::NotReached,
                 };
             }
-            Step::Asking(asked) => {
+            Step::Asking(question) => {
                 line.since = Some(now);
-                line.doing = Doing::Asking(asked);
                 line.asked = true;
+                match &mut line.doing {
+                    Doing::Checking { of, asked, .. } if in_check => {
+                        *asked += 1;
+                        *of = (*of).max(*asked);
+                    }
+                    doing => *doing = Doing::Asking(question),
+                }
             }
             Step::Offering => {
                 line.since = Some(now);
@@ -182,6 +211,9 @@ impl Lines {
             Step::Answered { took, .. } | Step::Offered { took, .. } => {
                 line.since = None;
                 line.waited += took;
+                if let (true, Doing::Checking { answered, .. }) = (in_check, &mut line.doing) {
+                    *answered += 1;
+                }
             }
             Step::Stored { new, duplicates } => {
                 line.new += new;
@@ -231,6 +263,11 @@ impl Line {
         match &self.doing {
             Doing::Connecting => "connecting".to_string(),
             Doing::NotReached => "not reached".to_string(),
+            Doing::Checking { of, answered, .. } if answered < of => {
+                format!("checking, {answered} of {of} answered")
+            }
+            // What came is stored once all relays have answered.
+            Doing::Checking { .. } if self.new + self.duplicates == 0 => "checked".to_string(),
             Doing::Asking(asked) if current || self.since.is_some() => match &asked.group {
                 Some(g) => format!("group {} of {}: {}", g.number, g.of, asked.question.label()),
                 None => asked.question.label().to_string(),
@@ -268,8 +305,23 @@ struct Columns {
     group: usize,
 }
 
-/// The longest label of a question a sync asks: `replies to you`.
-const ASKED_FOR: usize = 14;
+/// The longest label of a question: `check: your threads`.
+const ASKED_FOR: usize = 19;
+
+/// What a question asked for, in the log.
+fn asked_for(asked: &Asked) -> &'static str {
+    match asked.check {
+        None => asked.question.label(),
+        Some(CheckQuestion::RepliesToYou) => "check: replies",
+        Some(CheckQuestion::YourThreads) => "check: your threads",
+        Some(CheckQuestion::LikesOfYours) => "check: your likes",
+        Some(CheckQuestion::Posts) => "check: posts",
+        Some(CheckQuestion::Likes) => "check: likes",
+        Some(CheckQuestion::Threads) => "check: threads",
+        Some(CheckQuestion::TrustLists) => "check: trust lists",
+        Some(CheckQuestion::Profiles) => "check: profiles",
+    }
+}
 
 impl Columns {
     fn new(relays: &[RelayUrl], groups: &[GroupName]) -> Self {
@@ -300,7 +352,9 @@ impl Columns {
             self.row([&at, &relay, what, group, items, &seconds(*took)])
         };
         let (mut line, problem) = match &progress.step {
-            Step::Connecting | Step::Asking(_) | Step::Offering => return None,
+            Step::Connecting | Step::Checking { .. } | Step::Asking(_) | Step::Offering => {
+                return None;
+            }
             Step::Connected { took, problem } => {
                 let what = match problem {
                     None => "(connected)",
@@ -315,7 +369,7 @@ impl Columns {
                 problem,
             } => {
                 let group = asked.group.as_ref().map_or("", |g| g.name.as_str());
-                let what = asked.question.label();
+                let what = asked_for(asked);
                 (row(what, group, &items.to_string(), took), problem)
             }
             Step::Stored { new: 0, .. } => return None,
@@ -380,6 +434,23 @@ mod tests {
             items: 3,
             took: ms(took),
             problem: problem.map(str::to_string),
+        }
+    }
+
+    fn checking(check: CheckQuestion) -> Asked {
+        Asked {
+            question: Question::ShortCheck,
+            check: Some(check),
+            group: None,
+        }
+    }
+
+    fn checked(check: CheckQuestion, took: u64) -> Step {
+        Step::Answered {
+            asked: checking(check),
+            items: 0,
+            took: ms(took),
+            problem: None,
         }
     }
 
@@ -463,6 +534,58 @@ mod tests {
         );
     }
 
+    /// In a check all relays are busy at once, so each line keeps to its own
+    /// relay, and nothing flickers between two questions.
+    #[test]
+    fn in_a_check_every_line_says_how_far_it_is() {
+        let start = Instant::now();
+        let at = |t: u64| start + ms(t);
+        let relays = [relay("one"), relay("two")];
+        let mut lines = Lines::new(&relays, start);
+        let hear = |lines: &mut Lines, t: u64, ix: usize, step: Step| {
+            let relay = relays[ix].clone();
+            lines.hear(Progress { relay, step }, at(t));
+        };
+        for ix in [0, 1] {
+            hear(&mut lines, 1_000, ix, connected(None));
+            hear(&mut lines, 1_000, ix, Step::Checking { questions: 3 });
+            let question = checking(CheckQuestion::Posts);
+            hear(&mut lines, 1_000, ix, Step::Asking(question));
+        }
+        hear(&mut lines, 1_200, 0, checked(CheckQuestion::Posts, 200));
+        assert_eq!(
+            lines.render(at(1_500), WIDE),
+            [
+                "wss://one.example  checking, 1 of 3 answered  0.2 s",
+                "wss://two.example  checking, 0 of 3 answered  0.5 s",
+                "So far                                        1.5 s",
+            ]
+        );
+        // One of them has more to tell, which takes one question more.
+        for n in 0..3 {
+            let question = checking(CheckQuestion::Likes);
+            hear(&mut lines, 1_500 + n * 100, 0, Step::Asking(question));
+            if n == 2 {
+                let drawn = lines.render(at(1_700), WIDE);
+                assert!(drawn[0].contains("checking, 3 of 4 answered"), "{drawn:?}");
+            }
+            let answer = checked(CheckQuestion::Likes, 100);
+            hear(&mut lines, 1_600 + n * 100, 0, answer);
+        }
+        let drawn = lines.render(at(3_000), WIDE);
+        assert!(drawn[0].contains("  checked  "), "{drawn:?}");
+        // Once everything is stored, it says what came.
+        let (new, duplicates) = (2, 1);
+        hear(&mut lines, 3_000, 0, Step::Stored { new, duplicates });
+        assert!(lines.render(at(3_000), WIDE)[0].contains("2 new, 1 already here"));
+        // Then the groups, one relay after another.
+        let question = asked(Question::Likes, 4);
+        hear(&mut lines, 3_000, 1, Step::Asking(question));
+        let drawn = lines.render(at(3_000), WIDE);
+        assert!(drawn[0].contains("2 new, 1 already here"), "{drawn:?}");
+        assert!(drawn[1].contains("group 4 of 7: likes"), "{drawn:?}");
+    }
+
     /// Each line must be one line of the terminal, and all of them must be
     /// on it, or drawing over them would go wrong.
     #[test]
@@ -506,6 +629,7 @@ mod tests {
         };
         for step in [
             Step::Connecting,
+            Step::Checking { questions: 8 },
             Step::Asking(asked(Question::Likes, 4)),
             Step::Offering,
             Step::Stored {
@@ -520,6 +644,7 @@ mod tests {
         let said = [
             line(1, connected(None)),
             line(0, connected(Some("could not connect: no"))),
+            line(0, checked(CheckQuestion::YourThreads, 300)),
             line(0, answered(900, None)),
             line(0, answered(900, Some("refused"))),
             line(
@@ -536,13 +661,14 @@ mod tests {
         assert_eq!(
             log,
             [
-                "    AT  RELAY             ASKED FOR       GROUP           ITEMS  SECONDS",
-                "  14.2  ws://127.0.0.1:7  (connected)                                0.7",
-                "  14.2  one.example       (not reached)                              0.7  could not connect: no",
-                "  14.2  one.example       likes           comp.lang.lisp      3      0.9",
-                "  14.2  one.example       likes           comp.lang.lisp      3      0.9  refused",
+                "    AT  RELAY             ASKED FOR            GROUP           ITEMS  SECONDS",
+                "  14.2  ws://127.0.0.1:7  (connected)                                     0.7",
+                "  14.2  one.example       (not reached)                                   0.7  could not connect: no",
+                "  14.2  one.example       check: your threads                      0      0.3",
+                "  14.2  one.example       likes                comp.lang.lisp      3      0.9",
+                "  14.2  one.example       likes                comp.lang.lisp      3      0.9  refused",
                 "  14.2  one.example       2 new",
-                "  14.2  one.example       (not taken)                                0.4  blocked: no[31m",
+                "  14.2  one.example       (not taken)                                     0.4  blocked: no[31m",
             ]
         );
     }

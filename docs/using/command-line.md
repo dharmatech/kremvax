@@ -166,16 +166,48 @@ store, and `post` and `reply` queue posts in an outbox that `sync` sends
 to all your relays. If one of them is down or refuses a post, later syncs
 offer it that post again.
 
+## Short checks and whole syncs
+
+Most of the time, `kremvax sync` is a **short check:** it asks all your relays
+at once what is new since the last time. That takes a few seconds, however
+many posts you have.
+
+Once a day for each relay, a **whole sync** follows: it asks about each of your
+groups in full. That takes longer, and finds what the checks missed, such as
+a post that was written offline and sent hours later. The summary says so:
+
+```text
+wss://relay.ditto.pub: 0 new, 0 already here, 0.4 s
+wss://nostr.data.haus: 1 new, 52 already here, 26.8 s, whole sync
+  1 item came only with the whole sync
+```
+
+- `kremvax sync --whole` does that now, on all relays.
+- A group you have just followed is asked about in full at the next sync, and
+  so is a relay you have just added.
+- If a relay refuses or hangs up part way, the summary says what it wasn't
+  asked about yet, and the next `kremvax sync` goes on from there.
+
+[The design](../design/short-check.md) says what a check finds and what it
+leaves to the whole sync.
+
 ## Watch a sync
 
 In a terminal, `kremvax sync` has a line for each relay while it runs: what
-it is asking, and how long it has waited for that relay so far. The relays
-are asked one after another.
+it is asking, and how long it has waited for that relay so far. In the short
+check all relays are busy at once:
+
+```text
+wss://relay.primal.net  checking, 5 of 8 answered   1.1 s
+wss://relay.ditto.pub   checked                     0.4 s
+So far                                              2.3 s
+```
+
+What is asked in full is asked of one relay after another:
 
 ```text
 wss://relay.primal.net  2 new, 38 already here    8.8 s
 wss://relay.ditto.pub   group 4 of 7: likes       2.1 s
-wss://relay.example     waiting its turn
 So far                                           12.0 s
 ```
 
@@ -187,12 +219,14 @@ post sent, which is good for finding out why a sync is slow, and for
 showing to others:
 
 ```text
-    AT  RELAY             ASKED FOR       GROUP           ITEMS  SECONDS
-   0.7  relay.ditto.pub   (connected)                                0.7
-   0.9  relay.primal.net  (connected)                                0.9
-   1.2  relay.primal.net  new threads     comp.lang.lisp      1      0.3
-   1.4  relay.primal.net  new replies     comp.lang.lisp      3      0.2
-   1.4  relay.primal.net  2 new
+    AT  RELAY             ASKED FOR            GROUP           ITEMS  SECONDS
+   0.7  relay.ditto.pub   (connected)                                     0.7
+   0.9  relay.primal.net  (connected)                                     0.9
+   1.0  relay.ditto.pub   check: replies                           0      0.1
+   1.2  relay.primal.net  check: replies                           0      0.3
+   4.1  relay.primal.net  new threads          comp.lang.lisp      1      0.3
+   4.3  relay.primal.net  new replies          comp.lang.lisp      3      0.2
+   4.3  relay.primal.net  2 new
 ```
 
 `AT` is the time since the start, and `SECONDS` how long the relay took.
@@ -204,11 +238,12 @@ The log names your relays and your groups, and nothing else about you.
 
 `kremvax sync --traffic` also shows what the sync asked of each relay, by
 kind, how much came back, and the data and time that took. `browse --scan
---traffic` does the same for a scan:
+--traffic` does the same for a scan. This is a whole sync with nothing new:
 
 ```text
-Traffic with ws://127.0.0.1:7777: 1 connection, 34 questions, 168.6 KB up, 23.6 KB down.
+Traffic with ws://127.0.0.1:7777: 1 connection, 42 questions, 170.7 KB up, 23.9 KB down.
   ASKED FOR       TIMES  ITEMS  NEW  KB UP  KB DOWN  SECONDS
+  short check         8      0    0    2.1      0.3      0.3
   new threads         7      7    0    1.1      7.8      0.2
   new replies         7      7    0    8.1     10.6      0.3
   likes               8      7    0   68.0      4.7      0.1
@@ -218,7 +253,8 @@ Traffic with ws://127.0.0.1:7777: 1 connection, 34 questions, 168.6 KB up, 23.6 
   trust lists         1      0    0    0.2      0.0      0.0
 ```
 
-`ITEMS` are what the relay sent back, and `NEW` those Kremvax didn't have.
+`ITEMS` are what the relay sent back, and `NEW` those Kremvax didn't have. On
+most days, `short check` is the only line.
 
 To see how it adds up over time, let Kremvax keep these numbers. It does
 so only once you ask, for the graphical client's syncs too, and nothing

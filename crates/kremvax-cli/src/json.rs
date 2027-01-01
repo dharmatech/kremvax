@@ -33,9 +33,10 @@ use serde::Serialize;
 /// `mark-read`), `excerpts` (`show` gives each post's `excerpt` and
 /// `new_subject`), `mentionable` (the `mentionable` command), `new_posts`
 /// (`sync` counts the posts to read), `traffic` (the `traffic` command,
-/// and `--traffic` on `sync` and `browse --scan`), and `older_threads`
+/// and `--traffic` on `sync` and `browse --scan`), `older_threads`
 /// (`threads` says whether there may be older ones, and `--older` fetches
-/// them).
+/// them), and `whole_sync` (`sync --whole`, and `sync` says how many groups
+/// each relay was asked about in full).
 pub const FEATURES: &[&str] = &[
     "json",
     "paths",
@@ -50,6 +51,7 @@ pub const FEATURES: &[&str] = &[
     "new_posts",
     "traffic",
     "older_threads",
+    "whole_sync",
 ];
 
 fn hex(id: &EventId) -> String {
@@ -395,6 +397,12 @@ pub struct Relay {
     pub invalid: usize,
     pub problems: Vec<String>,
     pub capped: bool,
+    /// In a sync: how many groups it was asked about in full, and how many of
+    /// the new items only came that way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_in_full: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only_in_full: Option<usize>,
     /// With `--traffic`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub traffic: Option<Traffic>,
@@ -412,6 +420,8 @@ impl From<&RelayReport> for Relay {
             invalid: r.invalid,
             problems: r.problems.clone(),
             capped: r.capped,
+            asked_in_full: None,
+            only_in_full: None,
             traffic: None,
         }
     }
@@ -431,6 +441,11 @@ fn relays(reports: &[RelayReport], traffic: bool) -> Vec<Relay> {
 impl Sync {
     /// With what the sync took, if `traffic`.
     pub fn new(r: &SyncReport, traffic: bool) -> Self {
+        let mut relays = relays(&r.relays, traffic);
+        for (relay, r) in relays.iter_mut().zip(&r.relays) {
+            relay.asked_in_full = Some(r.whole);
+            relay.only_in_full = Some(r.only_whole);
+        }
         Self {
             sent: r.sent.iter().map(hex).collect(),
             unsent: r
@@ -446,7 +461,7 @@ impl Sync {
             mentions: r.mentions.iter().map(hex).collect(),
             new_posts: r.new_posts,
             likes: r.likes.iter().map(|p| hex(&p.id)).collect(),
-            relays: relays(&r.relays, traffic),
+            relays,
             took: traffic.then(|| Took::from(r.took)),
         }
     }
@@ -1749,7 +1764,8 @@ mod tests {
                 "mentionable",
                 "new_posts",
                 "traffic",
-                "older_threads"
+                "older_threads",
+                "whole_sync"
             ])
         );
     }

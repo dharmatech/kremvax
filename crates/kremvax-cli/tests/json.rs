@@ -679,13 +679,15 @@ async fn a_front_end_sees_what_kremvax_asks_of_relays() {
     assert_eq!(traffic["unanswered"], 0);
     assert_eq!(traffic["sent"]["items"], 1);
     assert_eq!(traffic["sent"]["refused"], 0);
+    // All is as it was but for the post just sent, which comes back, as a
+    // post and as a thread, and is no news.
     let asked = traffic["asked"].as_array().unwrap();
-    assert_eq!(asked[0]["kind"], "threads");
-    assert_eq!(asked[0]["questions"], 1);
-    // The post just sent comes back, and is no news.
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["kind"], "short_check");
+    assert_eq!(asked[0]["questions"], 8);
     assert_eq!(
         (&asked[0]["items"], &asked[0]["new"]),
-        (&json!(1), &json!(0))
+        (&json!(2), &json!(0))
     );
     let sum = |field: &str| -> u64 { asked.iter().map(|a| a[field].as_u64().unwrap()).sum() };
     assert_eq!(traffic["questions"], sum("questions"));
@@ -807,10 +809,18 @@ async fn a_sync_says_what_took_how_long() {
     );
     assert_eq!(words(lines[3])[1..3], [&url, "(connected)"]);
     assert_eq!(words(lines[4])[1..4], [&url, "(item", "sent)"]);
+    // First the check, and then what is due, which is everything.
+    let checked = lines.iter().filter(|l| l.contains("  check: "));
+    assert_eq!(checked.count(), 8);
     assert_eq!(
-        words(lines[5])[1..6],
+        words(lines[13])[1..6],
         [&url, "new", "threads", "test.kremvax", "0"]
     );
+    let of_relay = |said: &str| -> String {
+        let line = said.lines().rfind(|l| l.starts_with(&url));
+        line.unwrap().to_string()
+    };
+    assert!(of_relay(&log).ends_with(" s, whole sync"));
 
     // Then the same summary as without.
     for args in [&["sync", "--verbose"][..], &["sync"]] {
@@ -818,7 +828,7 @@ async fn a_sync_says_what_took_how_long() {
         assert!(!said.contains('\u{1b}'));
         let summary = said.lines().rev().take(2).collect::<Vec<_>>();
         assert!(summary[1].starts_with(&format!("{url}: 0 new, 1 already here, ")));
-        assert!(summary[1].ends_with(" s"));
+        assert!(summary[1].ends_with(" s"), "nothing was due");
         assert!(summary[0].starts_with("It took "));
     }
     // The long report ends with that line already.
@@ -827,4 +837,45 @@ async fn a_sync_says_what_took_how_long() {
 
     let e = err(&alice, &["sync", "--verbose"], 2);
     assert_eq!(e["kind"], "usage");
+}
+
+/// A post that came too late for the short checks comes once a day, or when
+/// the user asks about everything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_sync_finds_what_came_late() {
+    let relay = start_relay().await;
+    let url = relay.url().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("alice");
+    ok(&home, &["init", "--relay", &url]);
+    let features = ok(&home, &["version"])["features"].clone();
+    assert!(features.as_array().unwrap().contains(&json!("whole_sync")));
+    for group in ["test.kremvax", "comp.lang.lisp"] {
+        ok(&home, &["subscribe", group]);
+    }
+    let full = |sync: &Value| {
+        let relay = &sync["relays"][0];
+        (
+            relay["asked_in_full"].clone(),
+            relay["only_in_full"].clone(),
+        )
+    };
+    assert_eq!(full(&ok(&home, &["sync"])), (json!(2), json!(0)));
+
+    let late = thread(&GroupName::parse("test.kremvax").unwrap(), "Late", "x");
+    let hour_ago = Timestamp::from(Timestamp::now().as_secs() - 60 * 60);
+    let late = late.custom_created_at(hour_ago);
+    let late = late.finalize(&Keys::generate()).unwrap();
+    relay.add_event(late).await.unwrap();
+    let sync = ok(&home, &["sync"]);
+    assert_eq!(full(&sync), (json!(0), json!(0)));
+    assert_eq!(sync["new_posts"], 0);
+    let said = text(&home, &["sync", "--whole"]);
+    assert!(said.contains(" s, whole sync\n  1 item came only with the whole sync\n"));
+    assert!(said.contains("\n1 new post to read.\n"), "{said}");
+
+    // In a scan there is no such thing.
+    let scan = ok(&home, &["browse", "--scan"]);
+    assert!(scan["scan"]["relays"][0].get("asked_in_full").is_none());
+    assert_eq!(err(&home, &["browse", "--whole"], 2)["kind"], "usage");
 }
