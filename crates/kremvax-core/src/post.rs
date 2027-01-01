@@ -40,7 +40,10 @@ fn tag<const N: usize>(values: [&str; N]) -> Tag {
     Tag::parse(values).expect("tag has at least one value")
 }
 
-fn group_index_tags(group: &GroupName) -> Vec<Tag> {
+/// The `t` tags of whatever is in `group`, or about a post there: one for
+/// the group and one for each name above it (spec section 4.3).
+/// [`index_group`](crate::index_group) reads them.
+pub fn group_index_tags(group: &GroupName) -> Vec<Tag> {
     group
         .lineage()
         .iter()

@@ -35,7 +35,7 @@ async fn look_into_test(k: &Kremvax) {
 }
 
 fn plus(post: &Event, keys: &Keys, ago: u64) -> Event {
-    aged(like(post, None), keys, ago)
+    aged(like(post, None, None), keys, ago)
 }
 
 fn profile(name: &str, keys: &Keys) -> Event {
@@ -346,7 +346,7 @@ async fn a_flood_is_one_post_with_news_and_doesnt_crowd_out_your_friends() {
     let now = Timestamp::now().as_secs();
     let mut events = vec![profile("friend", &friend), plus(&t, &friend, 0)];
     events.extend((0..100).map(|n| {
-        like(&t, None)
+        like(&t, None, None)
             .custom_created_at(Timestamp::from(now + 60 + n))
             .finalize(&Keys::generate())
             .unwrap()

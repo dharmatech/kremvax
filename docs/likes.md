@@ -43,15 +43,18 @@ nos.lol could not be reached that day, so this is one relay's picture.
 
 ## 3. How phase 1 works
 
-**The like** carries `["e", post, "", author]`, `["p", author, ""]` and
-`["k", "1111"]`. It counts at once and goes out with the next sync, like a
-post. It is public. A post's own author can't like it.
+**The like** carries `["e", post, "", author]`, `["p", author, ""]`,
+`["k", "1111"]` and, since 2026-12-31, the
+[index tags](spec.md#43-group-index-tags) of the post's group: `comp`,
+`comp.lang` and `comp.lang.lisp`. It counts at once and goes out with the
+next sync, like a post. It is public. A post's own author can't like it.
 
 **Taking it back** is a deletion request (NIP-09) for the like, with
-`["k", "7"]`. A like still in the outbox is dropped from it, and the
-request is sent all the same, in case a sync is sending the like just
-then. A new like is dated after the last one taken back: made in the
-same second it would be the same event, which the request covers.
+`["k", "7"]` and the index tags of the post's group, also when the like is
+from an older version and has none. A like still in the outbox is dropped
+from it, and the request is sent all the same, in case a sync is sending
+the like just then. A new like is dated after the last one taken back: made
+in the same second it would be the same event, which the request covers.
 
 **Counting** happens when a thread is read, from the local store:
 
@@ -71,6 +74,8 @@ profile are only counted.
 query for deletion requests now names the likes too, which is how
 someone else's change of mind arrives.
 
+- Sync doesn't ask by the group's name yet. The index tags are there so that
+  it can: [the plan](design/relay-plan.md), step 2.
 - The limit of 2,000 is for each such query on each relay. When there
   are more, the newest are kept, the position moves to the time of the
   sync, so the flood isn't fetched again, and the same query is sent with

@@ -314,13 +314,20 @@ async fn likes_body(url: &RelayUrl, dir: &TempDir, crowd: &[Keys]) {
         names
     };
 
+    // The like, and the request to take it back, are found by the group.
+    let by_group = |kind: Kind| Filter::new().kind(kind).hashtag(group.as_str());
+
     assert!(bob.like(&t.id).await.unwrap());
-    assert_eq!(sync(&bob).await.sent.len(), 1);
+    let sent = sync(&bob).await.sent;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(query(url, by_group(Kind::Reaction)).await, sent);
     sync(&alice).await;
     assert_eq!(likers(&alice).await, ["bob"]);
 
     assert!(bob.unlike(&t.id).await.unwrap());
-    assert_eq!(sync(&bob).await.sent.len(), 1);
+    let sent = sync(&bob).await.sent;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(query(url, by_group(Kind::EventDeletion)).await, sent);
     sync(&alice).await;
     assert!(likers(&alice).await.is_empty());
 
@@ -351,7 +358,7 @@ async fn likes_body(url: &RelayUrl, dir: &TempDir, crowd: &[Keys]) {
     tokio::time::sleep(Duration::from_millis(2100)).await;
     let later: Vec<Event> = crowd
         .iter()
-        .map(|k| like(&t, None).finalize(k).unwrap())
+        .map(|k| like(&t, Some(&group), None).finalize(k).unwrap())
         .collect();
     publish(url, &later).await;
     let carol = person_in(dir, "carol", std::slice::from_ref(url), &group).await;

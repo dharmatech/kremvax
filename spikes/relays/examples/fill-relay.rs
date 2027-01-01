@@ -103,30 +103,32 @@ async fn main() {
                 .map(|e| e.custom_created_at(at).finalize(who).unwrap()),
         );
     }
-    let mut roots: Vec<Event> = Vec::new();
+    // Each thread, with its group.
+    let mut roots: Vec<(Event, GroupName)> = Vec::new();
     for i in 0..posts {
         let who = &keys[i as usize % people];
         let at = Timestamp::from(start + i * 25 * 86_000 / posts);
         let new = roots.len() < groups || i % 10 == 0;
-        let builder = if new {
-            thread(&group(roots.len() % groups), &format!("Thread {i}"), &body)
+        let (builder, group) = if new {
+            let group = group(roots.len() % groups);
+            (thread(&group, &format!("Thread {i}"), &body), group)
         } else {
-            let t = &roots[(i as usize * 7) % roots.len()];
-            reply(t, t, &body, None, None).unwrap()
+            let (t, group) = &roots[(i as usize * 7) % roots.len()];
+            (reply(t, t, &body, None, None).unwrap(), group.clone())
         };
         let post = builder.custom_created_at(at).finalize(who).unwrap();
         if i % 3 == 0 {
             let liker = &keys[(i as usize + 1) % people];
             let at = at + Duration::from_secs(60);
             all.push(
-                like(&post, None)
+                like(&post, Some(&group), None)
                     .custom_created_at(at)
                     .finalize(liker)
                     .unwrap(),
             );
         }
         if new {
-            roots.push(post.clone());
+            roots.push((post.clone(), group));
         }
         all.push(post);
     }

@@ -204,7 +204,7 @@ async fn older_threads_come_with_replies_likes_and_deletions() {
         &dave,
         11 * DAY,
     );
-    let liked = aged(like(&answer, None), &carol, 11 * DAY);
+    let liked = aged(like(&answer, None, None), &carol, 11 * DAY);
     let gone = EventBuilder::new(Kind::EventDeletion, "").tags([
         Tag::parse(["e", &regretted.id.to_hex()]).unwrap(),
         Tag::parse(["k", "1111"]).unwrap(),
@@ -518,7 +518,7 @@ async fn likes_cut_off_after_the_replies_arrive_later() {
     let (carol, dave) = (Keys::generate(), Keys::generate());
     let ts = threads(12, DAY, DAY, &carol);
     add_all(&relay, &ts).await;
-    let on = |post: &Event, secs_ago: u64| aged(like(post, None), &dave, secs_ago);
+    let on = |post: &Event, secs_ago: u64| aged(like(post, None, None), &dave, secs_ago);
     add_all(&relay, &[on(&ts[0], HOUR), on(&ts[11], 5 * DAY)]).await;
     let dir = tempfile::tempdir().unwrap();
     let k = person(&dir, "reader", &[url]).await;

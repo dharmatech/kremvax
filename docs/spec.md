@@ -237,8 +237,22 @@ The `t` tags are only an index. Which group a post belongs to is decided
 by the `I` tag of the thread's first post (section 5.4), never by `t`
 tags. Other clients may use the same hashtags for unrelated posts.
 
-This is the only rule in this spec that goes beyond NIP-22 and the open
-topical communities draft. Other clients ignore it.
+**Likes and deletion requests** (sections 4.5 and 4.7) carry the same tags,
+for the group of the post they are about. Then one query for a group's name
+can find them too, without listing the ids of its posts.
+
+- The group is the one the post belongs to (section 5.4); for a reply in
+  strict NIP-22 style, the one in its own `I` tag. The tags are made from the
+  group's name, and not copied from the post, which may carry other hashtags.
+- When a reply's thread is not stored, the group is the one its index tags
+  name, if its `t` tags are exactly such a set (section 3.3). When nothing
+  says which group it is, the like or the request has no `t` tags.
+- Those from other clients, and from Kremvax up to alpha.27, have none. So a
+  client MUST NOT take a query by group for all the likes and deletion
+  requests there are.
+
+These index tags are the only rule in this spec that goes beyond NIP-22 and
+the open topical communities draft. Other clients ignore them.
 
 ### 4.4 Body text
 
@@ -329,13 +343,20 @@ To retract a post, its author publishes a NIP-09 deletion request:
   "content": "",
   "tags": [
     ["e", "<post-id>"],
-    ["k", "1111"]
+    ["k", "1111"],
+    ["t", "comp"],
+    ["t", "comp.lang"],
+    ["t", "comp.lang.lisp"]
   ]
 }
 ```
 
+The `t` tags are the index tags of the post's group (section 4.3). They
+SHOULD be there when the group is known.
+
 Deletion is a request. Relays and clients may honor it, but copies may
-survive elsewhere.
+survive elsewhere. The request itself stays public, and says which group the
+post was in.
 
 ### 4.6 Profile
 
@@ -356,16 +377,22 @@ A like is a NIP-25 reaction with the content `+`:
   "tags": [
     ["e", "<post-id>", "<relay-hint>", "<post-author>"],
     ["p", "<post-author>", "<relay-hint>"],
-    ["k", "1111"]
+    ["k", "1111"],
+    ["t", "comp"],
+    ["t", "comp.lang"],
+    ["t", "comp.lang.lisp"]
   ]
 }
 ```
 
 - A like is public, as every event is.
+- The `t` tags are the index tags of the post's group (section 4.3). They
+  SHOULD be there when the group is known.
 - Kremvax makes no dislikes (`-`) and no emoji reactions, and doesn't let
   people like their own posts.
 - To take a like back, its author publishes a deletion request (section
-  4.5) that names the like, with `["k", "7"]`.
+  4.5) that names the like, with `["k", "7"]` and the index tags of the
+  post's group, also when the like has none.
 - A like made after another was taken back MUST have a later
   `created_at` than that one. With the same date it would be the same
   event, which the deletion request covers.

@@ -1,7 +1,8 @@
 # Asking relays for less: the plan
 
-Date: 2026-12-31. Status: **ranked, and step 1 is decided.** Only what is
-under [Done](#done) is built. None of the rest has a branch.
+Date: 2026-12-31. Status: **ranked, and step 1 is built** on a branch,
+`claude/awesome-napier-d4c2f9`, not merged yet. The rest of what is built is
+under [Done](#done). No other step has a branch.
 
 This page keeps track of every idea for asking relays for less, one line
 each, in the order we would take them.
@@ -31,7 +32,7 @@ negentropy (step 6).
 
 | | Step | What it gets us | Work |
 |---|---|---|---|
-| 1 | **Tag likes and deletion requests with their group** | Step 2 can ask for them by the group's name. It helps only with what is sent from then on, so it goes first | Small. Changes [the protocol](../spec.md) |
+| 1 | **Tag likes and deletion requests with their group** | Step 2 can ask for them by the group's name. It helps only with what is sent from then on, so it goes first | **Built on a branch.** Changes [the protocol](../spec.md#43-group-index-tags) |
 | 2 | **A short check between whole syncs:** "anything in my groups since I last asked?", by name, every 5 minutes. Today's sync stays as the **whole sync,** and runs about once a day | 7 questions, 2 KB up, 0.3 KB down, and the same with 10,000 posts. With 1,000 groups: 7 questions, 80 KB up. Likes of your own posts are [asked for by your key](relay-ranking.md#likes-of-your-posts), so they don't wait for the whole sync | Medium |
 | 3 | **People: only what changed** since the last check, and someone new whole, once | 2.4 KB down for each person trusted: 2.4 MB with 1,000 | Small, inside step 2 |
 
@@ -92,7 +93,9 @@ the next whole sync: late, and not never.
 ## Decided
 
 - **Likes and deletion requests are tagged with their group,** from the next
-  version on, and with the names above it, as posts are (2026-12-31).
+  version on, and with the names above it, as posts are (2026-12-31). Built
+  the same day: a like in `comp.lang.lisp` grows by 54 bytes, and a sync
+  asks what it asked before.
 
 ## For the user to decide
 

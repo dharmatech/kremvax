@@ -105,21 +105,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
 
     // Number 230 is from three hours ago, 229 from two days before it.
+    let smalltalk = group("comp.lang.smalltalk");
     for n in 1..=THREADS {
         let ago = (THREADS - n) * 2 * DAY + 3 * HOUR;
         let topic = TOPICS[n as usize % TOPICS.len()];
         let subject = format!("Smalltalk note {n}: {topic}");
         let body = format!("Note {n} of {THREADS}, about {topic}.");
-        let first = aged(
-            thread(&group("comp.lang.smalltalk"), &subject, &body),
-            who(n),
-            ago,
-        );
+        let first = aged(thread(&smalltalk, &subject, &body), who(n), ago);
         if n % 3 == 0 {
             let text = format!("Thanks. What about {topic} in Smalltalk-72?");
             let answer = reply(&first, &first, &text, None, None).expect("a thread");
             events.push(aged(answer, who(n + 1), ago - HOUR));
-            events.push(aged(like(&first, None), who(n + 2), ago - HOUR));
+            events.push(aged(
+                like(&first, Some(&smalltalk), None),
+                who(n + 2),
+                ago - HOUR,
+            ));
         }
         events.push(first);
     }

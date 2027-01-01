@@ -75,7 +75,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use kremvax_core::{GroupName, Post, classify, index_group, liked, reaction_target};
+use kremvax_core::{GroupName, Post, classify, liked, reaction_target};
 use nostr_sdk::prelude::*;
 
 use crate::error::{Error, Result};
@@ -1513,20 +1513,12 @@ impl RelayPass<'_> {
         let Some(followed) = self.followed else {
             return Ok(false);
         };
-        let group = match classify(event) {
-            Some(Post::Thread { group } | Post::LooseReply { group, .. }) => Some(group),
-            Some(Post::Reply { thread, .. }) => {
-                if self.found.dropped.contains(&thread) {
-                    return Ok(true);
-                }
-                let thread = self.kremvax.store.event(&thread).await?;
-                match thread.as_ref().and_then(classify) {
-                    Some(Post::Thread { group }) => Some(group),
-                    _ => index_group(event),
-                }
-            }
-            None => None,
-        };
+        if let Some(Post::Reply { thread, .. }) = classify(event)
+            && self.found.dropped.contains(&thread)
+        {
+            return Ok(true);
+        }
+        let group = self.kremvax.group_of(event).await?;
         Ok(group.is_some_and(|g| !keeps(&g, followed)))
     }
 }

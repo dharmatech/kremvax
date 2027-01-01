@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use kremvax_core::{classify, liked, reaction_target};
+use kremvax_core::{classify, group_index_tags, liked, reaction_target};
 use nostr_sdk::prelude::*;
 
 use crate::error::{Error, Result};
@@ -115,7 +115,8 @@ impl Kremvax {
         let now = Timestamp::now();
         let at = newest.map_or(now, |t| now.max(Timestamp::from(t.as_secs() + 1)));
         // No relay hint: the store does not record where events were seen.
-        let like = kremvax_core::like(&event, None)
+        let group = self.group_of(&event).await?;
+        let like = kremvax_core::like(&event, group.as_ref(), None)
             .custom_created_at(at)
             .finalize(&self.keys)?;
         self.publish_locally(&like).await?;
@@ -138,6 +139,13 @@ impl Kremvax {
             self.state.unqueue(&like.id)?;
         }
         tags.push(tag(["k", &Kind::Reaction.as_u16().to_string()])?);
+        // The post's group, and not the tags of the like: one made by an
+        // older version has none.
+        if let Some(post) = self.store.event(post).await?
+            && let Some(group) = self.group_of(&post).await?
+        {
+            tags.extend(group_index_tags(&group));
+        }
         let request = EventBuilder::new(Kind::EventDeletion, "")
             .tags(tags)
             .custom_created_at(Timestamp::now().max(newest.unwrap_or_default()))

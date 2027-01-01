@@ -35,7 +35,9 @@ use std::ops::Range;
 use std::sync::{Mutex, MutexGuard};
 
 use kremvax_core::tree::MAX_DEPTH;
-use kremvax_core::{Post, ThreadTree, classify, display_subject, subject_tag};
+use kremvax_core::{
+    Post, ThreadTree, classify, display_subject, group_index_tags, index_group, subject_tag,
+};
 use nostr_sdk::prelude::*;
 
 pub use kremvax_core::{self, Activity, GroupName, GroupNode};
@@ -646,6 +648,24 @@ impl Kremvax {
         Err(Error::ThreadMissing(short))
     }
 
+    /// The group `post` is in (spec section 5.4): that of its thread, or the
+    /// one it names itself, as a strict NIP-22 reply does. While its thread
+    /// isn't stored, the one its index tags name. `None` if nothing says,
+    /// or if it isn't a post.
+    async fn group_of(&self, post: &Event) -> Result<Option<GroupName>> {
+        let thread = match classify(post) {
+            Some(Post::Thread { group } | Post::LooseReply { group, .. }) => {
+                return Ok(Some(group));
+            }
+            Some(Post::Reply { thread, .. }) => self.store.event(&thread).await?,
+            None => return Ok(None),
+        };
+        Ok(match thread.as_ref().and_then(classify) {
+            Some(Post::Thread { group }) => Some(group),
+            _ => index_group(post),
+        })
+    }
+
     /// Posts among `events` whose author asked to delete them (spec 5.6).
     async fn deleted_among(&self, events: &[&Event]) -> Result<HashSet<EventId>> {
         let authors: HashMap<EventId, PublicKey> =
@@ -946,8 +966,10 @@ impl Kremvax {
             return Err(Error::NotYourPost);
         }
         let kind = event.kind.as_u16().to_string();
+        let group = self.group_of(&event).await?;
         let request = EventBuilder::new(Kind::EventDeletion, "")
             .tags([tag(["e", &id.to_hex()])?, tag(["k", &kind])?])
+            .tags(group.as_ref().map(group_index_tags).unwrap_or_default())
             .finalize(&self.keys)?;
         self.publish_locally(&request).await?;
         Ok(request)

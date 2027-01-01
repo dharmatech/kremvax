@@ -132,6 +132,7 @@ pub fn activity<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::like::like;
     use crate::post::{reply, thread};
 
     fn name(s: &str) -> GroupName {
@@ -203,9 +204,13 @@ mod tests {
         let r2 = at(reply(&new, &new, "b", None, None).unwrap(), &alice, 1_100);
         let rust = at(thread(&name("comp.lang.rust"), "R", "x"), &alice, 50);
         let note = at(EventBuilder::new(Kind::TextNote, "gm"), &alice, 2_000);
+        // A like carries index tags too, but isn't a post.
+        let java = name("comp.lang.java");
+        let likes = [&lisp, &java].map(|g| at(like(&old, Some(g), None), &bob, 2_000));
 
         // Each event twice, as from two relays.
-        let events = [&old, &new, &r1, &r2, &rust, &note, &old, &r2];
+        let mut events = vec![&old, &new, &r1, &r2, &rust, &note, &old, &r2];
+        events.extend(&likes);
         let groups = activity(events, Timestamp::from(900));
         assert_eq!(
             groups.keys().map(|g| g.as_str()).collect::<Vec<_>>(),

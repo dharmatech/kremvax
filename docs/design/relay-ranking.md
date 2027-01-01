@@ -1,7 +1,7 @@
 # Asking relays for less: the ranking
 
-Date: 2026-12-31. Status: an analysis. Step 1 is decided, and nothing here
-is built.
+Date: 2026-12-31. Status: an analysis. Step 1 is built on a branch since,
+and nothing else here is.
 
 [The plan](relay-plan.md) has the order in one table. This page has the
 reasons. [What relays accept in one question](relay-limits.md) has the limits
@@ -92,8 +92,9 @@ back and to deletion requests, as posts have them.
 
 - **Saves:** nothing itself. It lets step 2 find likes and deletions by
   name, in the same question as posts.
-- **Could break:** nothing. Other clients ignore extra tags. A like grows by
-  about 80 bytes.
+- **Could break:** nothing. Other clients ignore extra tags. A like of
+  574 bytes grows by 54 in `comp.lang.lisp`, and by 93 in
+  `nostr.apps.kremvax.emacs`.
 - **Why first:** it only helps with what is sent from then on, by people
   who have updated. Every version released without it leaves more copies of
   Kremvax in use whose likes only the whole sync finds. With few people and

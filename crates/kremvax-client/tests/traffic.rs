@@ -198,7 +198,7 @@ async fn relay_with(groups: &[&str], author: &Keys) -> (LocalRelay, Vec<Event>) 
         let t = aged(thread(&group(name), "Hello", "First"), author, 2 * DAY);
         let r = aged(reply(&t, &t, "Second", None, None).unwrap(), &other, DAY);
         let gone = aged(reply(&t, &t, "Oops", None, None).unwrap(), &other, DAY);
-        all.push(aged(like(&r, None), author, DAY - HOUR));
+        all.push(aged(like(&r, Some(&group(name)), None), author, DAY - HOUR));
         all.push(aged(
             EventBuilder::new(Kind::EventDeletion, "").tag(Tag::event(gone.id)),
             &other,

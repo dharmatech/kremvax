@@ -15,5 +15,7 @@ pub use activity::{Activity, activity, index_group};
 pub use group::{GroupName, GroupNameError};
 pub use hierarchy::{GroupNode, hierarchy};
 pub use like::{like, liked, reaction_target};
-pub use post::{Post, ReplyError, classify, display_subject, reply, subject_tag, thread};
+pub use post::{
+    Post, ReplyError, classify, display_subject, group_index_tags, reply, subject_tag, thread,
+};
 pub use tree::{Line, Node, ThreadTree};

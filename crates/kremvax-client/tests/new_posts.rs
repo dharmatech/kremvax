@@ -37,7 +37,7 @@ async fn a_sync_counts_the_posts_to_read() {
         answer(&t, &stranger, 6 * HOUR),
         start("Watches", &stranger, 5 * HOUR),
         start("Cheap watches", &spammer, 4 * HOUR),
-        aged(like(&t, None), &dave, 3 * HOUR),
+        aged(like(&t, None, None), &dave, 3 * HOUR),
         aged(
             EventBuilder::new(Kind::Metadata, Metadata::new().name("bob").as_json()),
             &bob,

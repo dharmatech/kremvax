@@ -234,7 +234,8 @@ others than the last:
    above it, as it does posts, then one short question, "anything new under
    `comp`?", would bring posts, likes and deletions together. Relays need no
    change, and clients ignore tags they don't know. Events can't be changed
-   once published, so older likes would stay as they are.
+   once published, so older likes would stay as they are. The tags are now
+   step 1 of [the plan](relay-plan.md).
 2. **A relay for Kremvax, with ordinary software.** It holds only Kremvax's
    events, keeps them for good, and has negentropy on. There, "do we have
    the same?" has a useful answer, since nothing else is in the way.

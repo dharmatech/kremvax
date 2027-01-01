@@ -50,7 +50,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use kremvax_client::kremvax_core::{
-    GroupName, Post, classify, display_subject, like, reply, thread,
+    GroupName, Post, classify, display_subject, index_group, like, reply, thread,
 };
 use nostr_sdk::prelude::*;
 
@@ -984,11 +984,12 @@ async fn flood_post(
     let Some(post) = fetch(client, url, Filter::new().id(id)).await?.pop() else {
         return Err(format!("{url} has no post {}", id.to_hex()).into());
     };
+    let group = index_group(&post);
     let mut dice = Dice(0x6b72_656d_6c69_6b65);
     let events: Vec<Event> = (0..LIKES_ON_THREAD + LIKES_ON_REPLY)
         .map(|_| {
             let ago = dice.below(30) as u64;
-            aged(like(&post, None), &Keys::generate(), ago)
+            aged(like(&post, group.as_ref(), None), &Keys::generate(), ago)
         })
         .collect();
     let sent = send_all_at_once(client, url, &events).await;
@@ -1041,12 +1042,16 @@ async fn like_flood(client: &Client, url: &RelayUrl) -> Result<(), Box<dyn std::
         question.clone(),
         reply.clone(),
         // Before all the others.
-        aged(like(&question, None), &frankie.keys, 90 * MINUTE),
+        aged(
+            like(&question, Some(&group), None),
+            &frankie.keys,
+            90 * MINUTE,
+        ),
     ];
     for i in 0..LIKES_ON_THREAD + LIKES_ON_REPLY {
         let post = if i < LIKES_ON_THREAD { &ad } else { &reply };
         let ago = MINUTE + dice.below(80 * 60) as u64;
-        events.push(aged(like(post, None), &Keys::generate(), ago));
+        events.push(aged(like(post, Some(&group), None), &Keys::generate(), ago));
     }
     let sent = send_all_at_once(client, url, &events).await;
 

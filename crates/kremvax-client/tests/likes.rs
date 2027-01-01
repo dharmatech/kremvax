@@ -23,7 +23,7 @@ async fn likers(k: &Kremvax, post: &EventId) -> Vec<String> {
 }
 
 fn reaction(post: &Event, content: &str, keys: &Keys, ago: u64) -> Event {
-    let tags = like(post, None).finalize(keys).unwrap().tags;
+    let tags = like(post, None, None).finalize(keys).unwrap().tags;
     aged(
         EventBuilder::new(Kind::Reaction, content).tags(tags),
         keys,
