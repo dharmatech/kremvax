@@ -219,6 +219,8 @@ impl Kremvax {
             _ => profiles_filter,
         };
         let url = relay.url.clone();
+        let all: Vec<What> = whom.iter().map(|(pk, _)| what(*pk)).collect();
+        self.state.to_ask(&url, &all)?;
         let mut ignored = Found::default();
         let mut pass = RelayPass::new(self, client, &url, opts, relay, &mut ignored);
         for (people, since) in plan_chunks(whom, CHUNK) {

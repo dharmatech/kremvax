@@ -643,6 +643,23 @@ impl State {
         Ok(())
     }
 
+    /// `relay` is to be asked about `whats`, if it never was. So whatever keeps
+    /// it from being asked now, it is known later
+    /// ([`State::profiles_unanswered`]).
+    pub fn to_ask(&self, relay: &RelayUrl, whats: &[What]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt =
+                tx.prepare("INSERT OR IGNORE INTO asked (relay, what) VALUES (?1, ?2)")?;
+            for what in whats {
+                stmt.execute(params![relay.as_str(), what.key()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// `relay` answered about `whats` in full. `at` is the time to note
     /// ([`Times::at`]), and never moves back.
     pub fn answered(
@@ -682,8 +699,8 @@ impl State {
         Ok(())
     }
 
-    /// The people whose profile `relay` was asked for, and never answered
-    /// about in full, each with when it was asked last.
+    /// The people whose profile `relay` was, or is, to be asked for, and never
+    /// answered about in full, each with when it was asked last.
     pub fn profiles_unanswered(&self, relay: &RelayUrl) -> Result<Vec<(PublicKey, Times)>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -932,6 +949,8 @@ fn time(secs: i64) -> Timestamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
     use crate::asked::CheckQuestion;
 
     fn event(keys: &Keys, text: &str) -> Event {
@@ -1192,6 +1211,15 @@ mod tests {
             tried: Some(now),
         };
         assert_eq!(unanswered, [(two, times)]);
+        // To be asked for, and not asked for yet.
+        s.to_ask(&b, &[one, three].map(What::Profile)).unwrap();
+        s.to_ask(&a, &profiles).unwrap();
+        let unanswered = s.profiles_unanswered(&b).unwrap();
+        assert_eq!(
+            HashMap::from_iter(unanswered),
+            HashMap::from([(one, Times::default()), (three, times),])
+        );
+        assert_eq!(s.asked(&a, &profiles[0]).unwrap().at, Some(at), "as it was");
 
         for relay in [&a, &b] {
             s.answered(relay, &[one, two].map(What::List), at, now)

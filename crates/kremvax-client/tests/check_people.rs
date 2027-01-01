@@ -206,6 +206,29 @@ async fn people_the_check_asks_about_are_not_asked_about_twice() {
     assert_eq!(name(&k, &friend).await.as_deref(), Some("friend"));
 }
 
+/// A relay that wanted to be left alone is asked later who has written in the
+/// meantime, also when the post came from another one.
+#[tokio::test]
+async fn who_wrote_is_asked_once_the_relay_answers_again() {
+    let (busy, busy_url, doorman) = guarded().await;
+    let (good, good_url, _) = guarded().await;
+    let dir = tempfile::tempdir().unwrap();
+    let k = person(&dir, "reader", &[busy_url, good_url]).await;
+    check(&k).await;
+    let author = Keys::generate();
+    add(&good, &[&aged(thread(&lisp(), "One", "One"), &author, 60)]).await;
+    add(&busy, &[&named(&author, "author", DAY)]).await;
+    doorman.refuse(MachineReadablePrefix::RateLimited, |f| f.authors.is_some());
+    let report = check(&k).await;
+    assert!(report.relays[0].cut_short);
+    assert_eq!(k.threads(&lisp()).await.unwrap().len(), 1);
+    assert_eq!(name(&k, &author).await, None);
+
+    doorman.relent();
+    check(&k).await;
+    assert_eq!(name(&k, &author).await.as_deref(), Some("author"));
+}
+
 /// A relay that refused to say who someone is, is asked again.
 #[tokio::test]
 async fn a_refused_profile_is_asked_for_again() {
