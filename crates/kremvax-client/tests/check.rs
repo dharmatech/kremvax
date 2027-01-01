@@ -3,16 +3,17 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use common::checking::*;
 use common::unwilling::*;
 use common::*;
-use kremvax_client::GroupName;
 use kremvax_client::asked::CheckQuestion;
 use kremvax_client::kremvax_core::{like, reply, thread};
 use kremvax_client::progress::Step;
 use kremvax_client::traffic::Question;
+use kremvax_client::{GroupName, Listener, SyncOptions};
 use nostr_sdk::prelude::*;
 
 #[tokio::test]
@@ -66,9 +67,10 @@ async fn it_asks_eight_questions() {
             .kind(Kind::Metadata)
             .authors([me, friend, crank]),
     ];
-    for (asked, expected) in heard.iter().zip(&expected) {
-        assert_eq!(plain(asked), expected.as_json());
-    }
+    // They go out at the same time, and may arrive in any order.
+    let asked: BTreeSet<String> = heard.iter().map(plain).collect();
+    let expected = expected.iter().map(Filter::as_json).collect();
+    assert_eq!(asked, expected);
 
     // In the statistics, they are one kind.
     let traffic = &report.relays[0].traffic;
@@ -115,6 +117,17 @@ async fn many_people_take_more_questions() {
     let mut expected = CheckQuestion::ALL.to_vec();
     expected.extend([CheckQuestion::TrustLists, CheckQuestion::Profiles]);
     assert_eq!(asked, expected);
+    // Never more than eight at once: some relays take only 10.
+    let (mut open, mut most) = (0, 0);
+    for step in heard.iter().map(|p| &p.step) {
+        match step {
+            Step::Asking(_) => open += 1,
+            Step::Answered { .. } => open -= 1,
+            _ => {}
+        }
+        most = most.max(open);
+    }
+    assert_eq!((open, most), (0, 8));
     let named: usize = doorman
         .heard()
         .iter()
@@ -123,8 +136,10 @@ async fn many_people_take_more_questions() {
     assert_eq!(named, 2 * 252);
 }
 
-/// Two relays that take their time are asked side by side, and each has a
-/// part of what is new: a like may come before the post it is for.
+/// Two relays that take their time are asked side by side, and each of them
+/// everything together, so that the wait is for one answer and not for
+/// sixteen. Each has a part of what is new: a like may come before the post it
+/// is for.
 #[tokio::test]
 async fn slow_relays_are_asked_at_the_same_time() {
     let (one, two) = (
@@ -139,7 +154,7 @@ async fn slow_relays_are_asked_at_the_same_time() {
         one.add_event(event.clone()).await.unwrap();
     }
     two.add_event(t.clone()).await.unwrap();
-    let by = Duration::from_millis(60);
+    let by = Duration::from_millis(200);
     let relays = [
         late(&one.url().await, by).await,
         late(&two.url().await, 2 * by).await,
@@ -154,17 +169,15 @@ async fn slow_relays_are_asked_at_the_same_time() {
     let (report, heard) = listen(&k).await;
     assert!(report.relays.iter().all(|r| r.problems.is_empty()));
     let waited = |ix: usize| report.relays[ix].traffic.total().waited;
-    assert!(waited(0) >= 8 * by && waited(1) >= 16 * by);
+    assert!(waited(0) >= by && waited(1) >= 2 * by);
+    assert!(waited(0) < 4 * by && waited(1) < 8 * by, "{report:?}");
     assert_eq!(report.took.waiting, waited(0).max(waited(1)));
     assert!(report.took.connecting + report.took.waiting <= report.took.all);
-    // While the second was busy with its first question, the first was asked.
-    let asking: Vec<&RelayUrl> = heard
-        .iter()
-        .filter(|p| matches!(p.step, Step::Asking(_)))
-        .map(|p| &p.relay)
-        .collect();
-    assert_eq!(asking.len(), 16);
-    assert_ne!(asking[0], asking[1]);
+    // All the questions are out before the first answer.
+    let steps = heard.iter().map(|p| &p.step);
+    let steps = steps.filter(|s| matches!(s, Step::Asking(_) | Step::Answered { .. }));
+    let asked = steps.take_while(|s| matches!(s, Step::Asking(_)));
+    assert_eq!(asked.count(), 16);
 
     let view = k.thread(&t.id).await.unwrap();
     assert_eq!(view.posts.len(), 2);
@@ -217,8 +230,8 @@ async fn a_refused_question_does_not_hold_back_the_others() {
     assert_eq!(k.thread(&t.id).await.unwrap().posts[0].likes.count, 1);
 }
 
-/// A relay that says "slow down" is asked nothing more. What it answered
-/// before counts.
+/// A relay that says "slow down" is asked nothing more. Its other answers, which
+/// were on their way, count.
 #[tokio::test]
 async fn slow_down_ends_the_check_with_that_relay_alone() {
     let (relay, url, doorman) = guarded().await;
@@ -234,7 +247,7 @@ async fn slow_down_ends_the_check_with_that_relay_alone() {
     doorman.heard();
     heard_by_good.heard();
 
-    // The fifth question, for likes by the names of groups.
+    // The question for likes by the names of groups.
     doorman.refuse(MachineReadablePrefix::RateLimited, |f| {
         f.kinds
             .as_ref()
@@ -243,15 +256,20 @@ async fn slow_down_ends_the_check_with_that_relay_alone() {
     });
     let report = check(&k).await;
     assert!(report.relays[0].cut_short && !report.relays[1].cut_short);
-    // The other is asked who wrote the threads, too.
-    assert_eq!((doorman.asked(), heard_by_good.asked()), (5, 9));
+    // Only the other is asked who wrote the threads, too.
+    assert_eq!((doorman.asked(), heard_by_good.asked()), (8, 9));
     assert_eq!(have(&k, &[&t, &elsewhere]).await, [true, true]);
 
     doorman.relent();
     check(&k).await;
-    for (ix, filter) in doorman.heard()[..8].iter().enumerate() {
-        let expected = if ix < 4 { MARGIN } else { 1_000 };
-        assert!(about(from(filter), expected), "{ix}: {filter:?}");
+    // They go out at the same time, and may arrive in any order.
+    for filter in &doorman.heard()[..8] {
+        let refused = filter.kinds.as_ref().unwrap().contains(&Kind::Reaction)
+            && filter
+                .generic_tags
+                .contains_key(&SingleLetterTag::LOWERCASE_T);
+        let expected = if refused { 1_000 } else { MARGIN };
+        assert!(about(from(filter), expected), "{filter:?}");
     }
 }
 
@@ -275,11 +293,116 @@ async fn hanging_up_loses_nothing() {
         report.relays[0].problems,
         ["hung up before it was done; the rest will be asked for next time"]
     );
-    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 4);
-    assert_eq!(k.threads(&lisp()).await.unwrap().len(), 2);
+    let asked = asked.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(asked <= 8, "and it was asked nothing more");
+    assert!(k.threads(&lisp()).await.unwrap().len() <= 2);
     let report = check(&k).await;
     assert!(report.relays[0].problems.is_empty());
     assert_eq!(k.threads(&lisp()).await.unwrap().len(), 5);
+}
+
+/// Eight answers at once, as long as a check takes them, and a reader that is
+/// held up, as by a terminal that has stopped. Nothing is lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_answers_together_come_whole() {
+    let (relay, url, _) = guarded().await;
+    let dir = tempfile::tempdir().unwrap();
+    let k = person(&dir, "reader", &[url]).await;
+    let mine = k.post_thread(&lisp(), "Mine", "Mine").await.unwrap();
+    check(&k).await;
+
+    // Each of the replies and the likes answers two or three questions.
+    let keys = Keys::generate();
+    let mut all = Vec::new();
+    for n in 0..430 {
+        let r = reply(&mine, &mine, &format!("Re {n}"), None, None).unwrap();
+        all.push(aged(r, &keys, 300 + n % 60));
+        all.push(aged(
+            like(&mine, Some(&lisp()), None),
+            &Keys::generate(),
+            n % 60,
+        ));
+    }
+    for n in 0..60 {
+        all.push(aged(thread(&lisp(), &format!("T{n}"), "x"), &keys, 400));
+    }
+    add(&relay, &all.iter().collect::<Vec<_>>()).await;
+
+    let opts = SyncOptions {
+        progress: Listener::new(|p| {
+            if matches!(p.step, Step::Answered { .. }) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }),
+        ..opts()
+    };
+    let report = k.short_check_with(&opts).await.unwrap();
+    let said = &report.relays[0];
+    assert!(said.problems.is_empty(), "{:?}", said.problems);
+    let tally = said.traffic.asked[&Question::ShortCheck];
+    // And once more where an answer may have been cut short.
+    assert!(tally.items >= 3 * 430 + 2 * 430 + 2 * 60, "{tally:?}");
+    assert_eq!(
+        have(&k, &all.iter().collect::<Vec<_>>()).await,
+        vec![true; all.len()]
+    );
+    assert_eq!(said.new, all.len());
+}
+
+/// What a listener hears adds up to what the report says.
+#[tokio::test]
+async fn a_listener_hears_every_question_and_its_answer() {
+    let (relay, url, doorman) = guarded().await;
+    let (_, other, _) = guarded().await;
+    let dir = tempfile::tempdir().unwrap();
+    let k = person(&dir, "reader", &[url, other]).await;
+    check(&k).await;
+    let t = aged(thread(&lisp(), "One", "One"), &Keys::generate(), 60);
+    add(&relay, &[&t]).await;
+    for refused in [false, true] {
+        if refused {
+            doorman.refuse(MachineReadablePrefix::Restricted, for_groups);
+        }
+        let (report, heard) = listen(&k).await;
+        for relay in &report.relays {
+            let steps: Vec<&Step> = heard
+                .iter()
+                .filter(|p| p.relay == relay.url)
+                .map(|p| &p.step)
+                .collect();
+            let begun = steps
+                .iter()
+                .position(|s| matches!(s, Step::Checking { .. }));
+            assert_eq!(steps[begun.unwrap()], &Step::Checking { questions: 8 });
+            let mut open = Vec::new();
+            let (mut questions, mut items, mut problems) = (0, 0, 0);
+            for step in steps {
+                match step {
+                    Step::Asking(asked) => open.push(asked),
+                    Step::Answered {
+                        asked,
+                        items: n,
+                        problem,
+                        ..
+                    } => {
+                        let ix = open.iter().position(|a| a == &asked);
+                        open.remove(ix.expect("asked before"));
+                        questions += 1;
+                        items += n;
+                        problems += usize::from(problem.is_some());
+                    }
+                    _ => {}
+                }
+            }
+            let total = relay.traffic.total();
+            assert!(open.is_empty());
+            assert_eq!((questions, items), (total.count, total.items));
+            assert_eq!(problems, total.failed);
+            assert_eq!(problems, relay.problems.len());
+        }
+        let took = report.took;
+        assert!(took.connecting + took.waiting <= took.all, "{took:?}");
+    }
 }
 
 /// The window runs it on threads of its own.

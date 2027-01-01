@@ -173,8 +173,9 @@ at once what is new since the last time. That takes a few seconds, however
 many posts you have.
 
 Once a day for each relay, a **whole sync** follows: it asks about each of your
-groups in full. That takes longer, and finds what the checks missed, such as
-a post that was written offline and sent hours later. The summary says so:
+groups in full. That takes longer, and finds most of what the checks missed,
+such as a post that was written offline and sent hours later. The summary
+says so:
 
 ```text
 wss://relay.ditto.pub: 0 new, 0 already here, 0.4 s
@@ -188,14 +189,17 @@ wss://nostr.data.haus: 1 new, 52 already here, 26.8 s, whole sync
 - If a relay refuses or hangs up part way, the summary says what it wasn't
   asked about yet, and the next `kremvax sync` goes on from there.
 
-[The design](../design/short-check.md) says what a check finds and what it
-leaves to the whole sync.
+A whole sync asks each group from its newest post on that the last one saw. So
+a late post that is older than that one is missed, as in every version so
+far. [The design](../design/short-check.md#6-late-posts) has more on late
+posts, and on what a check leaves to the whole sync.
 
 ## Watch a sync
 
 In a terminal, `kremvax sync` has a line for each relay while it runs: what
 it is asking, and how long it has waited for that relay so far. In the short
-check all relays are busy at once:
+check all relays are busy at once, and each gets its eight questions
+together:
 
 ```text
 wss://relay.primal.net  checking, 5 of 8 answered   1.1 s
@@ -223,10 +227,11 @@ showing to others:
    0.7  relay.ditto.pub   (connected)                                     0.7
    0.9  relay.primal.net  (connected)                                     0.9
    1.0  relay.ditto.pub   check: replies                           0      0.1
+   1.0  relay.ditto.pub   check: posts                             1      0.1
    1.2  relay.primal.net  check: replies                           0      0.3
-   4.1  relay.primal.net  new threads          comp.lang.lisp      1      0.3
-   4.3  relay.primal.net  new replies          comp.lang.lisp      3      0.2
-   4.3  relay.primal.net  2 new
+   2.1  relay.primal.net  new threads          comp.lang.lisp      1      0.3
+   2.3  relay.primal.net  new replies          comp.lang.lisp      3      0.2
+   2.3  relay.primal.net  2 new
 ```
 
 `AT` is the time since the start, and `SECONDS` how long the relay took.

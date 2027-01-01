@@ -172,7 +172,8 @@ pub struct Tally {
     pub new: usize,
     pub bytes_up: u64,
     pub bytes_down: u64,
-    /// Time from asking until the answer was complete.
+    /// Time from asking until the answer was complete. Questions asked
+    /// together were waited for once.
     pub waited: Duration,
 }
 
@@ -299,6 +300,23 @@ impl Traffic {
         tally.items += items;
         tally.waited += waited;
         self.read_meter(Exchange::Question(question));
+    }
+
+    /// The questions of a short check were asked together, each with its own
+    /// count in `each`, and after so long all of them were answered. Their
+    /// bytes can't be told apart.
+    pub(crate) fn together(&mut self, each: Vec<Self>, waited: Duration) {
+        let tally = self.asked.entry(Question::ShortCheck).or_default();
+        for traffic in each {
+            for count in traffic.asked.values() {
+                tally.add(&Tally {
+                    waited: Duration::ZERO,
+                    ..*count
+                });
+            }
+        }
+        tally.waited += waited;
+        self.read_meter(Exchange::Question(Question::ShortCheck));
     }
 
     /// `new` of the items that answered `question` were stored for the

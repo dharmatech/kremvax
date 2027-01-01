@@ -43,7 +43,8 @@ pub enum Step {
     /// comes in pages or there is a flood. All relays are asked at once.
     Checking { questions: usize },
     /// A question goes out. Its [`Step::Answered`] is the next step with
-    /// this relay.
+    /// this relay, except in a short check: there, all questions go out
+    /// together, and the answers come in any order.
     Asking(Asked),
     /// The answer came, in full unless there was a `problem`.
     Answered {

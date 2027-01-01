@@ -19,12 +19,14 @@
 //! full ([`crate::asked`]), and up to 15 minutes from now: what is dated
 //! further ahead is dropped, and mustn't take the places of the others.
 //!
-//! All relays are asked at the same time. What they sent is stored once all
-//! of them have answered or run out of time, posts before the likes of them,
-//! so that it doesn't matter which relay has which.
+//! All relays are asked at the same time, and each of them all eight
+//! together. What they sent is stored once all of them have answered or run
+//! out of time, posts before the likes of them, so that it doesn't matter
+//! which relay has which.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use futures::future::join_all;
 use kremvax_core::{GroupName, Post, classify};
@@ -43,6 +45,10 @@ use crate::trust;
 
 /// Groups named in one question: as many as relays take.
 const GROUPS: usize = 2_000;
+
+/// How many questions a relay is asked at once: some take only 10. When many
+/// people are named, what is left comes in another round.
+const TOGETHER: usize = 8;
 
 /// One of the eight questions, or a part of it when it names many people.
 struct Part {
@@ -328,8 +334,9 @@ impl Kremvax {
         Ok(())
     }
 
-    /// Ask one relay the questions, one after another. If there is more new
-    /// than a check takes, it is asked once more for what is by `known`.
+    /// Ask one relay the questions, as many as [`TOGETHER`] at once. If there
+    /// is more new than a check takes, it is asked once more for what is by
+    /// `known`.
     async fn ask_relay(
         &self,
         client: &Client,
@@ -346,35 +353,30 @@ impl Kremvax {
         opts.progress.tell(&url, || Step::Checking {
             questions: parts.len(),
         });
-        // Nothing is stored here yet.
-        let mut nothing = Found::default();
-        let mut pass = RelayPass::new(self, client, &url, opts, relay, &mut nothing);
+        // Once the relay says "slow down" to one question, none is sent any
+        // more. Answers that are on their way still count.
+        let stop = AtomicBool::new(relay.cut_short);
+        let parts: Vec<(&Part, Timestamp)> = parts.iter().zip(from).collect();
         let mut answers = Vec::with_capacity(parts.len());
-        for (part, from) in parts.iter().zip(from) {
-            pass.check = Some(part.question);
-            let filter = part.filter.clone().since(from).until(latest_allowed());
-            let most = opts.max_checked;
-            let (mut events, mut complete, capped) = pass.fetch_up_to(filter.clone(), most).await;
-            if capped && filter.authors.is_none() {
-                // A flood. The people the user knows come through it.
-                for people in known.chunks(CHUNK) {
-                    let theirs = filter.clone().authors(people.iter().copied());
-                    let (more, done, _) = pass.fetch_up_to(theirs, most).await;
-                    events.extend(more);
-                    complete &= done;
-                }
-                pass.problem(format!(
-                    "more than {most} {} at once: took the newest, and those of the people you \
-                     trust",
-                    part.question.label()
-                ));
-            }
-            answers.push(Answer {
-                question: part.question,
-                events,
-                complete,
-                capped,
+        for round in parts.chunks(TOGETHER) {
+            let began = Instant::now();
+            let asking = round.iter().map(async |(part, from)| {
+                // Each keeps its own notes, and stores nothing yet.
+                let mut notes = RelayReport::new(url.clone(), true);
+                let mut nothing = Found::default();
+                let mut pass = RelayPass::new(self, client, &url, opts, &mut notes, &mut nothing);
+                pass.check = Some(part.question);
+                pass.stop = Some(&stop);
+                let answer = pass.ask_part(part, *from, known).await;
+                (answer, notes)
             });
+            let done = join_all(asking).await;
+            let mut traffic = Vec::with_capacity(done.len());
+            for (answer, notes) in done {
+                answers.push(answer);
+                traffic.push(relay.take_in(notes));
+            }
+            relay.traffic.together(traffic, began.elapsed());
         }
         Ok(answers)
     }
@@ -429,5 +431,34 @@ impl Kremvax {
             known,
             everyone,
         })
+    }
+}
+
+impl RelayPass<'_> {
+    /// Ask one of the questions of a check, from the time given.
+    async fn ask_part(&mut self, part: &Part, from: Timestamp, known: &[PublicKey]) -> Answer {
+        let filter = part.filter.clone().since(from).until(latest_allowed());
+        let most = self.opts.max_checked;
+        let (mut events, mut complete, capped) = self.fetch_up_to(filter.clone(), most).await;
+        if capped && filter.authors.is_none() {
+            // A flood. The people the user knows come through it.
+            for people in known.chunks(CHUNK) {
+                let theirs = filter.clone().authors(people.iter().copied());
+                let (more, done, _) = self.fetch_up_to(theirs, most).await;
+                events.extend(more);
+                complete &= done;
+            }
+            self.problem(format!(
+                "more than {most} {} at once: took the newest, and those of the people you \
+                 trust",
+                part.question.label()
+            ));
+        }
+        Answer {
+            question: part.question,
+            events,
+            complete,
+            capped,
+        }
     }
 }

@@ -74,6 +74,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::future::join_all;
@@ -123,6 +124,10 @@ const POSTS_AT_ONCE: usize = 500;
 /// Most events taken in answer to one request, whatever its `limit`:
 /// nostr-sdk's own default.
 const MAX_ANSWER: usize = 10_000;
+/// How many messages of a relay can wait to be read. If more do, nostr-sdk ends
+/// the answers as if they were complete. An item is two messages, so the
+/// eight pages a check may bring at once are 8,000.
+const ROOM: usize = 16_384;
 /// Most pages fetched for one filter in one sync.
 const MAX_PAGES: usize = 200;
 
@@ -305,6 +310,21 @@ impl RelayReport {
             waiting: None,
             traffic: Traffic::default(),
         }
+    }
+
+    /// Add what one of several questions asked at once has noted. Returns the
+    /// traffic it noted, which is counted for all of them together.
+    pub(crate) fn take_in(&mut self, notes: RelayReport) -> Traffic {
+        self.invalid += notes.invalid;
+        self.cut_short |= notes.cut_short;
+        self.interrupted += notes.interrupted;
+        self.incomplete += notes.incomplete;
+        for problem in notes.problems {
+            if !self.problems.contains(&problem) {
+                self.problems.push(problem);
+            }
+        }
+        notes.traffic
     }
 }
 
@@ -508,7 +528,10 @@ impl Kremvax {
         let started = Instant::now();
         let client = Client::default();
         for url in &relays {
-            client.add_relay(url.clone()).await?;
+            client
+                .add_relay(url.clone())
+                .notification_channel_size(ROOM)
+                .await?;
         }
         // One attempt per relay, side by side: an unreachable relay fails at
         // once instead of holding everything up. A relay listed twice has
@@ -1017,6 +1040,9 @@ pub(crate) struct RelayPass<'a> {
     /// The question of a short check being asked, which its filter alone
     /// doesn't say.
     pub check: Option<CheckQuestion>,
+    /// Set once the relay is to be asked nothing more, for the passes that
+    /// ask it something at the same time.
+    pub stop: Option<&'a AtomicBool>,
 }
 
 impl<'a> RelayPass<'a> {
@@ -1039,6 +1065,7 @@ impl<'a> RelayPass<'a> {
             keep: Keep::Everything,
             group: None,
             check: None,
+            stop: None,
         }
     }
 
@@ -1584,7 +1611,8 @@ impl<'a> RelayPass<'a> {
     /// Events that do not match the filter are dropped, so a relay cannot
     /// push sync positions with events nobody asked for.
     async fn request(&mut self, filter: &Filter) -> (usize, Vec<Event>, bool) {
-        if self.report.cut_short {
+        let stopped = self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed));
+        if self.report.cut_short || stopped {
             self.report.interrupted += 1;
             return (0, Vec::new(), false);
         }
@@ -1651,6 +1679,9 @@ impl<'a> RelayPass<'a> {
                 Some("hung up before it was done; the rest will be asked for next time".to_string())
             }
         };
+        if let (Some(stop), true) = (self.stop, self.report.cut_short) {
+            stop.store(true, Ordering::Relaxed);
+        }
         progress.tell(self.url, || Step::Answered {
             asked: asked(),
             items: events.len(),

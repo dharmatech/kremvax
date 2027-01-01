@@ -235,6 +235,12 @@ up to a day late.
 | A margin of an hour, not 10 minutes | Each new post comes about 12 more times: 16 KB for each relay | Anything later than an hour |
 | Looking back over the last days, now and then | Everything from those days again | Little |
 
+**What no sync finds:** a post that reaches a relay after a whole sync, and is
+older than the newest post that one saw in its group. That is as before, but
+rarer, since whole syncs run once a day and not every 5 minutes. Such a post
+isn't counted as "came only with the whole sync" either. So that number shows
+only part of what comes too late.
+
 **We recommend the first.** `kremvax post` keeps a post until the next
 `kremvax sync`, and that is where most late posts come from. If no relay can be
 reached within 3 seconds, the post waits, as it does now. The other two can be
@@ -247,7 +253,7 @@ It gets faster in two steps, so that each can be tried by itself:
 | | One sync with nothing new, 3 relays | What is new |
 |---|---|---|
 | Today | 42 s | |
-| **First step:** all relays at the same time, each asked its eight questions in turn | about 7 s (estimate) | Little |
+| **First step:** all relays at the same time, each asked its eight questions in turn | 6 s (measured on 2026-12-31: 1.1 to connect, 5.0 for the slowest relay) | Little |
 | **Second step:** the eight questions together | 2 to 4 s (estimate) | Most of the risk |
 
 On a relay on this computer, eight small answers took 326 ms one after another,

@@ -194,7 +194,8 @@ impl Lines {
                 };
             }
             Step::Asking(question) => {
-                line.since = Some(now);
+                // In a check, for the first of those not answered yet.
+                line.since.get_or_insert(now);
                 line.asked = true;
                 match &mut line.doing {
                     Doing::Checking { of, asked, .. } if in_check => {
@@ -209,10 +210,20 @@ impl Lines {
                 line.doing = Doing::Offering;
             }
             Step::Answered { took, .. } | Step::Offered { took, .. } => {
-                line.since = None;
-                line.waited += took;
-                if let (true, Doing::Checking { answered, .. }) = (in_check, &mut line.doing) {
+                if let (
+                    true,
+                    Doing::Checking {
+                        asked, answered, ..
+                    },
+                ) = (in_check, &mut line.doing)
+                {
                     *answered += 1;
+                    if answered == asked {
+                        line.waited += line.since.take().map_or(Duration::ZERO, |s| now - s);
+                    }
+                } else {
+                    line.since = None;
+                    line.waited += took;
                 }
             }
             Step::Stored { new, duplicates } => {
@@ -574,6 +585,8 @@ mod tests {
         }
         let drawn = lines.render(at(3_000), WIDE);
         assert!(drawn[0].contains("  checked  "), "{drawn:?}");
+        // The time is that of the clock, however many were open at once.
+        assert!(drawn[0].contains("0.5 s"), "{drawn:?}");
         // Once everything is stored, it says what came.
         let (new, duplicates) = (2, 1);
         hear(&mut lines, 3_000, 0, Step::Stored { new, duplicates });
@@ -584,6 +597,33 @@ mod tests {
         let drawn = lines.render(at(3_000), WIDE);
         assert!(drawn[0].contains("2 new, 1 already here"), "{drawn:?}");
         assert!(drawn[1].contains("group 4 of 7: likes"), "{drawn:?}");
+    }
+
+    /// The questions of a check go out together. What is waited for is the
+    /// time until the last is answered, and not all of them added up.
+    #[test]
+    fn questions_asked_together_are_waited_for_once() {
+        let start = Instant::now();
+        let at = |t: u64| start + ms(t);
+        let relays = [relay("one")];
+        let mut lines = Lines::new(&relays, start);
+        let hear = |lines: &mut Lines, t: u64, step: Step| {
+            let relay = relays[0].clone();
+            lines.hear(Progress { relay, step }, at(t));
+        };
+        hear(&mut lines, 1_000, connected(None));
+        hear(&mut lines, 1_000, Step::Checking { questions: 8 });
+        for question in CheckQuestion::ALL {
+            hear(&mut lines, 1_000, Step::Asking(checking(question)));
+        }
+        for (n, question) in (1..).zip(CheckQuestion::ALL) {
+            let t = 1_000 + n * 100;
+            hear(&mut lines, t, checked(question, n * 100));
+        }
+        for t in [1_800, 5_000] {
+            let drawn = lines.render(at(t), WIDE);
+            assert_eq!(drawn[0], "wss://one.example  checked  0.8 s");
+        }
     }
 
     /// Each line must be one line of the terminal, and all of them must be

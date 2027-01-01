@@ -66,7 +66,7 @@ Reading (works offline):
                               of your posts in any group, subscribed or not.
                               That is quick. Once a day for each relay, it
                               also asks about everything in full, which finds
-                              what came late; --whole does that now.
+                              most of what came late; --whole does that now.
                               In a terminal, it shows what it is doing.
                               --verbose lists every question instead, as it
                               is answered. --traffic also shows what it asked
