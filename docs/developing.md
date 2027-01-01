@@ -65,6 +65,8 @@ run the tests against another relay.
 
 ## Tools, CI and downloads
 
+- `tools/install.sh`: installs `kremvax`, `kremvax-relays` and
+  `kremvax-gui` from this checkout, in one go
 - `tools/khatru-relay`: a khatru relay for testing (Go)
 - `tools/capture-x11.py`, `tools/drive-x11.py`: capture an X11 window
   to a PNG, and click and type into one, for
