@@ -8,6 +8,7 @@
 //! Protocol rules (groups, threads, replies, trees) live in `kremvax-core`;
 //! this crate adds storage and networking around them.
 
+pub mod asked;
 pub mod compose;
 pub mod config;
 mod error;

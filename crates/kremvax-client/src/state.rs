@@ -10,6 +10,8 @@
 //! - `reached`: per relay and filter, how far back the relay has been asked.
 //! - `relay_threads`: threads whose whole history has been asked of a
 //!   relay, so later syncs can ask only for what is new.
+//! - `asked`: when each relay was asked about what, for the short check
+//!   ([`crate::asked`]).
 //! - `mutes`: authors and threads the user muted (schema version 2).
 //! - `trusts`: people the user trusts (schema version 3).
 //! - `distrusts`: people the user chose not to trust (schema version 4).
@@ -31,6 +33,7 @@ use kremvax_core::GroupName;
 use nostr_sdk::prelude::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::asked::{LIST, PROFILE, Times, What};
 use crate::error::{Error, Result};
 use crate::mute::Mute;
 
@@ -123,6 +126,18 @@ CREATE TABLE IF NOT EXISTS reached (
     PRIMARY KEY (relay, filter)
 )";
 
+/// Added when missing, as `missed` is: an older Kremvax leaves it alone, and
+/// asks about everything at every sync. What `at` and `tried` mean is in
+/// [`Times`].
+const ASKED: &str = "
+CREATE TABLE IF NOT EXISTS asked (
+    relay TEXT NOT NULL,
+    what TEXT NOT NULL,
+    at INTEGER,
+    tried INTEGER,
+    PRIMARY KEY (relay, what)
+)";
+
 /// The `meta` entry set while the user's own profile and trust list are
 /// still to be fetched.
 const OWN_EVENTS: &str = "own_events";
@@ -139,6 +154,20 @@ pub const FROM_THE_START: Timestamp = Timestamp::zero();
 const ADVANCE: &str = "
 INSERT INTO sync_positions (relay, filter, newest) VALUES (?1, ?2, ?3)
 ON CONFLICT (relay, filter) DO UPDATE SET newest = max(newest, excluded.newest)";
+
+/// Remembers that a relay was asked about something, now (`?3`).
+const TRIED: &str = "
+INSERT INTO asked (relay, what, tried) VALUES (?1, ?2, ?3)
+ON CONFLICT (relay, what) DO UPDATE SET tried = excluded.tried";
+
+/// Remembers the time of a full answer, unless a newer one is stored. But one
+/// that is later than now (`?4`) comes from a clock that was fast, and is
+/// replaced: it counts as never, so everything would be due at every sync
+/// until that time has come.
+const ANSWERED: &str = "
+INSERT INTO asked (relay, what, at) VALUES (?1, ?2, ?3)
+ON CONFLICT (relay, what) DO UPDATE SET at =
+    CASE WHEN at > ?4 THEN excluded.at ELSE max(ifnull(at, 0), excluded.at) END";
 
 /// A signed post waiting to be accepted by a relay.
 #[derive(Debug, Clone)]
@@ -209,6 +238,7 @@ impl State {
         }
         conn.execute_batch(MISSED)?;
         conn.execute_batch(REACHED)?;
+        conn.execute_batch(ASKED)?;
         let state = Self {
             conn: Mutex::new(conn),
         };
@@ -248,15 +278,22 @@ impl State {
 
     /// Subscribed groups, in name order.
     pub fn subscriptions(&self) -> Result<Vec<GroupName>> {
+        let groups = self.subscribed()?;
+        Ok(groups.into_iter().map(|(group, _)| group).collect())
+    }
+
+    /// Subscribed groups, in name order, each with when the user subscribed.
+    pub fn subscribed(&self) -> Result<Vec<(GroupName, Timestamp)>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT group_name FROM subscriptions ORDER BY group_name")?;
-        let names = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
+        let mut stmt = conn
+            .prepare("SELECT group_name, subscribed_at FROM subscriptions ORDER BY group_name")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
         // Names were validated when stored; skip any that no longer parse.
-        Ok(names
+        Ok(rows
             .iter()
-            .filter_map(|n| GroupName::parse(n).ok())
+            .filter_map(|(name, at)| Some((GroupName::parse(name).ok()?, time(*at))))
             .collect())
     }
 
@@ -549,6 +586,137 @@ impl State {
             .collect())
     }
 
+    // --- When a relay was asked about what ----------------------------------
+
+    /// When `relay` was asked about `what`.
+    pub fn asked(&self, relay: &RelayUrl, what: &What) -> Result<Times> {
+        Ok(self.asked_each(relay, std::slice::from_ref(what))?[0])
+    }
+
+    /// [`State::asked`] for each of `whats`, in the same order.
+    pub fn asked_each(&self, relay: &RelayUrl, whats: &[What]) -> Result<Vec<Times>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT at, tried FROM asked WHERE relay = ?1 AND what = ?2")?;
+        whats
+            .iter()
+            .map(|what| {
+                let times = stmt.query_row(params![relay.as_str(), what.key()], |r| {
+                    Ok(Times {
+                        at: r.get::<_, Option<i64>>(0)?.map(time),
+                        tried: r.get::<_, Option<i64>>(1)?.map(time),
+                    })
+                });
+                Ok(times.optional()?.unwrap_or_default())
+            })
+            .collect()
+    }
+
+    /// `relay` is about to be asked about `whats`. Written before asking, so
+    /// that another program can leave alone what this one is doing.
+    pub fn tried(&self, relay: &RelayUrl, whats: &[What], now: Timestamp) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(TRIED)?;
+            for what in whats {
+                stmt.execute(params![relay.as_str(), what.key(), now.as_secs() as i64])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// `relay` answered about `whats` in full. `at` is the time to note
+    /// ([`Times::at`]), and never moves back.
+    pub fn answered(
+        &self,
+        relay: &RelayUrl,
+        whats: &[What],
+        at: Timestamp,
+        now: Timestamp,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let (at, now) = (at.as_secs() as i64, now.as_secs() as i64);
+            let mut stmt = tx.prepare(ANSWERED)?;
+            for what in whats {
+                stmt.execute(params![relay.as_str(), what.key(), at, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Ask `relay` about `whats` in full again, as soon as may be: a flood
+    /// cut a check short. What it was never asked about is due already.
+    pub fn ask_again(&self, relay: &RelayUrl, whats: &[What]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE asked SET at = 0 WHERE relay = ?1 AND what = ?2 AND at IS NOT NULL",
+            )?;
+            for what in whats {
+                stmt.execute(params![relay.as_str(), what.key()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The people whose profile `relay` was asked for, and never answered
+    /// about in full, each with when it was asked last.
+    pub fn profiles_unanswered(&self, relay: &RelayUrl) -> Result<Vec<(PublicKey, Times)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT what, tried FROM asked
+             WHERE relay = ?1 AND at IS NULL AND substr(what, 1, length(?2)) = ?2
+             ORDER BY what",
+        )?;
+        let rows = stmt
+            .query_map(params![relay.as_str(), PROFILE], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .iter()
+            .filter_map(|(what, tried)| {
+                let times = Times {
+                    at: None,
+                    tried: tried.map(time),
+                };
+                Some((PublicKey::from_hex(&what[PROFILE.len()..]).ok()?, times))
+            })
+            .collect())
+    }
+
+    /// Forget that any relay was asked for the trust lists of people who
+    /// aren't among `counting`: no check asks for changes to those, so if
+    /// one counts again, it is asked for in full.
+    pub fn forget_lists_but(&self, counting: &HashSet<PublicKey>) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT what FROM asked WHERE substr(what, 1, length(?1)) = ?1",
+            )?;
+            let known = stmt
+                .query_map([LIST], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut forget = tx.prepare("DELETE FROM asked WHERE what = ?1")?;
+            for what in known {
+                let who = PublicKey::from_hex(&what[LIST.len()..]).ok();
+                if !who.is_some_and(|pk| counting.contains(&pk)) {
+                    forget.execute([what])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     // --- Mutes -------------------------------------------------------------
 
     /// Returns false if already muted.
@@ -741,9 +909,14 @@ fn now() -> i64 {
     Timestamp::now().as_secs() as i64
 }
 
+fn time(secs: i64) -> Timestamp {
+    Timestamp::from(secs.max(0) as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::asked::CheckQuestion;
 
     fn event(keys: &Keys, text: &str) -> Event {
         EventBuilder::new(Kind::TextNote, text)
@@ -880,6 +1053,154 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(version, 5, "what alpha.26 and before can open");
+    }
+
+    /// Nor did `asked`. An older Kremvax syncs on without it, so the times
+    /// in it stay what they were.
+    #[test]
+    fn a_database_without_the_asked_table_gets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let s = State::open(&path).unwrap();
+        s.conn().execute_batch("DROP TABLE asked").unwrap();
+        drop(s);
+        let s = State::open(&path).unwrap();
+        let r = RelayUrl::parse("wss://relay.example").unwrap();
+        assert_eq!(s.asked(&r, &What::You).unwrap(), Times::default());
+        let version: i64 = s
+            .conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 5, "what alpha.27 and before can open");
+    }
+
+    /// Everything a relay can be asked about.
+    fn every_what() -> Vec<What> {
+        let group = |name| What::Group(GroupName::parse(name).unwrap());
+        let pk = Keys::generate().public_key();
+        let mut all = vec![group("comp.lang"), group("you"), group("people")];
+        all.extend([What::You, What::People, What::List(pk), What::Profile(pk)]);
+        all.extend(CheckQuestion::ALL.map(What::Question));
+        all
+    }
+
+    #[test]
+    fn times_are_kept_per_relay_and_thing_asked_about() {
+        let s = State::open_in_memory().unwrap();
+        let a = RelayUrl::parse("wss://a.example").unwrap();
+        let b = RelayUrl::parse("wss://b.example").unwrap();
+        let t = |secs: u64| Timestamp::from(secs);
+        let all = every_what();
+        for (n, what) in (1_000..).zip(&all) {
+            let what = std::slice::from_ref(what);
+            s.tried(&a, what, t(n)).unwrap();
+            s.answered(&a, what, t(n - 500), t(n)).unwrap();
+        }
+        let times = s.asked_each(&a, &all).unwrap();
+        for (n, times) in (1_000..).zip(times) {
+            let (at, tried) = (Some(t(n - 500)), Some(t(n)));
+            assert_eq!(times, Times { at, tried });
+        }
+        assert_eq!(s.asked(&b, &all[0]).unwrap(), Times::default());
+    }
+
+    #[test]
+    fn times_move_forward_but_not_past_now() {
+        let s = State::open_in_memory().unwrap();
+        let r = RelayUrl::parse("wss://relay.example").unwrap();
+        let t = |secs: u64| Timestamp::from(secs);
+        let at = || s.asked(&r, &What::You).unwrap().at;
+        let answered = |at, now| s.answered(&r, &[What::You], t(at), t(now)).unwrap();
+
+        s.tried(&r, &[What::You], t(90)).unwrap();
+        assert_eq!(at(), None, "asked, and no answer yet");
+        answered(100, 200);
+        answered(50, 200);
+        assert_eq!(at(), Some(t(100)), "another program was quicker");
+        answered(150, 200);
+        assert_eq!(at(), Some(t(150)));
+        // The clock was fast, and then set right.
+        answered(9_000, 9_000);
+        answered(210, 220);
+        assert_eq!(at(), Some(t(210)));
+        // A flood. What was never answered stays as it was.
+        s.ask_again(&r, &[What::You, What::People]).unwrap();
+        assert_eq!(at(), Some(t(0)));
+        assert_eq!(s.asked(&r, &What::People).unwrap(), Times::default());
+        answered(230, 240);
+        assert_eq!(at(), Some(t(230)));
+    }
+
+    /// The window and a terminal, with the same database open.
+    #[test]
+    fn two_programs_share_the_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let (one, two) = (State::open(&path).unwrap(), State::open(&path).unwrap());
+        let r = RelayUrl::parse("wss://relay.example").unwrap();
+        let t = |secs: u64| Timestamp::from(secs);
+        one.tried(&r, &[What::People], t(100)).unwrap();
+        assert_eq!(two.asked(&r, &What::People).unwrap().tried, Some(t(100)));
+        std::thread::scope(|scope| {
+            for (state, from) in [(&one, 1), (&two, 2)] {
+                let r = &r;
+                scope.spawn(move || {
+                    for n in (from..400).step_by(2) {
+                        let (at, now) = (Timestamp::from(n), Timestamp::from(1_000));
+                        state.answered(r, &every_what(), at, now).unwrap();
+                        state.answered(r, &[What::People], at, now).unwrap();
+                    }
+                });
+            }
+        });
+        let times = one.asked(&r, &What::People).unwrap();
+        assert_eq!((times.at, times.tried), (Some(t(399)), Some(t(100))));
+    }
+
+    #[test]
+    fn what_is_known_of_people_can_be_found_and_forgotten() {
+        let s = State::open_in_memory().unwrap();
+        let a = RelayUrl::parse("wss://a.example").unwrap();
+        let b = RelayUrl::parse("wss://b.example").unwrap();
+        let [one, two, three] = [(); 3].map(|()| Keys::generate().public_key());
+        let t = |secs: u64| Timestamp::from(secs);
+        let (at, now) = (t(100), t(200));
+
+        let profiles = [one, two].map(What::Profile);
+        s.tried(&a, &profiles, now).unwrap();
+        s.tried(&b, &[What::Profile(three)], now).unwrap();
+        s.answered(&a, &profiles[..1], at, now).unwrap();
+        let unanswered = s.profiles_unanswered(&a).unwrap();
+        let times = Times {
+            at: None,
+            tried: Some(now),
+        };
+        assert_eq!(unanswered, [(two, times)]);
+
+        for relay in [&a, &b] {
+            s.answered(relay, &[one, two].map(What::List), at, now)
+                .unwrap();
+        }
+        s.forget_lists_but(&HashSet::from([two, three])).unwrap();
+        for relay in [&a, &b] {
+            let times = s.asked_each(relay, &[one, two].map(What::List)).unwrap();
+            assert_eq!(
+                times.iter().map(|t| t.at).collect::<Vec<_>>(),
+                [None, Some(at)]
+            );
+        }
+        assert_eq!(s.asked(&a, &profiles[0]).unwrap().at, Some(at), "kept");
+    }
+
+    #[test]
+    fn groups_come_with_when_they_were_followed() {
+        let s = State::open_in_memory().unwrap();
+        let before = Timestamp::now();
+        let g = GroupName::parse("comp.lang.lisp").unwrap();
+        s.subscribe(&g).unwrap();
+        let followed = s.subscribed().unwrap();
+        assert_eq!(followed[0].0, g);
+        assert!(followed[0].1 >= before && followed[0].1 <= Timestamp::now());
     }
 
     #[test]
