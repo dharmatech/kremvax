@@ -51,7 +51,8 @@ ids, authors, kinds, or the values of one tag.
 - **Relays have begun to limit downloads.** ditto-relay 2.5.3 allows each
   address 64 MB at once, then 262 KB a second. Amethyst's source quotes a
   relay that allows 1 MB a minute. A quiet sync is far inside both. A first
-  scan in Browse, 10 MB with 10,000 posts, is not inside the second.
+  scan in Browse is not inside the second: one person's took 3.7 MB from
+  `relay.ditto.pub`, and with 10,000 posts on a relay it is 10 MB.
 
 ## What other clients do
 

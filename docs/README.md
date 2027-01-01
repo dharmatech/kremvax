@@ -52,7 +52,8 @@ that have since changed.
   it grows with, and what could be better
   ([what we measured](design/relay-traffic-measured.md))
 - [Asking relays for less](design/relay-plan.md): every idea for it, one
-  line each, and where it stands
+  line each, in order ([why that order](design/relay-ranking.md), and [what
+  relays accept](design/relay-limits.md))
 - [Backup relays](design/backup-relays.md): seeing where posts are, and
   keeping more copies
 - [Testing against real relays](relay-testing.md)

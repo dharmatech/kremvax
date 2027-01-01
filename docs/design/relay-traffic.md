@@ -117,6 +117,10 @@ happening.
 
 ## What we could do
 
+These were the ideas on 2026-12-30. [The plan](relay-plan.md) has them in the
+order we would take them, and [the ranking](relay-ranking.md) says why one
+combined question, and asking by kind, are no longer first.
+
 1. **Traffic statistics in Kremvax.** Done on 2026-12-30, on the command
    line: `kremvax sync --traffic`, and `kremvax traffic`
    ([how to use them](../using/command-line.md#what-a-sync-asks-of-your-relays)).

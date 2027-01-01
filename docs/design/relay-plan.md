@@ -22,32 +22,38 @@ up, about 36 KB down. The graphical client makes 288 a day.
 When nothing is new, a sync costs about the same with 7 groups or 1,000,
 and with 60 stored posts or 10,000.
 
+After the first three steps, that holds for the check every 5 minutes, though
+each group still adds 78 bytes to what it sends. For the whole sync, groups
+stop mattering only with step 7.
+
 ## First
 
 | | Step | What it gets us | Work |
 |---|---|---|---|
 | 1 | **Tag likes and deletion requests with their group** | Step 2 can ask for them by the group's name. It helps only with what is sent from then on, so it goes first | Small. Changes [the protocol](../spec.md) |
-| 2 | **A short check between whole syncs:** "anything in my groups since I last asked?", by name, every 5 minutes. Today's sync stays, and runs about once a day | 6 questions, 2 KB up, 0.3 KB down, and the same with 10,000 posts. With 1,000 groups: 6 questions, 54 KB up | Medium |
-| 3 | **People: only what changed** since the last check | 2.4 KB down for each person trusted: 2.4 MB with 1,000 | Small, inside step 2 |
+| 2 | **A short check between whole syncs:** "anything in my groups since I last asked?", by name, every 5 minutes. Today's sync stays as the **whole sync,** and runs about once a day | 6 questions, 2 KB up, 0.3 KB down, and the same with 10,000 posts. With 1,000 groups: 6 questions, 80 KB up | Medium |
+| 3 | **People: only what changed** since the last check, and someone new whole, once | 2.4 KB down for each person trusted: 2.4 MB with 1,000 | Small, inside step 2 |
+| 4 | **A cheaper first scan in Browse** | Much of 3.7 MB from Ditto and 0.6 MB from Primal, which one person's took, for 3 new items. Everyone pays it, once for each relay | Not known. No idea yet for how |
 
-With these three, a day of the graphical client is about 0.8 MB and 1,800
-questions for each relay, instead of 16 MB and 9,800 (estimate).
+With the first three, a day of the graphical client is about 0.7 MB and
+1,800 questions for each relay, instead of 16 MB and 9,800 (estimate). Two
+relays would take about 3 seconds to check, instead of 14.
 
-**Then we stop,** watch `kremvax traffic` for some days, and go back to
-[spreading posts](backup-relays.md).
+**After step 3 we stop,** watch `kremvax traffic` for some days, and go back
+to [spreading posts](backup-relays.md). Step 4 comes before we invite many
+people or add relays.
 
 ## Later, when something calls for it
 
 | | Step | When | What it gets us |
 |---|---|---|---|
-| 4 | **Remembering which relay has which post** | With spreading posts | "Which relays have my posts?" without asking: 87 KB for 64 posts today |
-| 5 | **Negentropy for the whole sync** | With spreading posts | "Do we have the same?" for about 1 KB, where a relay offers it. Finds posts that arrived late |
-| 6 | **Whole sync: all groups in one question of each kind,** and reading the store once | Someone follows over 20 groups, or holds thousands of posts | 28 of 34 questions become 4. Kremvax's own work stops growing with groups: 43 seconds today, with 100 groups and 10,000 posts |
-| 7 | **Staying connected,** with the short check's questions left open | Posts should arrive in seconds | No connecting 288 times a day. Graphical client only |
-| 8 | **Not holding questions back** (Nagle's algorithm) | Any time | Time only: 40 ms a question on a local relay |
-| 9 | **Asking by branch** when many groups are followed | Hundreds of groups | 54 KB up becomes 1. Posts of groups you don't follow come along |
-| 10 | **Showing traffic in the graphical client** | Any time | Nothing itself. [Described](relay-traffic.md#showing-it-in-the-graphical-client) |
-| 11 | **A cheaper first scan in Browse** | Any time | Much of 10 MB, once for each relay. No idea yet for how |
+| 5 | **Remembering which relay has which post** | With spreading posts | "Which relays have my posts?" without asking: 87 KB for 64 posts today |
+| 6 | **Negentropy for the whole sync** | With spreading posts | "Do we have the same?" for about 1 KB, where a relay offers it. Finds posts that arrived late |
+| 7 | **Whole sync: all groups in one question of each kind,** and reading the store once | Someone follows over 20 groups, or holds thousands of posts | 28 of 34 questions become 4. Kremvax's own work stops growing with groups: 43 seconds today, with 100 groups and 10,000 posts |
+| 8 | **Staying connected,** with the short check's questions left open | Posts should arrive in seconds | No connecting 288 times a day. Graphical client only |
+| 9 | **Not holding questions back** (Nagle's algorithm) | Any time | Time only: 40 ms a question on a local relay |
+| 10 | **Asking by branch** when many groups are followed | Hundreds of groups | 80 KB up becomes 1.4. Posts of groups you don't follow come along |
+| 11 | **Showing traffic in the graphical client** | Any time | Nothing itself. [Described](relay-traffic.md#showing-it-in-the-graphical-client) |
 
 ## Not needed, if the first three are done
 
@@ -62,23 +68,28 @@ questions for each relay, instead of 16 MB and 9,800 (estimate).
 
 ## What the short check leaves to the whole sync
 
-These were the gaps in the combined question. Now they arrive late instead
-of never: with the next whole sync.
+Most of these were the gaps in the combined question. Now they arrive with
+the next whole sync: late, and not never.
 
 1. **Likes and deletions without group tags:** from older versions of
    Kremvax and from other clients.
 2. **Replies from other clients** that name their thread and not their
    group. None seen so far.
 3. **Likes of your posts** in groups you don't follow.
-4. **Posts that reach a relay more than 10 minutes late.**
+4. **Posts that reach a relay more than 10 minutes late,** such as one
+   written offline. In a busy group, one that is later still can be missed
+   for good, as it can today ([more](relay-ranking.md#late-posts)).
 
 ## For the user to decide
 
 1. Tag likes and deletion requests with their group, from the next version
    on? Recommended: yes, first.
-2. How often the whole sync runs by itself. Recommended: once a day, and
-   once an hour for the first weeks.
-3. Stop after step 3 and go back to spreading posts? Recommended: yes.
+2. How often the whole sync runs by itself. Recommended: when the last one
+   is more than a day old, and for the first weeks more than an hour. The
+   same for the graphical client, when it starts too, and for `kremvax
+   sync`.
+3. Stop there and go back to spreading posts? Recommended: yes, after step
+   3, and step 4 before we invite many people or add relays.
 
 [More on each](relay-ranking.md#the-decisions-that-are-the-users).
 
