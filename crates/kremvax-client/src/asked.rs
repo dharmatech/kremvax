@@ -67,6 +67,20 @@ impl CheckQuestion {
         }
     }
 
+    /// A name for people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RepliesToYou => "replies to you",
+            Self::YourThreads => "posts in your threads",
+            Self::LikesOfYours => "likes of your posts",
+            Self::Posts => "posts and deletions",
+            Self::Likes => "likes",
+            Self::Threads => "threads",
+            Self::TrustLists => "trust lists",
+            Self::Profiles => "profiles",
+        }
+    }
+
     /// Whether it is about the user, and not about the groups or people they
     /// chose.
     pub fn is_about_you(self) -> bool {

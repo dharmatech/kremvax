@@ -103,6 +103,9 @@ what it was asked about stays due:
 - **After importing a key,** your profile and trust list don't wait either,
   since you can't change them until they have been fetched.
 
+On each relay, the groups it was asked about longest ago go first. So one that
+a relay never answers about can't hold up the others.
+
 The report says what is still waiting, and until when.
 
 ## 2. What it remembers
@@ -131,6 +134,10 @@ back for [late posts](#6-late-posts).
 is replaced.** Otherwise a clock that was once a day fast would silence the
 checks for a day. While a clock is more than 10 minutes fast, checks miss
 things, and the whole sync finds them.
+
+**Two programs at once,** such as the window and a terminal, can share both
+files. The library for the event store gives up when another program has just
+written, so we try again there.
 
 **An older Kremvax** can still open the file: the table is added without a new
 schema version, as `missed` and `reached` were. It ignores the table and
@@ -289,7 +296,9 @@ only after its own next sync.
 ## 9. The library, and what the reports say
 
 - **`sync()` stays as it is:** everything in full, no check. So its tests stay
-  too. It also notes the times in `asked`.
+  too. It also notes the times in `asked`, and that the first check goes on
+  from when it began. Otherwise a check hours later would look back only 10
+  minutes, with nothing due.
 - **`catch_up()` is new:** the check, then what is due. Both programs use it.
   `SyncOptions` says how old is too old, and who started it. `--whole` is the
   same with everything due, so it also finds what only the check finds.

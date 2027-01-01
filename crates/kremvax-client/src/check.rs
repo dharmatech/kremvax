@@ -31,7 +31,7 @@ use kremvax_core::{GroupName, Post, classify};
 use nostr_sdk::prelude::*;
 
 use crate::Kremvax;
-use crate::asked::{CheckQuestion, Rule, What};
+use crate::asked::{CheckQuestion, DAY_SECS, Rule, What};
 use crate::error::Result;
 use crate::store::{CHUNK, profiles_filter, tagged_filter};
 use crate::sync::{
@@ -56,6 +56,8 @@ struct Answer {
     events: Vec<Event>,
     /// Whether the relay answered in full, up to the most a check takes.
     complete: bool,
+    /// Whether there was more than that.
+    capped: bool,
 }
 
 /// A relay, what it answered, and how long that took.
@@ -75,7 +77,9 @@ fn sent(answers: &[Answer], kinds: &[Kind]) -> Vec<Event> {
 struct Circle {
     /// Whose trust lists count, and the user.
     lists: Vec<PublicKey>,
-    /// The user, everyone trusted, and those the user chose not to trust.
+    /// The user and everyone trusted.
+    known: Vec<PublicKey>,
+    /// Those, and the people the user chose not to trust.
     everyone: Vec<PublicKey>,
 }
 
@@ -150,7 +154,9 @@ impl Kremvax {
         let connected = relays.iter_mut().filter(|r| r.connected);
         let asking = connected.map(async |relay| {
             let before = relay.traffic.total().waited;
-            let answers = self.ask_relay(client, opts, &parts, relay, now).await?;
+            let answers = self
+                .ask_relay(client, opts, (&parts, &people.known), relay, now)
+                .await?;
             let waited = relay.traffic.total().waited - before;
             Ok::<_, crate::Error>((relay, answers, waited))
         });
@@ -169,13 +175,24 @@ impl Kremvax {
             .await?;
 
         // Now that it is stored, the next check goes on from here.
+        let by_group: Vec<What> = groups.iter().cloned().map(What::Group).collect();
         for (relay, answers, _) in &asked {
             for question in CheckQuestion::ALL {
-                let mut parts = answers.iter().filter(|a| a.question == question).peekable();
-                if parts.peek().is_some() && parts.all(|a| a.complete) {
-                    let at = back(now, DRIFT_SECS);
+                let parts = answers.iter().filter(|a| a.question == question);
+                let parts: Vec<&Answer> = parts.collect();
+                let flood = parts.iter().any(|a| a.capped);
+                if !parts.is_empty() && parts.iter().all(|a| a.complete) {
+                    // A flood would come again with the margin for clocks.
+                    let at = if flood { now } else { back(now, DRIFT_SECS) };
                     let what = [What::Question(question)];
                     self.state.answered(&relay.url, &what, at, now)?;
+                }
+                // What it left out is asked for in full, each group by itself,
+                // so that a flood in one can't hide the others.
+                if flood && question.is_about_groups() {
+                    self.state.ask_again(&relay.url, &by_group)?;
+                } else if flood && question.is_about_you() {
+                    self.state.ask_again(&relay.url, &[What::You])?;
                 }
             }
         }
@@ -297,33 +314,21 @@ impl Kremvax {
         Ok(())
     }
 
-    /// Ask one relay the questions, one after another.
+    /// Ask one relay the questions, one after another. If there is more new
+    /// than a check takes, it is asked once more for what is by `known`.
     async fn ask_relay(
         &self,
         client: &Client,
         opts: &SyncOptions,
-        parts: &[Part],
+        (parts, known): (&[Part], &[PublicKey]),
         relay: &mut RelayReport,
         now: Timestamp,
     ) -> Result<Vec<Answer>> {
         let url = relay.url.clone();
         let whats: Vec<What> = parts.iter().map(|p| What::Question(p.question)).collect();
-        let rule = Rule {
-            now,
-            after_secs: 0,
-            by_timer: false,
-        };
-        let mut from = Vec::with_capacity(parts.len());
-        for times in self.state.asked_each(&url, &whats)? {
-            from.push(rule.check_from(times, DRIFT_SECS));
-        }
+        let questions: Vec<CheckQuestion> = parts.iter().map(|p| p.question).collect();
+        let from = self.begin_checks(&url, &questions, now)?;
         self.state.tried(&url, &whats, now)?;
-        // Noted already, so that a question the relay refuses the first time
-        // is asked from here on the next time too.
-        for (what, from) in whats.iter().zip(&from) {
-            self.state
-                .answered(&url, std::slice::from_ref(what), *from, now)?;
-        }
         // Nothing is stored here yet.
         let mut nothing = Found::default();
         let mut pass = RelayPass::new(self, client, &url, opts, relay, &mut nothing);
@@ -331,14 +336,59 @@ impl Kremvax {
         for (part, from) in parts.iter().zip(from) {
             pass.check = Some(part.question);
             let filter = part.filter.clone().since(from).until(latest_allowed());
-            let (events, complete, _) = pass.fetch_up_to(filter, opts.max_checked).await;
+            let most = opts.max_checked;
+            let (mut events, mut complete, capped) = pass.fetch_up_to(filter.clone(), most).await;
+            if capped && filter.authors.is_none() {
+                // A flood. The people the user knows come through it.
+                for people in known.chunks(CHUNK) {
+                    let theirs = filter.clone().authors(people.iter().copied());
+                    let (more, done, _) = pass.fetch_up_to(theirs, most).await;
+                    events.extend(more);
+                    complete &= done;
+                }
+                pass.problem(format!(
+                    "more than {most} {} at once: took the newest, and those of the people you \
+                     trust",
+                    part.question.label()
+                ));
+            }
             answers.push(Answer {
                 question: part.question,
                 events,
                 complete,
+                capped,
             });
         }
         Ok(answers)
+    }
+
+    /// From when to ask `relay` each of `questions`. What it was never asked
+    /// before is noted to be asked from there on, before asking: then one that
+    /// it refuses the first time is asked from the same time the next time.
+    /// And when a whole sync comes before the first check, that one goes on
+    /// where the whole sync began.
+    pub(crate) fn begin_checks(
+        &self,
+        relay: &RelayUrl,
+        questions: &[CheckQuestion],
+        now: Timestamp,
+    ) -> Result<Vec<Timestamp>> {
+        let rule = Rule {
+            now,
+            after_secs: DAY_SECS,
+            by_timer: false,
+        };
+        let whats: Vec<What> = questions.iter().copied().map(What::Question).collect();
+        let times = self.state.asked_each(relay, &whats)?;
+        let mut all = Vec::with_capacity(whats.len());
+        for (what, times) in whats.into_iter().zip(times) {
+            let from = rule.check_from(times, DRIFT_SECS);
+            if times.at.is_none_or(|at| at > now) {
+                self.state.answered(relay, &[what], from, now)?;
+            }
+            all.push(from);
+        }
+        Ok(all)
     }
 
     /// Whom a check asks about.
@@ -353,9 +403,14 @@ impl Kremvax {
         };
         let mut lists = vec![me];
         lists.extend(web.people().iter().filter(counts));
-        let mut everyone = vec![me];
-        everyone.extend(web.people());
+        let mut known = vec![me];
+        known.extend(web.people());
+        let mut everyone = known.clone();
         everyone.extend(self.state.distrusts()?.into_iter().map(|(pk, _)| pk));
-        Ok(Circle { lists, everyone })
+        Ok(Circle {
+            lists,
+            known,
+            everyone,
+        })
     }
 }

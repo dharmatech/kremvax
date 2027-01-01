@@ -12,6 +12,7 @@ pub mod asked;
 mod check;
 pub mod compose;
 pub mod config;
+mod due;
 mod error;
 mod explore;
 pub mod identity;
@@ -60,7 +61,7 @@ pub use crate::paths::Paths;
 pub use crate::progress::{Listener, Progress};
 pub use crate::reading::{ReadingMode, Shown, ThreadLine};
 pub use crate::state::{OutboxEntry, SyncPosition};
-pub use crate::sync::{RelayReport, SyncOptions, SyncReport, lookup_profile};
+pub use crate::sync::{RelayReport, SyncOptions, SyncReport, Waiting, lookup_profile};
 pub use crate::traffic::{Took, Traffic};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{

@@ -667,6 +667,9 @@ mod tests {
             interrupted: 0,
             incomplete: 0,
             capped: false,
+            whole: 0,
+            only_whole: 0,
+            waiting: None,
             traffic: Default::default(),
         }
     }

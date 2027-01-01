@@ -44,6 +44,36 @@ pub fn last_checked(k: &Kremvax, secs: u64) {
         .unwrap();
 }
 
+/// As if it were `secs` later for everything `asked` has of what is like
+/// `what`: `#%` for groups, `you`, `people` or `%`. And for having followed
+/// the groups, or they would seem to have been followed since.
+pub fn time_passes(k: &Kremvax, what: &str, secs: u64) {
+    let conn = state(k);
+    conn.execute(
+        "UPDATE subscriptions SET subscribed_at = subscribed_at - ?1",
+        params![secs as i64],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE asked SET at = at - ?1, tried = tried - ?1 WHERE what LIKE ?2",
+        params![secs as i64, what],
+    )
+    .unwrap();
+}
+
+pub async fn catch_up(k: &Kremvax) -> SyncReport {
+    k.catch_up_with(&opts()).await.unwrap()
+}
+
+/// As the window does every few minutes.
+pub async fn catch_up_by_timer(k: &Kremvax) -> SyncReport {
+    let opts = SyncOptions {
+        by_timer: true,
+        ..opts()
+    };
+    k.catch_up_with(&opts).await.unwrap()
+}
+
 /// Whether `relay` is noted to have been asked everything about `thread`.
 pub fn asked_about(k: &Kremvax, relay: &RelayUrl, thread: &EventId) -> bool {
     let n: i64 = state(k)

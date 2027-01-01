@@ -24,6 +24,7 @@ pub type Refuses = fn(&Filter) -> bool;
 pub struct Doorman {
     rule: Arc<Mutex<Option<(MachineReadablePrefix, Refuses)>>>,
     cap: Arc<AtomicUsize>,
+    allowance: Arc<Mutex<Option<usize>>>,
     heard: Arc<Mutex<Vec<Filter>>>,
 }
 
@@ -40,6 +41,11 @@ impl Doorman {
     /// question asks for more, as khatru does.
     pub fn cap(&self, cap: usize) {
         self.cap.store(cap, Ordering::SeqCst);
+    }
+
+    /// Answer so many more questions, and say "slow down" to the rest.
+    pub fn allow(&self, questions: usize) {
+        *self.allowance.lock().unwrap() = Some(questions);
     }
 
     /// Questions asked since the last time.
@@ -65,10 +71,16 @@ impl QueryPolicy for Doorman {
             query.limit = Some(cap / 4);
         }
         let rule = self.rule.lock().unwrap().clone();
-        let refusal = rule.filter(|(_, which)| which(query));
+        let mut refusal = rule.filter(|(_, which)| which(query)).map(|(why, _)| why);
+        if let Some(left) = self.allowance.lock().unwrap().as_mut() {
+            if *left == 0 {
+                refusal = Some(MachineReadablePrefix::RateLimited);
+            }
+            *left = left.saturating_sub(1);
+        }
         Box::pin(async move {
             match refusal {
-                Some((prefix, _)) => QueryPolicyResult::reject(prefix, "not now"),
+                Some(prefix) => QueryPolicyResult::reject(prefix, "not now"),
                 None => QueryPolicyResult::Accept,
             }
         })

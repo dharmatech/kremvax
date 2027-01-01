@@ -15,6 +15,10 @@ use crate::error::Result;
 /// Ids per filter when a filter lists ids (spec section 6).
 pub const CHUNK: usize = 200;
 
+/// How often to try again to save an event while another program is writing.
+/// Each try waits for it, for up to five seconds.
+const SAVE_TRIES: usize = 50;
+
 /// Large enough to mean "everything" for a local query.
 const LOCAL_LIMIT: usize = 1_000_000;
 
@@ -84,11 +88,19 @@ impl Store {
 
     /// Save an event the caller has already verified. Returns true when it
     /// was new, false for a duplicate.
+    ///
+    /// The library reads before it writes, and SQLite refuses that at once
+    /// when another program has written in between, as when the window and a
+    /// terminal sync at the same time. Trying again is all it takes.
     pub async fn save(&self, event: &Event) -> Result<bool> {
-        Ok(matches!(
-            self.db.save_event(event).await?,
-            SaveEventStatus::Success
-        ))
+        let mut tries = 0;
+        loop {
+            match self.db.save_event(event).await {
+                Ok(status) => return Ok(matches!(status, SaveEventStatus::Success)),
+                Err(e) if tries < SAVE_TRIES && e.to_string().contains("is locked") => tries += 1,
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
 
     pub async fn event(&self, id: &EventId) -> Result<Option<Event>> {
