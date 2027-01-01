@@ -1,8 +1,9 @@
 # The short check: design
 
-Date: 2026-12-31. Status: **being built,** in [the order
-below](#the-order-to-build-it). The design was reviewed once, and what was
-open is [decided](#decided).
+Date: 2026-12-31. Status: **built,** in [the order
+below](#the-order-to-build-it), and not released yet. The design was reviewed
+once, and what was open is [decided](#decided). [The protocol](../spec.md#61-short-check)
+has the rules.
 
 This is step 2 of [the plan](relay-plan.md), together with step 3, people.
 [The ranking](relay-ranking.md#2-a-short-check-between-whole-syncs) says why

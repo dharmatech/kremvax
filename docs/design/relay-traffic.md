@@ -1,8 +1,9 @@
 # What Kremvax asks of relays
 
 Date: 2026-12-30. Status: measured, and Kremvax can now show its own
-traffic. None of the ideas to reduce it is decided or built yet. [Older
-threads](#older-threads) are built.
+traffic. [Older threads](#older-threads) are built, and since alpha.28 most
+syncs are [short checks](short-check.md) of 8 questions. What this page calls a
+sync is the whole sync now, which runs once a day.
 
 We want Kremvax to be a good guest on other people's relays, and to stay
 one as people follow more groups and keep more posts. This page has what a

@@ -1,8 +1,7 @@
 # Asking relays for less: the plan
 
-Date: 2026-12-31. Status: **ranked, and step 1 is built,** on `main` and not
-released yet. What is built is under [Done](#done). No other step has a
-branch.
+Date: 2026-12-31. Status: **ranked, and steps 1 to 3 are built,** not released
+yet. What is built is under [Done](#done). No other step has a branch.
 
 This page keeps track of every idea for asking relays for less, one line
 each, in the order we would take them.
@@ -49,8 +48,8 @@ is new comes twice ([more](relay-ranking.md#in-short)).
 to [spreading posts](backup-relays.md).
 
 The design of step 2 is [the short check](short-check.md), which has step 3 in
-it too. It was reviewed once more on 2026-12-31, and is being built. Where it
-differs from this page, it says so.
+it too. Where it differs from this page, it says so. It is built, and a sync
+with nothing new went from 42 seconds to 2.1 on one person's relays.
 
 ## Later, when something calls for it
 
@@ -129,6 +128,7 @@ for Nostr proposes one of those additions, a number for each event:
 | Asking again what a relay refused, instead of taking it for an empty answer | alpha.26 |
 | Older threads by number, for new readers | alpha.27 |
 | Step 1: likes and deletion requests tagged with their group | `main`, after alpha.27 |
+| Steps 2 and 3: [the short check](short-check.md), with people in it | Built, after alpha.27 |
 
 ## How we measure
 

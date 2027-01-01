@@ -544,9 +544,48 @@ relays limit filter sizes. Long results come in pages (section 7).
 | Reactions, likes among them | `{"kinds": [7], "#e": ["<post-id>", ...], "since": T}` |
 | Deletion requests | `{"kinds": [5], "#e": ["<post-or-reaction-id>", ...]}` |
 
-Syncing a subscribed group uses the first two filters, then asks for
-reactions to the group's posts, and for deletion requests naming those
-posts or the reactions to them. Then, whatever the user subscribes to,
+These filters are used in two ways. A **short check** asks by name and by key
+what is new, and takes the same few questions however much is stored. A
+**whole sync** asks about each group by the ids of what is stored, which also
+finds what doesn't say which group it belongs to, and what came late.
+
+### 6.1 Short check
+
+Eight filters, all with `since`, for all groups and people together:
+
+| Purpose | Filter |
+|---|---|
+| Replies to the user | `{"kinds": [1111], "#p": ["<user>"]}` |
+| Posts in threads the user started | `{"kinds": [1111], "#P": ["<user>"]}` |
+| Reactions to the user's posts | `{"kinds": [7], "#p": ["<user>"], "#k": ["1111"]}` |
+| Posts and deletion requests | `{"kinds": [1111, 5], "#t": ["comp.lang.lisp", ...]}` |
+| Reactions | `{"kinds": [7], "#t": ["comp.lang.lisp", ...]}` |
+| Threads from clients that write no index tags | `{"kinds": [1111], "#I": ["#comp.lang.lisp", ...]}` |
+| Trust lists, of the user and the people whose lists count | `{"kinds": [30000], "authors": [...], "#d": ["kremvax-trust"]}` |
+| Profiles, of the user, the people they trust, and those they chose not to | `{"kinds": [0], "authors": [...]}` |
+
+Asking by name also brings what the user didn't ask for, such as posts in
+groups below a subscribed one. A client SHOULD keep what a whole sync would
+have brought, and drop the rest:
+
+- a post if its thread is in a subscribed group (section 5.4, so its `t` tags
+  alone don't decide), or if it is to the user;
+- a reaction if what it is to is stored;
+- a deletion request if it names something stored, by the same author.
+
+A new reply may point to a thread that isn't stored. Kremvax then fetches the
+thread with its replies, reactions and deletion requests. And it asks for the
+profiles of people who wrote new posts, and for those and the trust lists of
+people who are newly trusted, each in full the first time.
+
+The `t` tags on reactions and deletion requests are new in Kremvax after
+alpha.27 (section 4.3). So a client MUST make whole syncs too, now and then.
+
+### 6.2 Whole sync
+
+Syncing a subscribed group in full uses the first two filters of the first
+table, then asks for reactions to the group's posts, and for deletion
+requests naming those posts or the reactions to them. Then, whatever the user subscribes to,
 sync asks for replies to the user with the `#p` and `#P` filters, two
 queries per relay however many groups there are, so a reply to a post in
 a group the user only looked into still arrives. Afterwards it fetches
@@ -568,12 +607,16 @@ also bring reactions to the user's notes in other clients: the `k` tag
 that would tell them apart is optional. Reactions to other people's posts
 in those groups are not fetched in this version.
 
-What counts as a reply to the user is where it sits, not only how it
+### 6.3 What counts as a reply to the user
+
+What counts is where a post sits, not only how it
 is tagged: a post by someone else whose parent is the user's, or whose
 thread the user started. Only when the parent is not stored does the
 reply's own `p` tag decide. Anyone can tag anyone, so a client shows
 replies to the user subject to the user's mutes and reading mode, as
 it shows them in the thread.
+
+### 6.4 Scans
 
 Scanning (section 3.3) a prefix such as `comp.lang` uses the "everything
 under" filter for `comp.lang` and the "new threads" filter for the group
@@ -595,7 +638,8 @@ as in section 5.2.
 
 - Every valid event received that Kremvax uses (threads, replies,
   reactions, profiles and deletion requests) is stored locally. Anything
-  else is dropped, and so are the posts a scan leaves out (section 3.3).
+  else is dropped, and so is what a scan (section 3.3) or a short check
+  (section 6.1) leaves out.
   All reading happens from the local store, so reading works offline.
 - A new post is signed when its author finishes writing it, stored locally
   at once (so it appears in the tree immediately), and placed in an outbox.
@@ -618,10 +662,34 @@ as in section 5.2.
     request or the newer version is.
   - This covers what is sent from then on. A relay added later doesn't
     get the user's older posts.
-- For each relay and filter, the client remembers the newest `created_at`
-  it has seen. The next sync asks for events since that time minus 10
-  minutes, because authors set `created_at` themselves and clocks drift.
-  Duplicates are dropped by id.
+- **Most syncs are short checks** (section 6), to all relays at the same time.
+  For each relay and question, the client remembers when it last asked, by its
+  own clock. The next check asks from 10 minutes before that, because authors
+  set `created_at` themselves and clocks drift, and up to 15 minutes from now.
+  - The time moves only when the relay answered in full. A question that a
+    relay refuses is asked from the same time again, and doesn't hold back the
+    others.
+  - A check never looks back further than a day. By then a whole sync is due.
+  - It takes at most the newest 500 items for each question. When there are
+    more, it asks once more for those of the people the user trusts, goes on
+    from the time of this check, and then asks about all groups in full, so
+    that a flood in one can't hide the others.
+  - A time later than now comes from a clock that was wrong, and counts as
+    never.
+- **A whole sync follows when one is due,** for each relay and group by itself:
+  when the relay last answered about the group in full more than a day ago, or
+  never, or before the user subscribed. The same goes for the filters about
+  the user, and for the profiles and trust lists of the people they trust.
+  - What a relay refuses, or doesn't finish, stays due. A client that syncs by
+    itself SHOULD leave the relay alone with that for an hour. Groups it was
+    asked about longest ago go first, so that a strict relay gets through all
+    of them in a few syncs.
+  - Kremvax's graphical client does this every hour until the end of January
+    2027, to see what the checks miss.
+- For each relay and filter of a whole sync, the client remembers the newest
+  `created_at` it has seen. The next whole sync asks for events since that time
+  minus 10 minutes. Duplicates are dropped by id. A post that arrives after
+  that, and is older, is missed.
   - Kremvax keeps one position per relay, group and query: new threads
     (`#I`), replies (`#E`), reactions and deletion requests (`#e`, one
     each). Replies to the user keep one per relay and query (`#p`,
@@ -702,7 +770,8 @@ as in section 5.2.
   stored the same way. Kremvax never replaces an existing key file.
 - The user's profile (kind 0) and trust list (kind 30000, `d` tag
   `kremvax-trust`) are replaceable: publishing one replaces the whole
-  event. Every sync fetches the user's own versions. After a key is
+  event. Every check asks for newer versions of the user's own, and every
+  whole sync fetches them. After a key is
   imported, Kremvax publishes neither until a sync has fetched both from
   at least one relay, and that sync takes on the trust list it finds.
 - Kremvax never publishes the user's follow list (kind 3), mute list
