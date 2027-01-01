@@ -27,7 +27,7 @@ ids, authors, kinds, or the values of one tag.
   called itself ditto-relay 2.5.2.
 - strfry also takes at most 3 tags in a part. khatru's strict setting refuses
   a part with more than 2 tags and more than 4 tags and kinds together.
-  Kremvax's parts have one tag.
+  Kremvax's parts have one tag, and that for likes of your posts has two.
 - Too much is answered in different ways: strfry and khatru refuse the
   whole question, nostream sends a notice, and strfry hangs up on a message
   that is too long.
@@ -42,7 +42,7 @@ ids, authors, kinds, or the values of one tag.
 - **Several parts save nothing on khatru,** which counts each part against
   its limit. Many names in one part count once. Ten parts is the most that
   works everywhere.
-- **Six open questions fit everywhere.** Today's sync, left open, would be
+- **Seven open questions fit everywhere.** Today's sync, left open, would be
   34: too many for ditto-relay (20) and nostream (10).
 - **A question could name 500 posts** where it names 200 today, and no
   more: many relays send at most 500 items back.

@@ -1,6 +1,7 @@
 # Asking relays for less: the ranking
 
-Date: 2026-12-31. Status: an analysis. Nothing here is decided or built.
+Date: 2026-12-31. Status: an analysis. Step 1 is decided, and nothing here
+is built.
 
 [The plan](relay-plan.md) has the order in one table. This page has the
 reasons. [What relays accept in one question](relay-limits.md) has the limits
@@ -24,7 +25,7 @@ A quiet sync pays three costs, and each has its own cure.
 We suggest getting all three with **one small new thing, a short check**, and
 leaving today's sync alone:
 
-- **The short check** asks 6 questions: "anything in my groups, for me, or
+- **The short check** asks 7 questions: "anything in my groups, for me, or
   about the people I trust, since I last asked?" It names groups and people,
   never posts. The graphical client runs it when it starts, every 5 minutes,
   and after a post or a like. `kremvax sync` runs it too.
@@ -35,12 +36,12 @@ leaving today's sync alone:
 | One quiet check, one relay: questions / KB up / KB down | 7 groups, 65 posts | 100 groups, 1,000 posts | 1,000 groups, 10,000 posts |
 |---|---|---|---|
 | Today, measured | 34 / 19.5 / 36 | 404 / 228 / 332 | 4,004 / 2,276 / 3,304 |
-| The short check, measured | 6 / 1.8 / 0.3 | 6 / 9 / 0.3 | 6 / 80 / 0.3 |
-| The same, by branch (step 10), measured | 6 / 1.4 / 0.3 | 6 / 1.4 / 0.3 | 6 / 1.4 / 0.3 |
+| The short check, measured | 7 / 2.0 / 0.3 | 7 / 9 / 0.3 | 7 / 80 / 0.3 |
+| The same, by branch (step 10), measured | 7 / 1.6 / 0.3 | 7 / 1.7 / 0.3 | 7 / 1.7 / 0.3 |
 
-With the graphical client open all day, that is about 0.7 MB and 1,800
+With the graphical client open all day, that is about 0.7 MB and 2,000
 questions for each relay, instead of 16 MB and 9,800. While the whole sync
-runs every hour, in the first weeks, it is about 2 MB and 2,400.
+runs every hour, in the first weeks, it is about 2 MB and 2,700.
 
 Those totals are for 65 stored posts and a quiet day. Two things they leave
 out:
@@ -70,7 +71,7 @@ each group. Looking closer:
 - **Several parts in one question save little.** khatru counts each part
   against its limit, nostream and rnostr take 10 parts, and the answers come
   mixed, so Kremvax can't tell which part a relay cut short
-  ([limits](relay-limits.md)). With 6 questions left, it would save 5 round
+  ([limits](relay-limits.md)). With 7 questions left, it would save 6 round
   trips.
 - **Today's sync is a good safety net.** It finds replies, likes and
   deletions from any client, by id. In a quiet group it also finds a post that
@@ -98,30 +99,31 @@ back and to deletion requests, as posts have them.
   Kremvax in use whose likes only the whole sync finds. With few people and
   about 50 likes so far, waiting is still cheap, and gets dearer.
 - **Work:** small. It is a change to the protocol, so it is the user's call.
-- **To settle:** whether likes carry the names above their group too, as
-  posts do. With them, asking by branch (step 10) finds likes, and someone
-  who follows `comp.lang` also gets the likes in `comp.lang.lisp`.
+- **The names above the group too,** as posts have them. Then asking by branch
+  (step 10) finds likes, and someone who follows `comp.lang` also gets the
+  likes in `comp.lang.lisp`. They can't be added to old likes later.
 - **Instead of:** asking by kind (above), or by the authors of stored posts,
   which needs no new tags but grows by 67 bytes a person (1.5 KB for 20
   people, measured).
 
 ### 2. A short check between whole syncs
 
-Six questions, each with one part, all from the time this relay last
+Seven questions, each with one part, all from the time this relay last
 answered in full, less 10 minutes:
 
 ```text
-{"kinds":[1111,5], "#t":[group names]}      posts and deletions
-{"kinds":[7],      "#t":[group names]}      likes, with today's flood limit
-{"kinds":[1111],   "#I":[group ids]}        threads from other clients
-{"kinds":[1111],   "#p":[me]}               replies to you
-{"kinds":[1111],   "#P":[me]}               posts in your threads
-{"kinds":[0,30000],"authors":[people]}      step 3
+{"kinds":[1111,5], "#t":[group names]}        posts and deletions
+{"kinds":[7],      "#t":[group names]}        likes, with today's flood limit
+{"kinds":[1111],   "#I":[group ids]}          threads from other clients
+{"kinds":[1111],   "#p":[me]}                 replies to you
+{"kinds":[1111],   "#P":[me]}                 posts in your threads
+{"kinds":[7],      "#p":[me], "#k":["1111"]}  likes of your posts
+{"kinds":[0,30000],"authors":[people]}        step 3
 ```
 
 - **Saves:** the table above. Time for each relay goes from 4 to 10 seconds
   to 1 or 2 (0.12 to 0.25 seconds a question, measured). Two relays take 14
-  seconds today, 1 of them to connect, and would take about 3.
+  seconds today, 1 of them to connect, and would take 3 to 4.
 - **Towards the goal:** stored posts no longer matter at all. Groups cost 78
   bytes each, in three lists of names, and no more questions.
 - **When the whole sync runs:** when the last one is more than a day old, also
@@ -139,10 +141,10 @@ answered in full, less 10 minutes:
     not a whole sync of every group.
 - **Could miss, until the next whole sync:**
   - likes and deletions without group tags: from older versions and other
-    clients;
+    clients. Not likes of your own posts ([below](#likes-of-your-posts));
   - replies from other clients that name the thread but not the group. None
     seen so far;
-  - likes of your posts in groups you don't follow;
+  - a like of your post taken back, in a group you don't follow;
   - a post that reaches a relay more than 10 minutes late
     ([below](#late-posts));
   - anything, if this computer's clock is more than 10 minutes fast.
@@ -160,12 +162,35 @@ answered in full, less 10 minutes:
   library's stay as they are if its `sync()` goes on being a whole sync, and
   a new call applies the rule. The command line's then ask for a whole one
   where they sync twice.
-- **Needs:** step 1, or likes come only with the whole sync.
+- **Needs:** step 1, or likes of other people's posts come only with the
+  whole sync.
 - **Makes unnecessary:** the combined question, likes only when a thread is
   opened, waiting longer while nothing happens, and sending without a whole
   sync: a post or a like is then followed by a short check.
-- **Makes possible:** staying connected. Its 6 questions can be left open on
+- **Makes possible:** staying connected. Its 7 questions can be left open on
   every relay; today's 34 can't ([limits](relay-limits.md)).
+
+#### Likes of your posts
+
+The likes people care about most are those of their own posts. A like names
+the author of the post already, in its `p` tag, so the last question but one
+finds them by your key. It doesn't need step 1:
+
+- **No wait for the whole sync,** also for likes by people on older versions
+  of Kremvax, and in groups you don't follow. Only a like sent long after it
+  was made is late, as [posts are](#late-posts).
+- **Cheap:** 219 bytes up and 43 down when there is nothing new, with 64
+  posts or 10,000. It found the same likes as asking by the ids of the posts
+  (measured on a local relay).
+- **Why `"#k": ["1111"]`:** without it, every reaction to your notes in other
+  clients comes along ([Likes](../likes.md)). A like by a client that leaves
+  `k` out waits for the whole sync. All 53 likes that one person's Kremvax
+  holds have both tags.
+- **Not instead of the question by group:** that one is for the hearts on
+  everyone else's posts.
+
+Amethyst finds likes of your posts by `#p` too
+([what other clients do](relay-limits.md#what-other-clients-do)).
 
 #### Late posts
 
@@ -275,15 +300,17 @@ It doesn't depend on the other steps. Three ideas for how, none measured:
 | 6 | Negentropy for the whole sync | With spreading posts | "Do we have the same?" for about 1 KB. `relay.ditto.pub` offers it, `relay.primal.net` has it off. It is the right tool for posts that arrive late |
 | 7 | Whole sync: all groups in one question of each kind, and reading the store once | Someone follows over 20 groups, or holds thousands of posts | 28 of today's 34 questions become 4, and 400 of 404 become 14 (measured). Kremvax's own work no longer grows with groups. It needs one date for all groups, which gives up the wide look back, so it comes after step 6. Until then, from 24 groups on, a strict relay refuses part of each whole sync, as today |
 | 8 | Staying connected | Posts should arrive in seconds | Leaves the short check's questions open. Also saves connecting 288 times a day. Graphical client only |
-| 9 | Not holding questions back | Any time | Time only: 40 ms a question on a local relay. Matters less with 6 questions |
-| 10 | Asking by branch | Hundreds of groups | 80 KB up becomes 1.4 (measured). Posts of groups you don't follow come along. It also needs `"#K": ["#"]` in place of the list of group ids, which alone keeps it at 28 KB (measured). That brings the threads of every hashtag group: few on the relays we surveyed, but `relay.ditto.pub` holds 2,500, so [count first](#what-only-a-real-relay-can-tell) |
+| 9 | Not holding questions back | Any time | Time only: 40 ms a question on a local relay. Matters less with 7 questions |
+| 10 | Asking by branch | Hundreds of groups | 80 KB up becomes 1.7 (measured). Posts of groups you don't follow come along. It also needs `"#K": ["#"]` in place of the list of group ids, which alone keeps it at 28 KB (measured). That brings the threads of every hashtag group: few on the relays we surveyed, but `relay.ditto.pub` holds 2,500, so [count first](#what-only-a-real-relay-can-tell) |
 | 11 | Showing traffic in the graphical client | Any time | Saves nothing. `kremvax traffic` already counts the graphical client |
 
 ## The decisions that are the user's
 
 1. **Tag likes and deletion requests with their group, from the next version
-   on?** We recommend yes, now, before anything else is built. It is small,
-   harmless to others, and the only step where waiting costs something.
+   on?** Decided on 2026-12-31: yes, with the names above the group. What is
+   left to decide is whether step 1 is released by itself, before step 2 is
+   built. We recommend yes: it is small, harmless to others, and the only step
+   where waiting costs something.
 2. **How late may things be that only the whole sync finds?** That is: how
    often it runs by itself. We recommend when the last one is more than a day
    old, and when you ask. For the first weeks, more than an hour old: people

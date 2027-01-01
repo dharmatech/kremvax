@@ -1,7 +1,7 @@
 # Asking relays for less: the plan
 
-Date: 2026-12-31. Status: **ranked, and nothing of it decided or built.**
-Only what is under [Done](#done) is built. None of the rest has a branch.
+Date: 2026-12-31. Status: **ranked, and step 1 is decided.** Only what is
+under [Done](#done) is built. None of the rest has a branch.
 
 This page keeps track of every idea for asking relays for less, one line
 each, in the order we would take them.
@@ -32,19 +32,21 @@ negentropy (step 6).
 | | Step | What it gets us | Work |
 |---|---|---|---|
 | 1 | **Tag likes and deletion requests with their group** | Step 2 can ask for them by the group's name. It helps only with what is sent from then on, so it goes first | Small. Changes [the protocol](../spec.md) |
-| 2 | **A short check between whole syncs:** "anything in my groups since I last asked?", by name, every 5 minutes. Today's sync stays as the **whole sync,** and runs about once a day | 6 questions, 2 KB up, 0.3 KB down, and the same with 10,000 posts. With 1,000 groups: 6 questions, 80 KB up | Medium |
+| 2 | **A short check between whole syncs:** "anything in my groups since I last asked?", by name, every 5 minutes. Today's sync stays as the **whole sync,** and runs about once a day | 7 questions, 2 KB up, 0.3 KB down, and the same with 10,000 posts. With 1,000 groups: 7 questions, 80 KB up. Likes of your own posts are [asked for by your key](relay-ranking.md#likes-of-your-posts), so they don't wait for the whole sync | Medium |
 | 3 | **People: only what changed** since the last check, and someone new whole, once | 2.4 KB down for each person trusted: 2.4 MB with 1,000 | Small, inside step 2 |
 
-With these three, a day of the graphical client is about 0.7 MB and 1,800
+With these three, a day of the graphical client is about 0.7 MB and 2,000
 questions for each relay, instead of 16 MB and 9,800 (estimate, for 65
-stored posts). Two relays would take about 3 seconds to check, instead of
-14.
+stored posts). Two relays would take 3 to 4 seconds to check, instead
+of 14.
 
 What they don't save: the whole sync still grows with stored posts, and what
 is new comes twice ([more](relay-ranking.md#in-short)).
 
 **After step 3 we stop,** watch `kremvax traffic` for some days, and go back
 to [spreading posts](backup-relays.md).
+
+Before step 2 is built, its design is reviewed once more.
 
 ## Later, when something calls for it
 
@@ -56,7 +58,7 @@ to [spreading posts](backup-relays.md).
 | 7 | **Whole sync: all groups in one question of each kind,** and reading the store once | Someone follows over 20 groups, or holds thousands of posts | 28 of 34 questions become 4. Kremvax's own work stops growing with groups: 43 seconds today, with 100 groups and 10,000 posts |
 | 8 | **Staying connected,** with the short check's questions left open | Posts should arrive in seconds | No connecting 288 times a day. Graphical client only |
 | 9 | **Not holding questions back** (Nagle's algorithm) | Any time | Time only: 40 ms a question on a local relay |
-| 10 | **Asking by branch** when many groups are followed | Hundreds of groups | 80 KB up becomes 1.4. Posts of groups you don't follow come along, and the threads of every hashtag group: a count on Ditto first |
+| 10 | **Asking by branch** when many groups are followed | Hundreds of groups | 80 KB up becomes 1.7. Posts of groups you don't follow come along, and the threads of every hashtag group: a count on Ditto first |
 | 11 | **Showing traffic in the graphical client** | Any time | Nothing itself. [Described](relay-traffic.md#showing-it-in-the-graphical-client) |
 
 ## Not needed, if the first three are done
@@ -76,20 +78,26 @@ Most of these were the gaps in the combined question. Now they arrive with
 the next whole sync: late, and not never.
 
 1. **Likes and deletions without group tags:** from older versions of
-   Kremvax and from other clients.
+   Kremvax and from other clients. Not likes of your own posts, unless they
+   don't say what kind of post they are for.
 2. **Replies from other clients** that name their thread and not their
    group. None seen so far.
-3. **Likes of your posts** in groups you don't follow.
+3. **Likes of your posts that were taken back,** in groups you don't follow.
 4. **Posts that reach a relay more than 10 minutes late,** such as one
    written offline, or sent from the command line at the next sync. With the
    graphical client open, they show up to a day late. In a busy group, one
    that is later still can be missed for good, as it can today
    ([more, and what could help](relay-ranking.md#late-posts)).
 
+## Decided
+
+- **Likes and deletion requests are tagged with their group,** from the next
+  version on, and with the names above it, as posts are (2026-12-31).
+
 ## For the user to decide
 
-1. Tag likes and deletion requests with their group, from the next version
-   on? Recommended: yes, first.
+1. Release step 1 by itself, before step 2 is built? Recommended: yes. The
+   more people have it by then, the fewer likes come late.
 2. How often the whole sync runs by itself. Recommended: when the last one
    is more than a day old, and for the first weeks more than an hour. The
    same for the graphical client, when it starts too, and for `kremvax
