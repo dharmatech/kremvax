@@ -1,68 +1,94 @@
 # Asking relays for less: the plan
 
-Date: 2026-12-31. Status: a list of candidates, **not ranked yet**. Only
-what is under [Done](#done) is built. None of the rest has a branch.
+Date: 2026-12-31. Status: **ranked, and nothing of it decided or built.**
+Only what is under [Done](#done) is built. None of the rest has a branch.
 
 This page keeps track of every idea for asking relays for less, one line
-each. [What Kremvax asks of relays](relay-traffic.md) explains them, and
-[what we measured](relay-traffic-measured.md) has the numbers.
+each, in the order we would take them.
 
-"New" marks an idea that isn't on those pages yet, or only in passing.
-Numbers are for one relay and one quiet sync, unless the line says
-otherwise. "Today" is a real sync on 2026-12-31, with 7 groups: 34
-questions, 19.5 KB up, about 35 KB down.
+- [The ranking](relay-ranking.md): the reasons for the order, and what each
+  step saves
+- [What relays accept in one question](relay-limits.md), and what other
+  clients do
+- [What Kremvax asks of relays](relay-traffic.md), and
+  [what we measured](relay-traffic-measured.md)
 
-## Making a quiet sync cheaper
+Numbers are for one relay and one quiet sync, with nothing new. "Today" is
+a real sync on 2026-12-31, with 7 groups and 65 posts: 34 questions, 19.5 KB
+up, about 36 KB down. The graphical client makes 288 a day.
 
-| Candidate | What it saves | What it needs first | Status |
+## The goal
+
+When nothing is new, a sync costs about the same with 7 groups or 1,000,
+and with 60 stored posts or 10,000.
+
+## First
+
+| | Step | What it gets us | Work |
 |---|---|---|---|
-| **One combined question** for all groups | 28 of today's 34 questions are 4 for each group. They become one, and the ids of stored posts no longer go up | An answer to [three gaps](#gaps-in-the-combined-question), and how large a question relays take | Brief written, not started |
-| **Likes only when a thread is opened** | Part of the 13.9 KB up that likes and deletions take today | How likes of your own posts still arrive, and what you see offline | New |
-| **Asking less about people** you trust | Most of 2.4 KB down for each person: 2.4 MB with 1,000 | A choice: ask less often, or only for what changed since a date | New |
-| **Asking by hierarchy** when many groups are followed | Names a branch instead of every group in it. Browse finds what is new in 1,000 groups with 10 questions | The combined question, and how much comes along that we don't want | Not started |
-| **Tagging likes and deletions with their group** | One short question could bring posts, likes and deletions | A change to [the protocol](../spec.md). Helps only with what is sent from then on | Not started |
+| 1 | **Tag likes and deletion requests with their group** | Step 2 can ask for them by the group's name. It helps only with what is sent from then on, so it goes first | Small. Changes [the protocol](../spec.md) |
+| 2 | **A short check between whole syncs:** "anything in my groups since I last asked?", by name, every 5 minutes. Today's sync stays, and runs about once a day | 6 questions, 2 KB up, 0.3 KB down, and the same with 10,000 posts. With 1,000 groups: 6 questions, 54 KB up | Medium |
+| 3 | **People: only what changed** since the last check | 2.4 KB down for each person trusted: 2.4 MB with 1,000 | Small, inside step 2 |
 
-## Syncing less often
+With these three, a day of the graphical client is about 0.8 MB and 1,800
+questions for each relay, instead of 16 MB and 9,800 (estimate).
 
-| Candidate | What it saves | What it needs first | Status |
+**Then we stop,** watch `kremvax traffic` for some days, and go back to
+[spreading posts](backup-relays.md).
+
+## Later, when something calls for it
+
+| | Step | When | What it gets us |
 |---|---|---|---|
-| **Staying connected,** with the question left open | The 12 syncs an hour. Posts arrive in seconds | The combined question. Graphical client only | Not started |
-| **Waiting longer** while nothing happens | Some of the 12 syncs an hour. New posts show up later | How many syncs are quiet: `kremvax traffic --daily` | New, not discussed |
-| **Sending without a whole sync** | A whole sync each time you post, like, or change whom you trust | Nothing | New, not discussed |
+| 4 | **Remembering which relay has which post** | With spreading posts | "Which relays have my posts?" without asking: 87 KB for 64 posts today |
+| 5 | **Negentropy for the whole sync** | With spreading posts | "Do we have the same?" for about 1 KB, where a relay offers it. Finds posts that arrived late |
+| 6 | **Whole sync: all groups in one question of each kind,** and reading the store once | Someone follows over 20 groups, or holds thousands of posts | 28 of 34 questions become 4. Kremvax's own work stops growing with groups: 43 seconds today, with 100 groups and 10,000 posts |
+| 7 | **Staying connected,** with the short check's questions left open | Posts should arrive in seconds | No connecting 288 times a day. Graphical client only |
+| 8 | **Not holding questions back** (Nagle's algorithm) | Any time | Time only: 40 ms a question on a local relay |
+| 9 | **Asking by branch** when many groups are followed | Hundreds of groups | 54 KB up becomes 1. Posts of groups you don't follow come along |
+| 10 | **Showing traffic in the graphical client** | Any time | Nothing itself. [Described](relay-traffic.md#showing-it-in-the-graphical-client) |
+| 11 | **A cheaper first scan in Browse** | Any time | Much of 10 MB, once for each relay. No idea yet for how |
 
-## Checking that nothing is missing
+## Not needed, if the first three are done
 
-| Candidate | What it saves | What it needs first | Status |
-|---|---|---|---|
-| **Negentropy now and then** | No traffic. Finds missed posts for about 1 KB | A relay that offers it. Primal's doesn't | Not started |
-| **Remembering which relay has which post** | Asking a relay for it: 87 KB for 64 posts | Nothing | Not started |
+| Idea | Why not |
+|---|---|
+| **One combined question,** of several parts | What saves is asking by name, not combining. khatru counts each part, and answers come mixed |
+| **Likes and deletions by kind** (`"#k": ["1111"]`) | Brings those of all of Nostr: 10 to 20 in a quiet check, by our estimate |
+| **Likes only when a thread is opened** | With step 1 they come by name. Reading would no longer work offline |
+| **Waiting longer** while nothing happens | A quiet check is 2 KB |
+| **Sending without a whole sync** | Comes with step 2: a post or a like is followed by a short check |
+| **Asking about groups in turns** | One question can name 2,000 groups |
 
-## Kremvax itself
+## What the short check leaves to the whole sync
 
-| Candidate | What it saves | What it needs first | Status |
-|---|---|---|---|
-| **Reading the store once,** not once for each group | No traffic, but Kremvax's own work: 43 seconds with 100 groups and 10,000 posts | Nothing, but it is the same code as the combined question | New |
-| **Showing traffic in the graphical client** | Nothing itself. People can see what they use | Nothing | [Described](relay-traffic.md#showing-it-in-the-graphical-client), not started |
-| **A cheaper first scan in Browse** | Much of 10 MB, once for each relay, with 10,000 posts there. They come whole, only to be counted | An idea for how | New, not discussed |
+These were the gaps in the combined question. Now they arrive late instead
+of never: with the next whole sync.
+
+1. **Likes and deletions without group tags:** from older versions of
+   Kremvax and from other clients.
+2. **Replies from other clients** that name their thread and not their
+   group. None seen so far.
+3. **Likes of your posts** in groups you don't follow.
+4. **Posts that reach a relay more than 10 minutes late.**
+
+## For the user to decide
+
+1. Tag likes and deletion requests with their group, from the next version
+   on? Recommended: yes, first.
+2. How often the whole sync runs by itself. Recommended: once a day, and
+   once an hour for the first weeks.
+3. Stop after step 3 and go back to spreading posts? Recommended: yes.
+
+[More on each](relay-ranking.md#the-decisions-that-are-the-users).
 
 ## Further out
 
 [A relay for Kremvax](relay-traffic.md#further-out-our-own-conventions-and-our-own-relay),
 first with ordinary software, then with our own additions between client and
-relay. We first want to go as far as we can with Nostr as it is.
-
-## Gaps in the combined question
-
-The first sketch asks for likes and deletions by `"#k": ["1111"]`, and for
-replies by their group. It would miss:
-
-1. **Likes taken back.** They are deletion requests with `k` = `7`, not
-   `1111`, and asking for `7` brings those of all of Nostr.
-2. **Replies from other clients** that don't name their group. Today they
-   are found by the id of their thread.
-3. **Likes without a `k` tag,** which is optional. In one person's store all
-   likes of Kremvax posts had it, but only 1,557 of 2,496 reactions of all
-   kinds did ([Likes](../likes.md)).
+relay. We first want to go as far as we can with Nostr as it is. A draft
+for Nostr proposes one of those additions, a number for each event:
+[drafts worth watching](relay-limits.md#drafts-worth-watching).
 
 ## Done
 
@@ -71,11 +97,6 @@ replies by their group. It would miss:
 | Traffic statistics: `kremvax sync --traffic`, `kremvax traffic` | alpha.27 |
 | Asking again what a relay refused, instead of taking it for an empty answer | alpha.26 |
 | Older threads by number, for new readers | alpha.27 |
-
-## Turned down
-
-- **Asking about groups in turns,** a few at each sync. One question can
-  name hundreds of groups.
 
 ## How we measure
 
