@@ -3,10 +3,43 @@
 Date: 2026-12-30, on relays on one computer. The numbers behind
 [What Kremvax asks of relays](relay-traffic.md), which has what they mean.
 
+## The short check
+
+Measured on 2026-12-31. Since alpha.28, a quiet sync is a [short
+check](short-check.md): **8 questions in every case,** and the same data
+with 64 stored posts or 10,000.
+
+| A quiet sync, one relay | Before: questions, KB up, KB down | Now |
+|---|---|---|
+| 7 groups, 64 posts | 32, 16, 24 | 8, 2.1, 0.3 |
+| 7 groups, 10,000 posts | 143, 1,651, 49 | 8, 2.1, 0.3 |
+| 100 groups, 1,000 posts | 404, 228, 338 | 8, 9.4, 0.3 |
+| 1,000 groups, 10,000 posts | 4,004, 2,276, 3,365 | 8, 79.8, 0.3 |
+| 7 groups, 10 people trusted | 37, 172, 61 | 8, 4.1, 1.5 |
+| 7 groups, 1,000 people trusted | 54, 440, 2,424 | 18, 138, 0.8 |
+
+Kremvax's own work in those is less than a second, also with 1,000 groups and
+10,000 posts, where it took 9 minutes.
+
+**The whole sync,** once a day, asks what every sync asked before, and the 8
+questions more. Each of these finds the same new items as before:
+
+| What (3,000 posts, 7 groups) | Before: questions, KB down | Now | New items |
+|---|---|---|---|
+| The first sync | 90, 5,011 | 98, 5,011 | 4,020 |
+| After 1 day away | 61, 224 | 71, 429 | 141 |
+| After 7 days | 73, 1,433 | 83, 1,638 | 1,105 |
+| After 20 days | 90, 4,041 | 101, 4,320 | 3,196 |
+
+After a day or more, what the last day brought comes twice: once by name, and
+once with the group.
+
+The rest of this page is from before.
+
 ## A quiet sync
 
-One quiet sync, with nothing new, and one relay. The graphical client makes
-12 an hour.
+One quiet sync, with nothing new, and one relay. The graphical client made
+12 an hour. Now this is the whole sync, once a day.
 
 **Questions**
 
@@ -105,7 +138,8 @@ It grows with what is new.
   what a day of them did.
 - `tools/measure-sync.py` measured everything on this page. It starts a
   khatru relay, fills it, and syncs a throwaway identity. `--all` takes two
-  minutes, `--largest` ten, and `--check` counts everything twice.
+  minutes, `--largest` five, and `--check` counts everything twice. `--whole`
+  adds a whole sync with nothing new.
 - `tools/relay-proxy.py` is the second count, from outside. It agreed on
   every question, item and byte.
 - `tools/measure-traffic.py` counts what whole programs send and receive,

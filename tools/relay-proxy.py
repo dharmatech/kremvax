@@ -19,6 +19,7 @@ import collections
 import json
 import signal
 import sys
+import time
 
 TAGS = {"#I": "new threads", "#E": "new replies", "#p": "replies to me",
         "#P": "posts in my threads", "#t": "under a name", "#K": "every group"}
@@ -52,7 +53,13 @@ def frames(buffer, part, take):
 
 
 def what(question):
-    """Which kind of question a filter is."""
+    """Which kind of question a filter is.
+
+    Those of a short check have the same kinds and tags as others. But they
+    alone ask both from a time on and up to one that is ahead of now.
+    """
+    if "since" in question and question.get("until", 0) > time.time():
+        return "short check"
     kind = question.get("kinds", [None])[0]
     if kind in KINDS:
         return KINDS[kind]

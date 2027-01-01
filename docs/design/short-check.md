@@ -65,10 +65,10 @@ seconds and 105 questions. It would take 24 questions and **2 to 4 seconds
 | 7 groups, 5 people | 2.5 | 0.3 |
 | 100 groups, 5 people | 9.8 | 0.3 |
 | 1,000 groups, 5 people | 80 | 0.3 |
-| 7 groups, 1,000 people: 16 questions | 137 | 0.7 |
+| 7 groups, 1,000 people: 18 questions | 138 | 0.8 |
 
-Sizes are worked out from the text of the questions. For seven questions that
-gives what we measured before.
+Measured since, but for 5 people, where it is worked out from the text of the
+questions ([all of it](relay-traffic-measured.md#the-short-check)).
 
 ## 1. When something is asked about in full
 
@@ -193,6 +193,8 @@ whole sync would have brought:
   threads](relay-traffic.md#older-threads). It counts as asked about only if
   the relay answered all of that. Otherwise the next whole sync asks from the
   thread's own date. Without this care, older replies could be lost for good.
+  Where the whole group is due anyway, as after some days away, only the
+  thread itself is fetched, and the rest comes with its group.
 
 Posts are stored before likes, and likes before deletion requests, from all
 relays together. So it doesn't matter which relay has which.
@@ -346,9 +348,10 @@ question, one that says "slow down", one that hangs up after a few items, and
 three relays that each have a part.
 
 **Before and after,** with `tools/measure-sync.py`: 7, 100 and 1,000 groups,
-and 64, 1,000 and 10,000 posts. We expect 8 questions in every case, and the
-same bytes for any number of posts. `relay-proxy.py` has to learn the new
-questions, and `--check` compares their totals.
+and 64, 1,000 and 10,000 posts. It is 8 questions in every case, and the same
+bytes for any number of posts ([measured on
+2026-12-31](relay-traffic-measured.md#the-short-check)). `relay-proxy.py` knows
+the new questions, and `--check` compares the totals.
 
 **On real relays,** you run `kremvax sync --verbose` before and after.
 

@@ -3,19 +3,22 @@
 
 usage: measure-sync.py [--groups N] [--posts N] [--people N] [--trusted N]
                        [--trust N] [--away DAYS] [--age DAYS] [--scan]
-                       [--check] [--fast]
+                       [--whole] [--check] [--fast]
        measure-sync.py --all [--jobs N] | --largest
 
 It starts a khatru relay on this computer, fills it with made-up posts, makes
 a throwaway identity that follows every group, and prints what
 `kremvax sync --traffic` counts for its first sync and for a quiet one, with
-nothing new. Everything is in a temporary folder, deleted at the end.
+nothing new, which is a short check. Everything is in a temporary folder,
+deleted at the end.
 
   --trusted N   the identity trusts N people
   --trust N     and each of them trusts N others (10)
   --away DAYS   also a sync after so many days without one
   --age DAYS    the newest post is so many days old. They span 25 days
   --scan        also `browse --scan`, by an identity new to the relay, twice
+  --whole       also a quiet sync that asks about everything in full, as each
+                one did up to alpha.27, and one does each day since
   --check       count it a second time from outside, with relay-proxy.py, and
                 stop if the two differ
   --fast        don't let the system hold small messages back (TCP_NODELAY).
@@ -42,6 +45,7 @@ import os
 import pathlib
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -69,6 +73,7 @@ int connect(int fd, const struct sockaddr *a, socklen_t n) {
 
 # relay-proxy.py's names for the questions, and Kremvax's.
 NAMES = {
+    "short check": "short_check",
     "new threads": "threads",
     "new replies": "replies",
     "likes": "likes",
@@ -155,6 +160,16 @@ class Case:
         relays = self.kremvax(home, "relays")["relays"]
         assert [r.rstrip("/") for r in relays] == [url], relays
 
+    def days_pass(self, home, days):
+        """As if it were so many days later for what was asked when: the posts
+        of these days have their own dates, and the clock is what it is."""
+        state = sqlite3.connect(next((self.dir / home).rglob("state.db")))
+        back = days * 24 * 60 * 60
+        with state:
+            state.execute("UPDATE asked SET at = at - ?, tried = tried - ?", (back, back))
+            state.execute("UPDATE subscriptions SET subscribed_at = subscribed_at - ?", (back,))
+        state.close()
+
     def counted(self, home, *args):
         """Run a command with --traffic, and with --check count along."""
         proxy = None
@@ -228,15 +243,18 @@ def measure(o):
             yield "first sync", case.counted("reader", "sync")
             if o.away:
                 case.fill("--after", o.away)
+                case.days_pass("reader", o.away)
                 yield f"sync after {o.away} days", case.counted("reader", "sync")
             yield "quiet sync", case.counted("reader", "sync")
+            if o.whole:
+                yield "quiet whole sync", case.counted("reader", "sync", "--whole")
         finally:
             case.close()
 
 
 def options(**changes):
     o = dict(groups=7, posts=1000, people=20, trusted=0, trust=10, away=0, age=0,
-             scan=False, sync=True, check=False, fast=False)
+             scan=False, sync=True, whole=False, check=False, fast=False)
     o.update(changes)
     o["people"] = max(o["people"], o["trusted"])
     return argparse.Namespace(**o)
@@ -271,7 +289,7 @@ def run_all(cases, jobs):
         started = time.time()
         rows = []
         for what, traffic in measure(o):
-            case = {k: v for k, v in vars(o).items() if k not in ("check", "sync")}
+            case = {k: v for k, v in vars(o).items() if k not in ("check", "sync", "whole")}
             rows.append({"what": what, **case, **traffic})
         return rows, time.time() - started
 
@@ -301,7 +319,7 @@ def main():
     for name, value in [("groups", 7), ("posts", 1000), ("people", 20), ("trusted", 0),
                         ("trust", 10), ("away", 0), ("age", 0), ("jobs", 4)]:
         parser.add_argument(f"--{name}", type=int, default=value)
-    for name in ("scan", "check", "fast", "all", "largest"):
+    for name in ("scan", "whole", "check", "fast", "all", "largest"):
         parser.add_argument(f"--{name}", action="store_true")
     args = vars(parser.parse_args())
     jobs, every, largest = (args.pop(name) for name in ("jobs", "all", "largest"))
