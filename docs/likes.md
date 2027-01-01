@@ -74,8 +74,9 @@ profile are only counted.
 query for deletion requests now names the likes too, which is how
 someone else's change of mind arrives.
 
-- Sync doesn't ask by the group's name yet. The index tags are there so that
-  it can: [the plan](design/relay-plan.md), step 2.
+- That is the whole sync, which runs once a day. Since alpha.28, the [short
+  check](design/short-check.md) before it asks for likes by the group's name,
+  which is what the index tags are for.
 - The limit of 2,000 is for each such query on each relay. When there
   are more, the newest are kept, the position moves to the time of the
   sync, so the flood isn't fetched again, and the same query is sent with

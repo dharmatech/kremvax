@@ -1,7 +1,7 @@
 # Asking relays for less: the plan
 
-Date: 2026-12-31. Status: **ranked, and steps 1 to 3 are built,** not released
-yet. What is built is under [Done](#done). No other step has a branch.
+Date: 2026-12-31. Status: **ranked, and steps 1 to 3 are in alpha.28.** What is
+built is under [Done](#done). No other step has a branch.
 
 This page keeps track of every idea for asking relays for less, one line
 each, in the order we would take them.
@@ -105,12 +105,10 @@ the next whole sync: late, and not never.
 
 ## For the user to decide
 
-1. Release step 1 by itself, before step 2 is built? Recommended: yes. The
-   more people have it by then, the fewer likes come late.
-2. Stop there and go back to spreading posts? Recommended: yes, after step
-   3, and step 4 before we invite many people, or read from more relays.
+Stop after step 3, and go back to spreading posts? Recommended: yes, and step
+4 before we invite many people, or read from more relays.
 
-[More on each](relay-ranking.md#the-decisions-that-are-the-users).
+[More on it](relay-ranking.md#the-decisions-that-are-the-users).
 
 ## Further out
 
@@ -127,8 +125,8 @@ for Nostr proposes one of those additions, a number for each event:
 | Traffic statistics: `kremvax sync --traffic`, `kremvax traffic` | alpha.27 |
 | Asking again what a relay refused, instead of taking it for an empty answer | alpha.26 |
 | Older threads by number, for new readers | alpha.27 |
-| Step 1: likes and deletion requests tagged with their group | `main`, after alpha.27 |
-| Steps 2 and 3: [the short check](short-check.md), with people in it | Built, after alpha.27 |
+| Step 1: likes and deletion requests tagged with their group | alpha.28 |
+| Steps 2 and 3: [the short check](short-check.md), with people in it | alpha.28 |
 
 ## How we measure
 

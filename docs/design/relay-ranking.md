@@ -1,7 +1,7 @@
 # Asking relays for less: the ranking
 
-Date: 2026-12-31. Status: an analysis. Step 1 is built since, and
-nothing else here is.
+Date: 2026-12-31. Status: an analysis, from before anything here was built.
+Steps 1 to 3 are in alpha.28.
 
 [The plan](relay-plan.md) has the order in one table. This page has the
 reasons. [What relays accept in one question](relay-limits.md) has the limits
@@ -9,8 +9,8 @@ and what other clients do.
 
 Numbers are for one relay and one quiet sync. Those marked "measured" come
 from relays on this computer, or from one person's `kremvax traffic`. The
-rest are estimates built from them. The short check isn't built: a script
-asked its questions.
+rest are estimates built from them. The short check wasn't built yet: a
+script asked its questions.
 
 ## In short
 
