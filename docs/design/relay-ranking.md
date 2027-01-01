@@ -1,7 +1,7 @@
 # Asking relays for less: the ranking
 
-Date: 2026-12-31. Status: an analysis. Step 1 is built on a branch since,
-and nothing else here is.
+Date: 2026-12-31. Status: an analysis. Step 1 is built since, and
+nothing else here is.
 
 [The plan](relay-plan.md) has the order in one table. This page has the
 reasons. [What relays accept in one question](relay-limits.md) has the limits
