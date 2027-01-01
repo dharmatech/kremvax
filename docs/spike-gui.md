@@ -19,7 +19,7 @@ The same screen in both frameworks, from the same data:
   `egui_commonmark`.
 - `spikes/gui-gpui`: the thread rendered with GPUI Kit 0.13 (upstream
   GPUI) and its `TextView` Markdown component.
-- `spikes/capture-x11.py`: captures one window to a PNG, because GPUI can't
+- `tools/capture-x11.py`: captures one window to a PNG, because GPUI can't
   capture its own window on Linux.
 
 Both screens show the group path, the subject and post counts, then the
@@ -41,7 +41,7 @@ cargo +1.100.1 run --release -p gui-gpui -- --bench
 ### Rendering
 
 Screenshots were taken at 2× scale. egui captured its own window; GPUI Kit
-was captured through XWayland with `spikes/capture-x11.py`.
+was captured through XWayland with `tools/capture-x11.py`.
 
 Both rendered the whole screen correctly, checked in screenshots: nesting
 ten levels deep with guide lines, collapsed branches ("▸ 30", "51 shown"),
@@ -158,7 +158,7 @@ cd ../..
 # GPUI Kit (needs libxkbcommon-x11-dev)
 cargo run --release -p gui-gpui -- --bench
 env -u WAYLAND_DISPLAY GPUI_X11_SCALE_FACTOR=2 cargo run -p gui-gpui &
-python3 spikes/capture-x11.py "Kremvax spike (GPUI" gpui.png
+python3 tools/capture-x11.py "Kremvax spike (GPUI" gpui.png
 ```
 
 The repo now pins Rust 1.100.1 in `rust-toolchain.toml`. `gui-gpui` is

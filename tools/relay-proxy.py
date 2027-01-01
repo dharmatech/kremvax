@@ -10,7 +10,7 @@ With --json, it prints exact numbers for a program, such as measure-sync.py.
 
     cargo run -p kremvax-client --example local-relay -- 7777
     cargo run -p kremvax-relays --example fill-relay -- ws://127.0.0.1:7777 1000
-    spikes/relay-proxy.py 7778 7777
+    tools/relay-proxy.py 7778 7777
     kremvax --home /tmp/k init --relay ws://127.0.0.1:7778
 """
 

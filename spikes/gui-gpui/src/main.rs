@@ -9,7 +9,7 @@
 //! KREMVAX_DEBUG=1 prints the scroll position each bench frame.
 //!
 //! GPUI cannot capture its own window on Linux, so screenshots are taken from
-//! outside (see spikes/capture-x11.py).
+//! outside (see tools/capture-x11.py).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

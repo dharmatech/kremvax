@@ -276,7 +276,7 @@ has a line for each relay after a sync:
 2. **What a question costs on Primal and Ditto:** time for each, from
    `kremvax sync --traffic`, and how many they take before they refuse.
 3. **What connecting costs:** bytes and time for each connection, from
-   `spikes/measure-traffic.py` beside our own count. It is what staying
+   `tools/measure-traffic.py` beside our own count. It is what staying
    connected saves.
 4. **How large a combined question may be:** the most parts, names and bytes
    that relays accept in one.
@@ -287,5 +287,5 @@ has a line for each relay after a sync:
    look, which is all of the download of a quiet sync.
 7. **What people really have:** groups followed, posts a day in a group,
    likes for each post, people on a trust list.
-8. **The same tables for each option,** made with `spikes/measure-sync.py`,
+8. **The same tables for each option,** made with `tools/measure-sync.py`,
    and whether it finds the same as today.

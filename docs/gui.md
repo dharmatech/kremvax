@@ -329,7 +329,7 @@ remote-control permission. A private rootful Xwayland avoids both:
 ```sh
 Xwayland :7 -hidpi -geometry 1450x950 -decorate -noreset &
 env -u WAYLAND_DISPLAY DISPLAY=:7 GPUI_X11_SCALE_FACTOR=2 cargo run -p kremvax-gui -- --home /tmp/k-test &
-DISPLAY=:7 python3 spikes/drive-x11.py Kremvax click 240 1643 type comp.lang.lisp key Return wait 2 shot out.png
+DISPLAY=:7 python3 tools/drive-x11.py Kremvax click 240 1643 type comp.lang.lisp key Return wait 2 shot out.png
 ```
 
 `env -u WAYLAND_DISPLAY` matters in a Wayland session: without it GPUI
@@ -366,7 +366,7 @@ private Xwayland above:
 
 ```sh
 env -u WAYLAND_DISPLAY DISPLAY=:7 GPUI_X11_SCALE_FACTOR=2 \
-  CAPTURE="python3 spikes/drive-x11.py Kremvax shot" \
+  CAPTURE="python3 tools/drive-x11.py Kremvax shot" \
   .github/scripts/gui-screenshots.sh /tmp/shots
 ```
 

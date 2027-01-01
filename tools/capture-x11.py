@@ -3,7 +3,7 @@
 Used by the GUI spike, because GPUI cannot capture its own window on Linux.
 Run the app on XWayland (WAYLAND_DISPLAY unset), then:
 
-    python3 spikes/capture-x11.py "Kremvax spike" out.png
+    python3 tools/capture-x11.py "Kremvax spike" out.png
 
 Needs only libX11 and Pillow.
 """

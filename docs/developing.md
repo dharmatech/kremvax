@@ -66,12 +66,12 @@ run the tests against another relay.
 ## Tools, CI and downloads
 
 - `tools/khatru-relay`: a khatru relay for testing (Go)
-- `spikes/capture-x11.py`, `spikes/drive-x11.py`: capture an X11 window
+- `tools/capture-x11.py`, `tools/drive-x11.py`: capture an X11 window
   to a PNG, and click and type into one, for
   [checking the graphical client in
   screenshots](gui.md#checking-it-in-screenshots)
-- `spikes/measure-sync.py`: what a sync takes, for so many groups, posts
-  and people, on a relay it starts itself. `spikes/relay-proxy.py` counts
+- `tools/measure-sync.py`: what a sync takes, for so many groups, posts
+  and people, on a relay it starts itself. `tools/relay-proxy.py` counts
   the same from outside
 - `.github/workflows/ci.yml`: CI on Linux and macOS (Apple Silicon, and
   an Intel build), and screenshots of the graphical client on a Mac,

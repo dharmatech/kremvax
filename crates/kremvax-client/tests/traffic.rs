@@ -1,6 +1,6 @@
 //! Traffic statistics, checked against a second count: a go-between that
 //! sits between Kremvax and rust-nostr's in-process relay and writes down
-//! every message, as `spikes/relay-proxy.py` does.
+//! every message, as `tools/relay-proxy.py` does.
 
 mod common;
 

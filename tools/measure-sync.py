@@ -51,7 +51,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 KREMVAX = ROOT / "target/release/kremvax"
 FILL = ROOT / "target/release/examples/fill-relay"
 RELAY = ROOT / "tools/khatru-relay/khatru-relay"
-PROXY = ROOT / "spikes/relay-proxy.py"
+PROXY = ROOT / "tools/relay-proxy.py"
 
 NODELAY = """
 #define _GNU_SOURCE

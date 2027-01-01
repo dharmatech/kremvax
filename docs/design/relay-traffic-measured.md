@@ -103,12 +103,12 @@ It grows with what is new.
 
 - `kremvax sync --traffic` shows what one sync asked, and `kremvax traffic`
   what a day of them did.
-- `spikes/measure-sync.py` measured everything on this page. It starts a
+- `tools/measure-sync.py` measured everything on this page. It starts a
   khatru relay, fills it, and syncs a throwaway identity. `--all` takes two
   minutes, `--largest` ten, and `--check` counts everything twice.
-- `spikes/relay-proxy.py` is the second count, from outside. It agreed on
+- `tools/relay-proxy.py` is the second count, from outside. It agreed on
   every question, item and byte.
-- `spikes/measure-traffic.py` counts what whole programs send and receive,
+- `tools/measure-traffic.py` counts what whole programs send and receive,
   Kremvax or any other, with what connections and encryption add.
 - After a change, compare the tables, and check that the old and the new
   way find the same posts, likes and deletions.

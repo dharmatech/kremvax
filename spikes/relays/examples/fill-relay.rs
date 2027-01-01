@@ -1,5 +1,5 @@
 //! Fills a relay on this computer with made-up posts, likes, profiles and
-//! trust lists, to measure how a sync grows (`spikes/measure-sync.py`).
+//! trust lists, to measure how a sync grows (`tools/measure-sync.py`).
 //!
 //! Usage: cargo run -p kremvax-relays --example fill-relay -- URL POSTS
 //!            [--groups N] [--people N] [--trust N] [--end TIME]
