@@ -11,7 +11,7 @@ kremvax init --relay ws://127.0.0.1:7777
 kremvax profile set --name alice
 kremvax subscribe comp.lang.lisp
 kremvax post comp.lang.lisp                # opens your editor
-kremvax sync                               # sends your post, fetches new ones
+kremvax sync                               # fetches new posts
 kremvax threads comp.lang.lisp
 kremvax replies                            # replies to you and mentions, in any group
 kremvax likes                              # your posts that people like, in any group
@@ -161,10 +161,20 @@ KREMVAX_HOME=/tmp/bob kremvax trust ALICES_NPUB
 
 ## Offline, and sending
 
-Reading never needs the network: `threads` and `show` read the local
-store, and `post` and `reply` queue posts in an outbox that `sync` sends
-to all your relays. If one of them is down or refuses a post, later syncs
-offer it that post again.
+Reading never needs the network: `threads` and `show` read the local store.
+
+What you write goes to all your relays at once: posts, replies, likes,
+deletions, your trust list and your profile. So others have it with their next
+check. The command says where it went:
+
+```text
+Posted 41578c04 (thread in comp.lang.lisp: "Just now").
+Sent to 2 of your 3 relays. Later syncs offer it to the rest:
+  wss://relay.example: could not connect: timeout
+```
+
+If no relay can be reached within 3 seconds, it waits in an outbox, and the
+next `kremvax sync` sends it. `kremvax outbox` lists what waits.
 
 ## Short checks and whole syncs
 

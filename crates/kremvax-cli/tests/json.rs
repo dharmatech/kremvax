@@ -879,3 +879,77 @@ async fn a_whole_sync_finds_what_came_late() {
     assert!(scan["scan"]["relays"][0].get("asked_in_full").is_none());
     assert_eq!(err(&home, &["browse", "--whole"], 2)["kind"], "usage");
 }
+
+/// Without `--json`, what is written goes to the relays at once, and only
+/// that: no relay is asked anything. So others find it with their next check.
+/// A front end syncs when it sees fit, so with `--json` it waits for that.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_written_is_sent_at_once() {
+    let relay = start_relay().await;
+    let url = relay.url().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let [kay, nooga] = ["kay", "nooga"].map(|name| dir.path().join(name));
+    for home in [&kay, &nooga] {
+        ok(home, &["init", "--relay", &url]);
+        ok(home, &["subscribe", "test.kremvax"]);
+        ok(home, &["sync"]);
+    }
+    let waiting = |home: &Path| ok(home, &["outbox"])["items"].as_array().unwrap().len();
+    let sent = "\nSent to your relay.\n";
+    let draft = dir.path().join("draft");
+    std::fs::write(&draft, "Subject: Hi\n\nHello.\n").unwrap();
+    let post = ["post", "test.kremvax", "--file", draft.to_str().unwrap()];
+
+    ok(&kay, &["traffic", "on"]);
+    let said = text(&kay, &post);
+    assert!(
+        said.starts_with("Posted ") && said.ends_with(sent),
+        "{said}"
+    );
+    assert_eq!(waiting(&kay), 0);
+    let total = &ok(&kay, &["traffic", "--daily"])["relays"][0]["total"];
+    assert_eq!(
+        (&total["questions"], &total["syncs"]),
+        (&json!(0), &json!(0))
+    );
+    assert_eq!(total["sent"]["items"], 1);
+
+    ok(&nooga, &["sync"]);
+    let id = ok(&nooga, &["threads", "test.kremvax"])["threads"][0]["id"].clone();
+    let id = id.as_str().unwrap();
+    for args in [
+        &["like", id][..],
+        &["unlike", id],
+        &["trust", id],
+        &["untrust", id],
+        &["profile", "set", "--name", "nooga"],
+    ] {
+        let said = text(&nooga, args);
+        assert!(said.ends_with(sent), "{args:?}: {said}");
+        assert_eq!(waiting(&nooga), 0);
+    }
+    // Nothing changed, so there is nothing to send.
+    assert!(!text(&nooga, &["untrust", id]).contains("Sent"));
+    assert!(text(&kay, &["delete", id, "--yes"]).ends_with(sent));
+
+    // Another text: the same one in the same second would be the same post.
+    std::fs::write(&draft, "Subject: Again\n\nHello again.\n").unwrap();
+    let (code, _) = kremvax(&kay, &post, "");
+    assert_eq!((code, waiting(&kay)), (0, 1));
+    let said = text(&kay, &["profile", "set", "--name", "kay"]);
+    assert!(
+        said.ends_with("\nSent to your relay, with 1 item that waited.\n"),
+        "{said}"
+    );
+
+    // With no relay in reach, it waits for the next sync, as ever.
+    relay.shutdown();
+    let said = text(&kay, &post);
+    let (_, rest) = said.split_once('\n').unwrap();
+    let waits = "Not sent yet. It goes out at the next `kremvax sync`:\n";
+    assert!(
+        rest.starts_with(&format!("{waits}  {url}: could not connect: ")),
+        "{said}"
+    );
+    assert_eq!(waiting(&kay), 1);
+}

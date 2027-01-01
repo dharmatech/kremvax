@@ -98,6 +98,9 @@ use crate::{Kremvax, text};
 
 /// Margin for authors' clocks (spec section 7).
 pub const DRIFT_SECS: u64 = 10 * 60;
+/// How long [`Kremvax::send`] waits for a relay to connect, and to take a
+/// post: long enough for most, and short enough to wait for.
+pub const SEND_WAIT: Duration = Duration::from_secs(3);
 /// Events dated further ahead than this are ignored (spec section 5.1).
 pub const MAX_FUTURE_SECS: u64 = 15 * 60;
 /// How many times to follow missing threads and parents.
@@ -516,6 +519,32 @@ impl Kremvax {
             .sync_inner(scope, &line.client, opts, &mut report)
             .await;
         report.took = self.hang_up(line, Errand::Sync, &mut report.relays).await;
+        result.map(|()| report)
+    }
+
+    /// Send what waits in the outbox, to every relay that can be reached within
+    /// [`SEND_WAIT`], and ask nothing. For a program that is run for each
+    /// post: one that waits for the next sync reaches the relays late, when
+    /// the checks of others have gone past its date.
+    pub async fn send(&self) -> Result<SyncReport> {
+        let opts = SyncOptions {
+            timeout: SEND_WAIT,
+            ..SyncOptions::default()
+        };
+        self.send_with(&opts).await
+    }
+
+    /// [`Kremvax::send`] with other options. The report is that of a sync that
+    /// fetched nothing. What no relay took stays in the outbox, and a relay
+    /// that missed something is offered it at later syncs.
+    pub async fn send_with(&self, opts: &SyncOptions) -> Result<SyncReport> {
+        let (line, relays) = self.connect(opts).await?;
+        let mut report = SyncReport {
+            relays,
+            ..SyncReport::default()
+        };
+        let result = self.send_outbox(&line.client, opts, &mut report).await;
+        report.took = self.hang_up(line, Errand::Send, &mut report.relays).await;
         result.map(|()| report)
     }
 

@@ -646,6 +646,10 @@ as in section 5.2.
 - The outbox is sent to every configured relay at the next sync. A post
   counts as sent once at least one relay accepts it with an `OK` message.
   Until then it is retried.
+  - A client SHOULD send a new post soon after it is written, since short
+    checks (section 6.1) find it only if it reaches the relay within about 10
+    minutes. Kremvax's graphical client syncs at once, and its command line
+    sends the outbox without syncing.
 - Relays don't copy posts to each other, so when a post is sent, the
   client notes each configured relay that didn't accept it, because it
   couldn't be reached, didn't answer or refused. Later syncs offer the

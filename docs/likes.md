@@ -47,7 +47,7 @@ nos.lol could not be reached that day, so this is one relay's picture.
 `["k", "1111"]` and, since 2026-12-31, the
 [index tags](spec.md#43-group-index-tags) of the post's group: `comp`,
 `comp.lang` and `comp.lang.lisp`. It counts at once and goes out with the
-next sync, like a post. It is public. A post's own author can't like it.
+next sync, or at once from the command line, like a post. It is public. A post's own author can't like it.
 
 **Taking it back** is a deletion request (NIP-09) for the like, with
 `["k", "7"]` and the index tags of the post's group, also when the like is

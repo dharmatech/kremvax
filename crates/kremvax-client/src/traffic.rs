@@ -368,6 +368,8 @@ impl Traffic {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Errand {
     Sync,
+    /// Sending a post as soon as it is written ([`Kremvax::send`]).
+    Send,
     /// Looking for groups ([`Kremvax::scan`]).
     Scan,
     /// Fetching something the user asked for: a post someone linked to
@@ -380,6 +382,7 @@ impl Errand {
     fn as_str(self) -> &'static str {
         match self {
             Self::Sync => "sync",
+            Self::Send => "send",
             Self::Scan => "scan",
             Self::Download => "download",
         }
@@ -632,6 +635,8 @@ impl Records {
                 match errand.as_str() {
                     "scan" => p.scans += 1,
                     "download" => p.downloads += 1,
+                    // It shows in the posts sent, and in the connections.
+                    "send" => {}
                     _ => p.syncs += 1,
                 }
             });
@@ -883,6 +888,20 @@ mod tests {
         assert_eq!(days[0].periods.len(), 1);
         assert_eq!(days[0].periods[0].start, at(midnight));
         assert_eq!(days[0].total.syncs, 2);
+    }
+
+    /// Posts sent without a sync show in what was sent, and aren't syncs.
+    #[test]
+    fn sending_is_not_a_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut records = Records::create(&dir.path().join("traffic.db")).unwrap();
+        let mut sent = relay("wss://a.example", 0);
+        sent.traffic.sent.count = 1;
+        let took = Took::default();
+        records.add(Errand::Send, at(DAY), took, &[sent]).unwrap();
+        let day = &records.periods(at(0), Step::Day).unwrap()[0].total;
+        assert_eq!((day.syncs, day.scans, day.downloads), (0, 0, 0));
+        assert_eq!((day.traffic.connections, day.traffic.sent.count), (1, 1));
     }
 
     #[test]

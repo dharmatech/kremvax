@@ -19,7 +19,8 @@ use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
     Activity, Author, BrowseList, Draft, Event, EventId, GroupName, GroupNode, Kremvax, Likes,
     LikesOfYou, Mentionable, Missed, Mute, Muted, MutedEntry, OlderReport, Paths, ProfileUpdate,
-    ReadingMode, RelayReport, ScanReport, Shown, SyncOptions, ThreadView, compose, config, trust,
+    ReadingMode, RelayReport, ScanReport, Shown, SyncOptions, SyncReport, ThreadView, compose,
+    config, trust,
 };
 use progress::Live;
 use serde::Serialize;
@@ -99,7 +100,8 @@ Reading (works offline):
                               trust, and the people they or you reply to
                               in a thread, are always shown
 
-Writing (posts are sent at the next sync):
+Writing (sent to your relays at once, or if none can be reached, at the
+next sync):
   post [GROUP] [--file PATH | --draft]
                               Start a new thread. --draft prints the draft
                               the editor would start from, and posts nothing
@@ -128,7 +130,7 @@ Muting (kept on this machine; nothing is published or deleted):
   unmute thread POST          Show the thread again
   muted                       List what you muted
 
-Trust (your trust list is public: it is published at the next sync):
+Trust (your trust list is public: it is published at once):
   trust PERSON                Mark PERSON as someone you trust (✓)
   untrust PERSON              Stop trusting PERSON
   trusted [--all]             List the people you trust, and those you
@@ -166,7 +168,7 @@ the GROUP of `post` stands in for a missing Group: header.
 With --json, a command prints one JSON object instead of sentences, and
 an error is a JSON object too, with a kind programs can act on: see
 docs/json-output.md. `post` and `reply` then need --file or --draft, and
-`delete` needs --yes.
+`delete` needs --yes. Nothing is sent before the next sync.
 ";
 
 /// A failure, and whether it was the command line's fault.
@@ -861,6 +863,65 @@ async fn groups(k: &Kremvax, json: bool) -> Res {
         );
     }
     Ok(())
+}
+
+/// Send what the command has just put in the outbox, and say what became of
+/// it. It has worked already, so nothing here makes it fail.
+async fn send_now(k: &Kremvax) -> Res {
+    let report = match k.send().await {
+        Ok(report) => report,
+        Err(e) => {
+            println!("Not sent yet: {e}. It goes out at the next `kremvax sync`.");
+            return Ok(());
+        }
+    };
+    print!("{}", describe_sending(&report, &k.missed()?));
+    Ok(())
+}
+
+/// Where what waited in the outbox went, and why not everywhere.
+fn describe_sending(report: &SyncReport, missed: &[Missed]) -> String {
+    let mut out = String::new();
+    let yours = match report.relays.len() {
+        1 => "your relay".to_string(),
+        n => format!("your {n} relays"),
+    };
+    let sent = report.sent.len();
+    let has_all = |r: &&RelayReport| r.accepted >= sent;
+    let took = report.relays.iter().filter(has_all).count();
+    // What was written earlier, and waited.
+    let more = match sent {
+        0 | 1 => String::new(),
+        n => format!(", with {} that waited", plural(n - 1, "item")),
+    };
+    let _ = match sent {
+        0 if report.unsent.is_empty() => writeln!(out, "Another Kremvax has sent it already."),
+        0 => writeln!(out, "Not sent yet. It goes out at the next `kremvax sync`:"),
+        _ if took == report.relays.len() => writeln!(out, "Sent to {yours}{more}."),
+        _ => writeln!(
+            out,
+            "Sent to {took} of {yours}{more}. Later syncs offer it to the rest:"
+        ),
+    };
+    for relay in &report.relays {
+        let why = if !relay.connected {
+            relay.problems.first().cloned()
+        } else if sent > 0 && relay.accepted < sent {
+            let missed = missed.iter().find(|m| m.relay == relay.url);
+            missed.and_then(|m| m.last_error.clone())
+        } else {
+            continue;
+        };
+        let why = why.unwrap_or_else(|| "not taken".to_string());
+        let _ = writeln!(out, "  {}: {}", relay.url, clean(&why));
+    }
+    // Those no relay took. The reasons name the relays that were asked.
+    if report.relays.iter().any(|r| r.connected) {
+        for (id, why) in &report.unsent {
+            let _ = writeln!(out, "  {} not taken: {}", short_id(id), clean(why));
+        }
+    }
+    out
 }
 
 async fn sync(k: &Kremvax, whole: bool, traffic: bool, verbose: bool, json: bool) -> Res {
@@ -1953,9 +2014,7 @@ async fn trust_person(k: &Kremvax, on: bool, target: &str, json: bool) -> Res {
             if before.distrusted {
                 println!("You had chosen not to trust them; that is lifted.");
             }
-            println!(
-                "Your trust list is public; it goes to your relays at the next `kremvax sync`."
-            );
+            println!("Your trust list is public.");
             if namesakes.is_empty() {
                 println!("Undo with `kremvax untrust {npub}`.");
             }
@@ -1967,7 +2026,6 @@ async fn trust_person(k: &Kremvax, on: bool, target: &str, json: bool) -> Res {
             if let Some(path) = path_names(&after) {
                 println!("You still trust them through {path}, as your trust depth allows.");
             }
-            println!("Your trust list changes on your relays at the next `kremvax sync`.");
         }
         (false, false) => match path_names(&before) {
             Some(path) => println!(
@@ -2010,6 +2068,9 @@ async fn trust_person(k: &Kremvax, on: bool, target: &str, json: bool) -> Res {
              `kremvax unmute author {npub}`."
         );
     }
+    if changed {
+        send_now(k).await?;
+    }
     Ok(())
 }
 
@@ -2047,9 +2108,8 @@ async fn distrust_person(k: &Kremvax, on: bool, target: &str, json: bool) -> Res
             );
             if before.trusted_directly() {
                 println!(
-                    "They were on your trust list, so they are off it now; your public list \
-                     changes on your relays at the next `kremvax sync`. That you don't trust \
-                     them is kept on this machine."
+                    "They were on your trust list, so they are off it now, and your public \
+                     list changes. That you don't trust them is kept on this machine."
                 );
             } else {
                 println!("This is kept on this machine; nothing is published.");
@@ -2066,6 +2126,9 @@ async fn distrust_person(k: &Kremvax, on: bool, target: &str, json: bool) -> Res
                 );
             }
             println!("Undo with `kremvax undistrust {npub}`.");
+            if before.trusted_directly() {
+                send_now(k).await?;
+            }
         }
         (true, false) => println!("You already don't trust {who}."),
         (false, true) => {
@@ -2351,11 +2414,7 @@ async fn write_post(
                 let thread = k.thread(&event.id).await?;
                 return print_json(&json::Posted::new(&posted, &thread, reply_to));
             }
-            println!(
-                "Posted {} {}. It will be sent at the next `kremvax sync`.",
-                short_id(&event.id),
-                describe(event)
-            );
+            println!("Posted {} {}.", short_id(&event.id), describe(event));
             if !posted.mentioned.is_empty() {
                 let names: Vec<String> = posted.mentioned.iter().map(author_name).collect();
                 println!(
@@ -2379,7 +2438,7 @@ async fn write_post(
                     and_list(&words)
                 );
             }
-            Ok(())
+            send_now(k).await
         }
         Err(e) => match draft_file {
             Some(path) => fail(format!(
@@ -2483,10 +2542,10 @@ async fn delete(k: &Kremvax, id: &str, yes: bool, json: bool) -> Res {
         return print_json(&json::Deleted::new(&id, &request));
     }
     println!(
-        "Deleted {} here. The request goes to relays at the next `kremvax sync`.",
+        "Deleted {} here. The request goes to your relays.",
         short_id(&id)
     );
-    Ok(())
+    send_now(k).await
 }
 
 /// Like a post (`on`), or take that back.
@@ -2572,16 +2631,15 @@ async fn like(k: &Kremvax, on: bool, id: &str, json: bool) -> Res {
         clean(&view.subject)
     );
     match (on, changed) {
-        (true, true) => println!(
-            "You like {what}. Likes are public: this one goes to relays at the next \
-             `kremvax sync`."
-        ),
+        (true, true) => println!("You like {what}. Likes are public."),
         (true, false) => println!("You already like {what}."),
         (false, true) => println!(
-            "You no longer like {what}. The request to delete your like goes to relays at \
-             the next `kremvax sync`."
+            "You no longer like {what}. A request to delete your like goes to your relays."
         ),
         (false, false) => println!("You don't like {what}, so nothing changed."),
+    }
+    if changed {
+        send_now(k).await?;
     }
     Ok(())
 }
@@ -2640,8 +2698,8 @@ async fn profile(k: &Kremvax, mut args: Vec<String>, json: bool) -> Res {
         if json {
             return print_profile(k).await;
         }
-        println!("Profile updated. It will be sent at the next `kremvax sync`.");
-        return Ok(());
+        println!("Profile updated.");
+        return send_now(k).await;
     }
     positional(args, [])?;
     if json {
@@ -2808,14 +2866,73 @@ mod tests {
     }
 
     #[test]
-    fn a_sync_says_what_each_relay_was_asked_about() {
-        let relay = RelayReport {
-            url: RelayUrl::parse("wss://relay.example").unwrap(),
+    fn sending_says_where_it_went_and_why_not_everywhere() {
+        let id = |n: u8| EventId::from_byte_array([n; 32]);
+        let relay = |name: &str, accepted: usize| RelayReport {
+            accepted,
+            ..a_relay(name)
+        };
+        let down = || RelayReport {
+            connected: false,
+            problems: vec!["could not connect: refused".into()],
+            ..a_relay("down")
+        };
+        let said = |sent: u8, unsent: &[&str], relays: Vec<RelayReport>| {
+            let missed = [Missed {
+                relay: a_relay("picky").url,
+                items: 1,
+                last_error: Some("blocked: no".into()),
+            }];
+            let report = SyncReport {
+                sent: (1..=sent).map(id).collect(),
+                unsent: unsent.iter().map(|why| (id(9), why.to_string())).collect(),
+                relays,
+                ..SyncReport::default()
+            };
+            describe_sending(&report, &missed)
+        };
+        let good = |n| relay("good", n);
+        assert_eq!(said(1, &[], vec![good(1)]), "Sent to your relay.\n");
+        assert_eq!(
+            said(3, &[], vec![good(3), relay("other", 3)]),
+            "Sent to your 2 relays, with 2 items that waited.\n"
+        );
+        assert_eq!(
+            said(1, &[], vec![good(1), down(), relay("picky", 0)]),
+            "Sent to 1 of your 3 relays. Later syncs offer it to the rest:\n  \
+             wss://down.example: could not connect: refused\n  \
+             wss://picky.example: blocked: no\n"
+        );
+        let waits = "Not sent yet. It goes out at the next `kremvax sync`:\n";
+        assert_eq!(
+            said(0, &["no relay is connected"], vec![down()]),
+            format!("{waits}  wss://down.example: could not connect: refused\n")
+        );
+        let why = "wss://picky.example: blocked: no";
+        assert_eq!(
+            said(0, &[why], vec![relay("picky", 0)]),
+            format!("{waits}  09090909 not taken: {why}\n")
+        );
+        // Something older that no relay wants doesn't hide that this went.
+        assert_eq!(
+            said(1, &[why], vec![good(1)]),
+            format!("Sent to your relay.\n  09090909 not taken: {why}\n")
+        );
+        assert_eq!(
+            said(0, &[], vec![good(0)]),
+            "Another Kremvax has sent it already.\n"
+        );
+    }
+
+    /// A relay that was reached and had nothing.
+    fn a_relay(name: &str) -> RelayReport {
+        RelayReport {
+            url: RelayUrl::parse(&format!("wss://{name}.example")).unwrap(),
             connected: true,
             accepted: 0,
-            received: 53,
-            new: 1,
-            duplicates: 52,
+            received: 0,
+            new: 0,
+            duplicates: 0,
             invalid: 0,
             problems: vec![],
             cut_short: false,
@@ -2826,6 +2943,16 @@ mod tests {
             only_whole: 0,
             waiting: None,
             traffic: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_sync_says_what_each_relay_was_asked_about() {
+        let relay = RelayReport {
+            received: 53,
+            new: 1,
+            duplicates: 52,
+            ..a_relay("relay")
         };
         let first = "wss://relay.example: 1 new, 52 already here";
         let said = |r: &RelayReport, groups| -> Vec<String> {

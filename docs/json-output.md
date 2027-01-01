@@ -69,6 +69,11 @@ additions.
 | Settings | `reading-mode`, `trust-depth`, `trusted`, `muted`, `relays`, `relay`, `profile`, `subscribe`, `unsubscribe` |
 | Outbox | `outbox` |
 
+With `--json`, what you write waits in the outbox until the next `sync`, so
+that a front end never waits for a relay. Without it, the command sends at
+once. So sync after each post: others find a post quickly only if it reaches
+the relays within about 10 minutes.
+
 Mute, trust and distrust take a post id, which names its author, so a
 front end never needs to type a person's name. `show` marks the thread
 read; a front end that shows one post at a time, as the GUI's tree does,

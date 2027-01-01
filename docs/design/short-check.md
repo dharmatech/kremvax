@@ -242,10 +242,13 @@ rarer, since whole syncs run once a day and not every 5 minutes. Such a post
 isn't counted as "came only with the whole sync" either. So that number shows
 only part of what comes too late.
 
-**We recommend the first.** `kremvax post` keeps a post until the next
-`kremvax sync`, and that is where most late posts come from. If no relay can be
-reached within 3 seconds, the post waits, as it does now. The other two can be
-added later, if whole syncs go on finding late posts.
+**We took the first.** Up to alpha.27, `kremvax post` kept a post until the next
+`kremvax sync`, and that is where most late posts came from. Now every command
+that writes something sends it, your profile included. If no relay can be
+reached within 3 seconds, it waits for the next sync, as before. With `--json`
+nothing is sent at once: a front end, such as the one for Emacs, syncs when it
+sees fit, and shouldn't have to wait. The other two can be added later, if
+whole syncs go on finding late posts.
 
 ## 7. Time
 
@@ -382,7 +385,7 @@ By the user, on 2026-12-31:
    daily from the start: every hour would mean that someone who syncs twice a
    day always waits the full 42 seconds.
 2. **The command line sends at once:** posts, replies, likes, deletions and
-   trust. It is the last piece.
+   trust.
 3. **The window checks every 5 minutes while in front,** once an hour in the
    background, and at once when you come back to it. With two hours of use a
    day, that is about 46 checks instead of 288. Nothing tells you of new posts
