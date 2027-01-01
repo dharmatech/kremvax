@@ -334,6 +334,8 @@ async fn long_answers_together_come_whole() {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }),
+        // On a slow computer these take a while, and it isn't about that.
+        timeout: Duration::from_secs(60),
         ..opts()
     };
     let report = k.short_check_with(&opts).await.unwrap();
