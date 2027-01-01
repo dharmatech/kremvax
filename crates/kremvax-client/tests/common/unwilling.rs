@@ -1,14 +1,18 @@
-//! Relays that refuse questions, send little at once, or hang up.
+//! Relays that refuse questions, send little at once, answer late, or hang
+//! up.
 
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use nostr_sdk::prelude::*;
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep_until};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Which questions to refuse.
@@ -145,4 +149,50 @@ pub async fn cut_after(relay: &RelayUrl, events: usize) -> (RelayUrl, Arc<Atomic
         }
     });
     (RelayUrl::parse(&url).unwrap(), asked)
+}
+
+/// Stand between Kremvax and `relay`, as if it were far away: everything it
+/// says arrives `by` later. Returns the address to use.
+pub async fn late(relay: &RelayUrl, by: Duration) -> RelayUrl {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let relay = relay.to_string();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let relay = relay.clone();
+            tokio::spawn(async move {
+                let client = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let (server, _) = tokio_tungstenite::connect_async(&relay).await.unwrap();
+                let (mut to_client, mut from_client) = client.split();
+                let (mut to_server, mut from_server) = server.split();
+                let (delay, mut delayed) = mpsc::unbounded_channel();
+                tokio::spawn(async move {
+                    while let Some((at, message)) = delayed.recv().await {
+                        sleep_until(at).await;
+                        if to_client.send(message).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                loop {
+                    tokio::select! {
+                        Some(Ok(message)) = from_client.next() => {
+                            if message.is_close() || to_server.send(message).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Ok(message)) = from_server.next() => {
+                            if message.is_text()
+                                && delay.send((Instant::now() + by, message)).is_err()
+                            {
+                                break;
+                            }
+                        }
+                        else => break,
+                    }
+                }
+            });
+        }
+    });
+    RelayUrl::parse(&url).unwrap()
 }

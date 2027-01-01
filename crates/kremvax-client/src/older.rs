@@ -113,16 +113,7 @@ impl Kremvax {
         for step in [Step::Threads, Step::About] {
             for relay in report.relays.iter_mut().filter(|r| r.connected) {
                 let url = relay.url.clone();
-                let mut pass = RelayPass {
-                    kremvax: self,
-                    client,
-                    url: &url,
-                    opts,
-                    report: relay,
-                    found: &mut found,
-                    followed: None,
-                    group: None,
-                };
+                let mut pass = RelayPass::new(self, client, &url, opts, relay, &mut found);
                 match step {
                     Step::Threads => {
                         // Without a position, nothing was found yet.

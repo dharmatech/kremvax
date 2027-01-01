@@ -7,8 +7,9 @@
 //! each post sent. Listening asks nothing more of a relay, and a sync does
 //! the same with a listener as without.
 //!
-//! Each [`Progress`] names its relay and is complete in itself, so that
-//! steps of several relays may come mixed, as those of connecting do.
+//! Each [`Progress`] names its relay and is complete in itself: steps of
+//! several relays come mixed, as those of connecting and of a short check
+//! do.
 
 use std::fmt;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use std::time::Duration;
 use kremvax_core::GroupName;
 use nostr_sdk::prelude::RelayUrl;
 
+use crate::asked::CheckQuestion;
 use crate::traffic::Question;
 
 /// A step of a sync, with one relay.
@@ -72,6 +74,8 @@ pub enum Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
     pub question: Question,
+    /// Which question of the short check it is, if it is one.
+    pub check: Option<CheckQuestion>,
     /// The group it is about, for those asked group by group.
     pub group: Option<InGroup>,
 }

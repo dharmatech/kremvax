@@ -362,16 +362,9 @@ impl Run<'_> {
     async fn queries(&mut self, queries: &[Query]) -> Result<()> {
         for relay_report in self.relays.iter_mut().filter(|r| r.connected) {
             let url = relay_report.url.clone();
-            let mut pass = RelayPass {
-                kremvax: self.kremvax,
-                client: self.client,
-                url: &url,
-                opts: self.opts,
-                report: relay_report,
-                found: self.found,
-                followed: Some(self.followed),
-                group: None,
-            };
+            let (kremvax, client, opts) = (self.kremvax, self.client, self.opts);
+            let mut pass = RelayPass::new(kremvax, client, &url, opts, relay_report, self.found);
+            pass.followed = Some(self.followed);
             for query in queries {
                 scan_query(&mut pass, query).await?;
             }
@@ -384,16 +377,9 @@ impl Run<'_> {
     async fn missing(&mut self, replies: &[Event]) -> Result<()> {
         for relay_report in self.relays.iter_mut().filter(|r| r.connected) {
             let url = relay_report.url.clone();
-            let mut pass = RelayPass {
-                kremvax: self.kremvax,
-                client: self.client,
-                url: &url,
-                opts: self.opts,
-                report: relay_report,
-                found: self.found,
-                followed: Some(self.followed),
-                group: None,
-            };
+            let (kremvax, client, opts) = (self.kremvax, self.client, self.opts);
+            let mut pass = RelayPass::new(kremvax, client, &url, opts, relay_report, self.found);
+            pass.followed = Some(self.followed);
             pass.fetch_missing(replies.to_vec()).await?;
         }
         Ok(())

@@ -48,7 +48,11 @@ seconds and 105 questions. It would take 24 questions and **2 to 4 seconds
 
 - **From when:** 10 minutes before the last time this relay answered that
   question in full. The first time, 10 minutes ago: everything is due then
-  anyway.
+  anyway. That time is noted before asking, so that a question refused the
+  first time is asked from there on too.
+- **Until when:** 15 minutes from now. Posts dated further ahead are dropped,
+  as in every sync. Without this, anyone could send 500 of them, and they
+  would take the places of all others at every check.
 - **Never from more than a day ago.** After a longer break everything is due,
   and it would all come twice.
 - **Never more than eight open at once.** A question names at most 200 people,

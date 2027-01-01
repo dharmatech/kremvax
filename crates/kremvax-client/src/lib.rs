@@ -9,6 +9,7 @@
 //! this crate adds storage and networking around them.
 
 pub mod asked;
+mod check;
 pub mod compose;
 pub mod config;
 mod error;

@@ -44,6 +44,9 @@ const DAY: u64 = 24 * HOUR;
 /// What a question asks a relay for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Question {
+    /// What is new since the last check, by the names of the groups and by
+    /// people: any of the questions of a short check.
+    ShortCheck,
     /// New threads in a group.
     Threads,
     /// New replies to the threads in a group.
@@ -66,7 +69,8 @@ pub enum Question {
 }
 
 impl Question {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
+        Self::ShortCheck,
         Self::Threads,
         Self::Replies,
         Self::Likes,
@@ -81,7 +85,8 @@ impl Question {
     ];
 
     /// What `filter` asks for. It goes by the filter, so that no question
-    /// is left out because someone forgot to say what it is.
+    /// is left out because someone forgot to say what it is. Only a short
+    /// check says so itself: its filters look like others.
     pub fn of(filter: &Filter) -> Self {
         let asks = |kind: Kind| filter.kinds.as_ref().is_some_and(|k| k.contains(&kind));
         let by = |tag: SingleLetterTag| filter.generic_tags.contains_key(&tag);
@@ -115,6 +120,7 @@ impl Question {
     /// A name for programs, which never changes.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::ShortCheck => "short_check",
             Self::Threads => "threads",
             Self::Replies => "replies",
             Self::Likes => "likes",
@@ -137,6 +143,7 @@ impl Question {
     /// A name for people.
     pub fn label(self) -> &'static str {
         match self {
+            Self::ShortCheck => "short check",
             Self::Threads => "new threads",
             Self::Replies => "new replies",
             Self::Likes => "likes",
@@ -191,8 +198,9 @@ pub struct Traffic {
     pub asked: BTreeMap<Question, Tally>,
     /// The user's posts, likes, profile and so on, sent to this relay.
     pub sent: Tally,
-    /// The part of `sent.waited` in which another relay was offered the same
-    /// thing, and that is in its count too.
+    /// The part of the time waited in which Kremvax waited for another relay
+    /// too, and that is in its count as well: offering both the same thing,
+    /// or asking both at once.
     shared: Duration,
     meter: Option<Meter>,
 }
@@ -321,6 +329,12 @@ impl Traffic {
         self.read_meter(Exchange::Post);
     }
 
+    /// For so long, another relay was waited for at the same time, and has
+    /// that in its count.
+    pub(crate) fn shared(&mut self, waited: Duration) {
+        self.shared += waited;
+    }
+
     /// The connection is closed: count what went by last.
     pub(crate) fn hung_up(&mut self) {
         if let Some(meter) = &self.meter {
@@ -363,7 +377,7 @@ pub struct Took {
     /// Connecting to the relays, to all of them at once.
     pub connecting: Duration,
     /// Waiting for the relays' answers. Less than their [`Tally::waited`]
-    /// added up, when something was sent to several at once.
+    /// added up, when several were asked or sent something at once.
     pub waiting: Duration,
 }
 

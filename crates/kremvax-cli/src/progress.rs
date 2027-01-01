@@ -365,6 +365,7 @@ mod tests {
     fn asked(question: Question, number: usize) -> Asked {
         Asked {
             question,
+            check: None,
             group: Some(InGroup {
                 name: GroupName::parse("comp.lang.lisp").unwrap(),
                 number,
@@ -446,7 +447,11 @@ mod tests {
         );
         let question = Question::RepliesToYou;
         let group = None;
-        let step = Step::Asking(Asked { question, group });
+        let step = Step::Asking(Asked {
+            question,
+            check: None,
+            group,
+        });
         let relay = relays[1].clone();
         lines.hear(Progress { relay, step }, at(3_500));
         assert_eq!(

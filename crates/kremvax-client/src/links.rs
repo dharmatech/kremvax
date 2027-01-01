@@ -178,16 +178,7 @@ impl Kremvax {
         // The post, and the first post of its thread.
         for report in relays.iter_mut().filter(|r| r.connected) {
             let url = report.url.clone();
-            let mut pass = RelayPass {
-                kremvax: self,
-                client,
-                url: &url,
-                opts,
-                report,
-                found: &mut found,
-                followed: None,
-                group: None,
-            };
+            let mut pass = RelayPass::new(self, client, &url, opts, report, &mut found);
             if !self.store.has(id).await? {
                 let (events, _) = pass.fetch(Filter::new().id(*id)).await;
                 something_else |= events.iter().any(|e| classify(e).is_none());

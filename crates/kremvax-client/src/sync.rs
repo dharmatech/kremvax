@@ -79,6 +79,7 @@ use futures::future::join_all;
 use kremvax_core::{GroupName, Post, classify, liked, reaction_target};
 use nostr_sdk::prelude::*;
 
+use crate::asked::CheckQuestion;
 use crate::error::{Error, Result};
 use crate::explore::keeps;
 use crate::progress::{Asked, InGroup, Listener, Step};
@@ -109,6 +110,9 @@ pub const PAGE_CHECK: usize = 20;
 /// [`SyncOptions::max_reactions`], unless set: more than people make
 /// between syncs, and little enough to fetch when it is a flood.
 pub const MAX_REACTIONS: usize = 2_000;
+/// [`SyncOptions::max_checked`], unless set: a page, and far more than is
+/// written between two checks, unless it is a flood.
+pub const MAX_CHECKED: usize = PAGE_LIMIT;
 /// [`SyncOptions::threads_at_once`], unless set.
 pub const THREADS_AT_ONCE: usize = 100;
 /// Most posts taken from one relay while looking for that many threads.
@@ -138,6 +142,9 @@ pub struct SyncOptions {
     /// The most reactions to take from one relay for up to 200 posts, not
     /// counting those of the user and the people they trust.
     pub max_reactions: usize,
+    /// The most items a short check takes from one relay for one of its
+    /// questions: the newest.
+    pub max_checked: usize,
     /// How long to leave a relay alone with a post it refused, or didn't
     /// answer about, when another relay has it.
     pub ask_again_after: Duration,
@@ -155,6 +162,7 @@ impl Default for SyncOptions {
             threads_at_once: THREADS_AT_ONCE,
             first_window: Duration::from_secs(30 * 24 * 60 * 60),
             max_reactions: MAX_REACTIONS,
+            max_checked: MAX_CHECKED,
             ask_again_after: Duration::from_secs(24 * 60 * 60),
             give_up_after: Duration::from_secs(7 * 24 * 60 * 60),
             progress: Listener::default(),
@@ -271,6 +279,15 @@ impl RelayReport {
             traffic: Traffic::default(),
         }
     }
+}
+
+/// What a sync asks for.
+#[derive(Debug, Clone, Copy)]
+enum Scope {
+    /// Everything in full.
+    Whole,
+    /// What is new since the last check.
+    Check,
 }
 
 /// How a relay's answer to a question ended.
@@ -399,12 +416,26 @@ impl Kremvax {
     /// subscribed groups, and replies to the user in any group, from each
     /// of them.
     pub async fn sync_with(&self, opts: &SyncOptions) -> Result<SyncReport> {
+        self.sync_for(Scope::Whole, opts).await
+    }
+
+    /// Send the outbox, then ask every relay only for what is new since the
+    /// last check, by the names of the groups and by the user's own key. It
+    /// is quick, and doesn't find everything: see
+    /// `docs/design/short-check.md`.
+    pub async fn short_check_with(&self, opts: &SyncOptions) -> Result<SyncReport> {
+        self.sync_for(Scope::Check, opts).await
+    }
+
+    async fn sync_for(&self, scope: Scope, opts: &SyncOptions) -> Result<SyncReport> {
         let (line, relays) = self.connect(opts).await?;
         let mut report = SyncReport {
             relays,
             ..SyncReport::default()
         };
-        let result = self.sync_inner(&line.client, opts, &mut report).await;
+        let result = self
+            .sync_inner(scope, &line.client, opts, &mut report)
+            .await;
         report.took = self.hang_up(line, Errand::Sync, &mut report.relays).await;
         result.map(|()| report)
     }
@@ -457,6 +488,7 @@ impl Kremvax {
 
     async fn sync_inner(
         &self,
+        scope: Scope,
         client: &Client,
         opts: &SyncOptions,
         report: &mut SyncReport,
@@ -468,35 +500,13 @@ impl Kremvax {
 
         report.groups = self.state.subscriptions()?;
         let mut found = Found::default();
-        for relay_report in report.relays.iter_mut().filter(|r| r.connected) {
-            let url = relay_report.url.clone();
-            let mut pass = RelayPass {
-                kremvax: self,
-                client,
-                url: &url,
-                opts,
-                report: relay_report,
-                found: &mut found,
-                followed: None,
-                group: None,
-            };
-            pass.fetch_groups(&report.groups).await?;
-            pass.fetch_replies_to_me().await?;
-            pass.fetch_likes_of_mine(&report.groups).await?;
+        match scope {
+            Scope::Whole => self.ask_in_full(client, opts, report, &mut found).await?,
+            Scope::Check => {
+                let (groups, relays) = (&report.groups, &mut report.relays);
+                self.check(client, opts, groups, relays, &mut found).await?;
+            }
         }
-        self.fetch_own_events(client, opts, &mut report.relays)
-            .await?;
-        // Everyone trusted, so they are named even when they were trusted
-        // by key or through others and have posted nothing here yet, and
-        // the people the user chose not to trust, for the same reason.
-        let mut authors = std::mem::take(&mut found.people);
-        authors.extend(
-            self.fetch_trust_lists(client, opts, &mut report.relays)
-                .await?,
-        );
-        authors.extend(self.state.distrusts()?.into_iter().map(|(pk, _)| pk));
-        self.fetch_profiles(client, opts, &mut report.relays, authors)
-            .await?;
         // Last, once the trust lists that decide what the reading mode
         // shows are in.
         let (mentions, replies): (Vec<_>, Vec<_>) = self
@@ -516,6 +526,37 @@ impl Kremvax {
         report.mentions = mentions.iter().map(|r| r.id).collect();
         report.likes = self.news_of_likes(&found.likes).await?;
         Ok(())
+    }
+
+    /// Ask each relay about every group in full, by the ids of what is stored
+    /// here, and about the user and the people they trust.
+    async fn ask_in_full(
+        &self,
+        client: &Client,
+        opts: &SyncOptions,
+        report: &mut SyncReport,
+        found: &mut Found,
+    ) -> Result<()> {
+        for relay_report in report.relays.iter_mut().filter(|r| r.connected) {
+            let url = relay_report.url.clone();
+            let mut pass = RelayPass::new(self, client, &url, opts, relay_report, found);
+            pass.fetch_groups(&report.groups).await?;
+            pass.fetch_replies_to_me().await?;
+            pass.fetch_likes_of_mine(&report.groups).await?;
+        }
+        self.fetch_own_events(client, opts, &mut report.relays)
+            .await?;
+        // Everyone trusted, so they are named even when they were trusted
+        // by key or through others and have posted nothing here yet, and
+        // the people the user chose not to trust, for the same reason.
+        let mut authors = std::mem::take(&mut found.people);
+        authors.extend(
+            self.fetch_trust_lists(client, opts, &mut report.relays)
+                .await?,
+        );
+        authors.extend(self.state.distrusts()?.into_iter().map(|(pk, _)| pk));
+        self.fetch_profiles(client, opts, &mut report.relays, authors)
+            .await
     }
 
     /// The user's posts that are not in any of `groups`, with when they
@@ -562,16 +603,7 @@ impl Kremvax {
         let mut ignored = Found::default();
         for relay_report in relays.iter_mut().filter(|r| r.connected) {
             let url = relay_report.url.clone();
-            let mut pass = RelayPass {
-                kremvax: self,
-                client,
-                url: &url,
-                opts,
-                report: relay_report,
-                found: &mut ignored,
-                followed: None,
-                group: None,
-            };
+            let mut pass = RelayPass::new(self, client, &url, opts, relay_report, &mut ignored);
             let mut complete = true;
             for filter in &filters {
                 let (events, finished) = pass.fetch(filter.clone()).await;
@@ -653,16 +685,7 @@ impl Kremvax {
         }
         for relay_report in relays.iter_mut().filter(|r| r.connected) {
             let url = relay_report.url.clone();
-            let mut pass = RelayPass {
-                kremvax: self,
-                client,
-                url: &url,
-                opts,
-                report: relay_report,
-                found: &mut *found,
-                followed: None,
-                group: None,
-            };
+            let mut pass = RelayPass::new(self, client, &url, opts, relay_report, &mut *found);
             for filter in &filters {
                 let (events, _) = pass.fetch(filter.clone()).await;
                 pass.accept(events).await?;
@@ -919,9 +942,34 @@ pub(crate) struct RelayPass<'a> {
     pub followed: Option<&'a HashSet<GroupName>>,
     /// The group being asked about, in a sync that goes through them.
     pub group: Option<InGroup>,
+    /// The question of a short check being asked, which its filter alone
+    /// doesn't say.
+    pub check: Option<CheckQuestion>,
 }
 
-impl RelayPass<'_> {
+impl<'a> RelayPass<'a> {
+    /// A pass that keeps everything it asks for.
+    pub(crate) fn new(
+        kremvax: &'a Kremvax,
+        client: &'a Client,
+        url: &'a RelayUrl,
+        opts: &'a SyncOptions,
+        report: &'a mut RelayReport,
+        found: &'a mut Found,
+    ) -> Self {
+        Self {
+            kremvax,
+            client,
+            url,
+            opts,
+            report,
+            found,
+            followed: None,
+            group: None,
+            check: None,
+        }
+    }
+
     async fn fetch_groups(&mut self, groups: &[GroupName]) -> Result<()> {
         // Threads this relay had been asked about before this sync.
         let asked = self.kremvax.state.relay_threads(self.url)?;
@@ -1423,9 +1471,13 @@ impl RelayPass<'_> {
             self.report.interrupted += 1;
             return (0, Vec::new(), false);
         }
-        let question = Question::of(filter);
+        let question = match self.check {
+            Some(_) => Question::ShortCheck,
+            None => Question::of(filter),
+        };
         let asked = || Asked {
             question,
+            check: self.check,
             group: self.group.clone(),
         };
         let progress = &self.opts.progress;
