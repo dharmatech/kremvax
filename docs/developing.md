@@ -79,8 +79,11 @@ run the tests against another relay.
 - `packaging` and `.github/workflows/release.yml`: the downloads, built
   when a version tag is pushed, and tried on several distributions
 
-## Early experiments
+## Experiments
 
+- `spikes/relays`: `kremvax-relays`, which checks whether your relays have
+  your posts ([how to use it](../spikes/relays/README.md)). The only one
+  that is still being worked on, and that CI tests
 - `spikes/protocol`: the protocol spike program
   ([results](spike-protocol.md))
 - `spikes/sample-thread`, `spikes/gui-egui`, `spikes/gui-gpui`: the GUI

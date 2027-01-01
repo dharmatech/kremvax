@@ -2,8 +2,9 @@
 
 An experiment, started 2026-12-30: which of your relays have the posts
 Kremvax holds on this computer? It is a separate program, so that ideas
-can be tried without touching `kremvax` or `kremvax-gui`. It isn't in the
-releases or in CI.
+can be tried without touching `kremvax` or `kremvax-gui`. CI tests it, but
+it isn't in the releases. Once we know what is worth keeping, that moves
+into `kremvax`, probably starting with `check`, beside `kremvax relay add`.
 
 ```
 cargo run -p kremvax-relays -- status

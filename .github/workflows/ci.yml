@@ -19,8 +19,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # The crates we ship. The spikes stay out of CI.
-  CRATES: -p kremvax-core -p kremvax-client -p kremvax-cli -p kremvax-gui
+  # The crates we ship, and kremvax-relays, an experiment that people use.
+  # The other spikes stay out of CI.
+  CRATES: -p kremvax-core -p kremvax-client -p kremvax-cli -p kremvax-gui -p kremvax-relays
 
 jobs:
   linux:
