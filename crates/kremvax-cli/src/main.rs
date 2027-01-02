@@ -81,12 +81,13 @@ Reading (works offline):
                               List the latest 20 posts in the groups you
                               follow, newest first, or in the groups under
                               PREFIX, followed or not. --by lists one
-                              person's posts, whatever your reading mode
-                              (`--by me` lists yours), and --new only those
-                              you haven't read. --count N lists the latest N,
-                              and --days N all of the last N days. --all also
-                              lists the posts you muted, and --full shows
-                              each post's text. Nothing is marked read
+                              person's posts in every group stored here,
+                              whatever your reading mode (`--by me` lists
+                              yours), and --new only those you haven't read.
+                              --count N lists the latest N, and --days N all
+                              of the last N days. --all also lists the posts
+                              you muted, and --full shows each post's text.
+                              Nothing is marked read
   likes [--peek]              List your posts that people like, in any
                               group, the latest like first. That makes them
                               old news; with --peek they stay new. Likes

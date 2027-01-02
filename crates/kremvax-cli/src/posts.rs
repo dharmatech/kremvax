@@ -58,7 +58,8 @@ pub async fn command(k: &Kremvax, mut args: Vec<String>, json: bool) -> Res {
     let stdout = std::io::stdout();
     let columns = stdout.is_terminal().then(|| window_size().0);
     print!("{}", render(&found, &query, by.as_deref(), full, columns));
-    if found.total == 0 && query.prefix.is_none() && k.subscriptions()?.is_empty() {
+    let followed_only = query.prefix.is_none() && query.by.is_none();
+    if found.total == 0 && followed_only && k.subscriptions()?.is_empty() {
         println!(
             "You don't follow any groups. To list the posts in one all the same, name it: \
              `kremvax posts GROUP`."
@@ -68,7 +69,8 @@ pub async fn command(k: &Kremvax, mut args: Vec<String>, json: bool) -> Res {
 }
 
 /// Which posts were asked for: `by alice in comp.lang from the last 7 days`.
-fn scope(query: &PostQuery, by: Option<&str>) -> String {
+/// `found` is whether there are any.
+fn scope(query: &PostQuery, by: Option<&str>, found: bool) -> String {
     let mut out = String::new();
     if let Some(by) = by {
         let _ = write!(out, "by {by} ");
@@ -77,7 +79,9 @@ fn scope(query: &PostQuery, by: Option<&str>) -> String {
         Some(prefix) => {
             let _ = write!(out, "in {prefix}");
         }
-        None => out.push_str("in the groups you follow"),
+        None if by.is_none() => out.push_str("in the groups you follow"),
+        None if found => out.push_str("in every group stored here"),
+        None => out.push_str("in any group stored here"),
     }
     match query.days {
         None => {}
@@ -99,8 +103,8 @@ fn render(
     columns: Option<usize>,
 ) -> String {
     let mut out = String::new();
-    let scope = scope(query, by);
     let list = &found.posts;
+    let scope = scope(query, by, !list.is_empty());
     if list.is_empty() {
         let new = if query.unread { "new " } else { "" };
         let _ = writeln!(out, "No {new}posts {scope}.");
@@ -422,6 +426,15 @@ mod tests {
         assert_eq!(
             first(&some, &lang, Some("you")),
             "Posts by you in comp.lang from the last 7 days: 1, 1 new"
+        );
+        // One person's posts are looked for in every group.
+        assert_eq!(
+            first(&some, &all(), Some("ggxx")),
+            "Posts by ggxx in every group stored here: 1, 1 new"
+        );
+        assert_eq!(
+            first(&none, &all(), Some("ggxx")),
+            "No posts by ggxx in any group stored here."
         );
         some.total = 30;
         assert_eq!(

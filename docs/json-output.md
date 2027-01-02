@@ -365,7 +365,7 @@ mean what they do in the text, and can be combined:
 | Argument | What it lists |
 |---|---|
 | `PREFIX` | posts in that group and the groups under it, followed or not |
-| `--by PERSON` | one person's posts: an `npub`, a post's id, a name, or `me`. A name several people use is the error `several_people` |
+| `--by PERSON` | one person's posts, without `PREFIX` in every group, followed or not: an `npub`, a post's id, a name, or `me`. A name several people use is the error `several_people` |
 | `--new` | posts you haven't read |
 | `--count N` | the latest N instead of 20 |
 | `--days N` | posts of the last N days: all of them, unless `--count` says how many |

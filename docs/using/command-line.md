@@ -109,8 +109,10 @@ kremvax posts --days 7                     # all of the last 7 days
 kremvax posts comp.lang --by alice --new --full   # with the whole text of each
 ```
 
-- You don't need to follow a group to list it by name. Without a name, only
-  the groups you follow are listed, with `--by` too.
+- You don't need to follow a group to list it by name.
+- `--by` looks in every group, followed or not, unless you name one. It finds
+  the posts stored here: in groups you don't follow, those that `browse
+  --scan` or the replies to you brought.
 - Posts from people you muted, and in threads you muted, are left out unless
   you add `--all`, which marks them `m`.
 - [Your reading mode](#choose-what-you-see-of-strangers) applies, but not

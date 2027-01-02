@@ -151,6 +151,7 @@ async fn a_prefix_covers_a_branch_followed_or_not() {
     // As in Browse, a top-level name is a heading, unless Alice follows it.
     let dotted = [in_lisp.id, in_rust.id, in_lang.id, in_language.id];
     assert_eq!(ids(&list(&k, under("comp")).await), dotted);
+    assert_eq!(ids(&list(&k, by(&bob)).await), dotted);
     k.subscribe(&group("comp")).unwrap();
     let found = ids(&list(&k, under("comp")).await);
     assert_eq!(found, [&dotted[..], &[in_comp.id]].concat());
@@ -169,7 +170,9 @@ async fn filters_narrow_the_list_together() {
     let u = starts(&rust, "Traits", "?", &bob, HOUR);
     arrive(&k, &[&t, &r1, &r2, &mine, &u]).await;
 
-    assert_eq!(ids(&list(&k, by(&bob)).await), [r2.id, t.id]);
+    // One person's posts come from every group, followed or not.
+    assert_eq!(ids(&list(&k, by(&bob)).await), [u.id, r2.id, t.id]);
+    assert_eq!(ids(&list(&k, by(&carol)).await), [r1.id]);
     assert_eq!(ids(&list(&k, by(&me)).await), [mine.id]);
     let of_bob = |query: PostQuery| PostQuery {
         by: Some(bob.public_key()),

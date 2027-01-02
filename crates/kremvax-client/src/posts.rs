@@ -28,7 +28,8 @@ pub struct PostQuery {
     /// Only posts in this group and the groups under it, whether the user
     /// follows them or not.
     pub prefix: Option<GroupName>,
-    /// Only posts by this person. The reading mode doesn't hide them then,
+    /// Only posts by this person: without a `prefix`, in every group, not
+    /// just those the user follows. The reading mode doesn't hide them then,
     /// since the user asked for this person; mutes still apply.
     pub by: Option<PublicKey>,
     /// Only posts the user hasn't read.
@@ -65,6 +66,7 @@ impl Kremvax {
         // it, and a group of its own only for those who follow it.
         let trees = build_trees(&comments, |_, group| match &query.prefix {
             Some(prefix) => group.is_within(prefix) && keeps(group, &followed),
+            None if query.by.is_some() => keeps(group, &followed),
             None => followed.contains(group),
         });
         let ids: Vec<EventId> = comments.iter().map(|e| e.id).collect();

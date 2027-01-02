@@ -1035,8 +1035,11 @@ async fn a_front_end_lists_posts_from_many_threads() {
     assert_eq!(ids(&["rec"]), [] as [Value; 0]);
 
     // By name, by key, by post, and Alice herself.
-    assert_eq!(ids(&["--by", "ggxx"]), [id(&r3), id(&t)]);
-    assert_eq!(ids(&["--by", &t.id.to_hex()[..8]]), [id(&r3), id(&t)]);
+    // That is in every group, unless she names one.
+    let by_ggxx = [id(&r3), id(&lisp), id(&t)];
+    assert_eq!(ids(&["--by", "ggxx"]), by_ggxx);
+    assert_eq!(ids(&["--by", &t.id.to_hex()[..8]]), by_ggxx);
+    assert_eq!(ids(&["test", "--by", "ggxx"]), [id(&r3), id(&t)]);
     for me in ["me", "Me", &npub] {
         assert_eq!(ids(&["--by", me]), [json!(mine)]);
     }
@@ -1049,7 +1052,7 @@ async fn a_front_end_lists_posts_from_many_threads() {
     // How many, since when, and not read yet.
     let list = ok(&home, &["posts", "--count", "1", "--by=ggxx"]);
     assert_eq!(list["posts"].as_array().unwrap().len(), 1);
-    assert_eq!(list["total"], 2);
+    assert_eq!(list["total"], 3);
     assert_eq!(ids(&["--days", "1"]).len(), 2);
     assert_eq!(ids(&["--days", "3"])[2..], [id(&r2), id(&r1)]);
     ok(&home, &["mark-read", &r2.id.to_hex()]);
@@ -1109,7 +1112,7 @@ async fn a_front_end_lists_posts_from_many_threads() {
     // Alice answered rms there, so he is not one of those hidden.
     assert_eq!(counts(&[]), [1, 1, 2, 1]);
     assert_eq!(counts(&["--all"]), [2, 0, 2, 1]);
-    assert_eq!(counts(&["--by", "ggxx"]), [2, 0, 0, 0]);
+    assert_eq!(counts(&["--by", "ggxx"]), [3, 0, 0, 0]);
     let list = ok(&home, &["posts", "--all"]);
     assert_eq!(list["mode"], "trusted");
     let muted: Vec<&Value> = list["posts"]
