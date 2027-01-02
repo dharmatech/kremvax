@@ -101,11 +101,11 @@ back; the tooltip says who likes the post. People you muted don't count,
 nor do people you don't know when the reading mode hides them.
 
 The **⋯** menu on a post copies a link to it, shows its raw JSON, trusts,
-doesn't trust or mutes its author, or mutes the thread. People you trust are marked **trusted** beside their
-name, and people you trust through them **trusted via bob**, with the
-whole path (you → alice → bob → carol) in a tooltip. **Don't trust**
-marks someone **not trusted**: nobody's vouch counts for them, and their
-own trust list stops counting for you.
+doesn't trust or mutes its author, or mutes the thread. People you trust
+are marked **trusted** beside their name, and people you trust through
+them **trusted via bob**, with the whole path (you → alice → bob → carol)
+in a tooltip. **Don't trust** marks someone **not trusted**: nobody's
+vouch counts for them, and their own trust list stops counting for you.
 
 The marks go by key, so someone who copies a trusted person's name and
 profile doesn't get them: their posts say **not the NAME you trust**

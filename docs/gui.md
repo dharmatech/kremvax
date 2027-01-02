@@ -287,6 +287,13 @@ make its own JSON look like something else. The text is a Markdown code block,
 which can be selected like a post's. **Copy** copies what is shown.
 `kremvax raw` prints the same event on one line.
 
+The dialog colors names, strings and numbers itself (`parts`), with the
+theme's colors for code. GPUI Kit can color JSON too, with its `tree-sitter`
+feature, but then does it in every post's `json` code blocks. Measured on
+2027-01-02 in a release build, a block of 64,000 `[` held up the window for 3
+seconds, and the time grows with the square of the length. Anyone can post
+that. So code in posts stays uncolored.
+
 Alt+Left does nothing while the dialog is open.
 
 ## Runtime bridge
