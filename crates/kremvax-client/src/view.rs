@@ -158,8 +158,13 @@ pub fn utc_date(t: Timestamp) -> String {
 
 /// `2026-12-13 03:14 UTC`.
 pub fn utc_datetime(t: Timestamp) -> String {
+    format!("{} UTC", utc_minute(t))
+}
+
+/// `2026-12-13 03:14`, in UTC, for a column whose heading says so.
+pub fn utc_minute(t: Timestamp) -> String {
     let (y, m, d, hh, mm) = civil(t);
-    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02} UTC")
+    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
 }
 
 /// `03:14 UTC` for a time today, otherwise as [`utc_datetime`].
@@ -251,9 +256,10 @@ pub(crate) fn one_line(text: &str, max: usize) -> String {
 /// from its author's others.
 pub(crate) const LIKED_EXCERPT: usize = 120;
 
-/// The longest [`PostView::excerpt`], in characters: more than fits on a
-/// line, which a client cuts off where it ends.
-const EXCERPT: usize = 240;
+/// The longest [`PostView::excerpt`] and [`ListedPost::excerpt`], in
+/// characters: more than fits on a line, which a client cuts off where it
+/// ends.
+pub(crate) const EXCERPT: usize = 240;
 
 /// A subscribed group and how much is in it locally, muted threads and
 /// posts, and those the reading mode hides, left out.
@@ -411,6 +417,76 @@ impl RepliesToYou {
     /// Replies to the user not yet read.
     pub fn unread(&self) -> usize {
         self.replies.iter().filter(|r| r.unread).count()
+    }
+}
+
+/// A post in a list of posts from many threads. The fields it shares with
+/// [`ReplyToYou`] mean the same in both.
+#[derive(Debug, Clone)]
+pub struct ListedPost {
+    pub id: EventId,
+    /// The thread's first post, which may be this one.
+    pub thread: EventId,
+    /// The post it answers, or its own id when it starts a thread.
+    pub parent: EventId,
+    pub group: GroupName,
+    /// Its subject: its own, or else the thread's (spec section 5.5).
+    pub subject: String,
+    pub author: Author,
+    pub created_at: Timestamp,
+    /// It answers one of the user's posts. This and the next two are never
+    /// set on what the user wrote themselves.
+    pub to_your_post: bool,
+    /// It is in a thread the user started.
+    pub in_your_thread: bool,
+    /// Its text mentions the user outside quotes (spec section 4.4).
+    pub mentions_you: bool,
+    /// Not read yet. Never set on the user's own posts.
+    pub unread: bool,
+    /// The user muted its author or its thread. Such posts are listed only
+    /// when asked for.
+    pub muted: bool,
+    /// The start of what its author wrote, on one line
+    /// ([`crate::text::excerpt`]).
+    pub excerpt: String,
+    pub body: String,
+    /// The people the body mentions (spec 4.4), in order.
+    pub mentions: Vec<Mention>,
+}
+
+impl ListedPost {
+    /// It is for the user: it answers one of their posts, is in a thread
+    /// they started, or mentions them.
+    pub fn for_you(&self) -> bool {
+        self.to_your_post || self.in_your_thread || self.mentions_you
+    }
+}
+
+/// Posts from many threads in one list, as [`crate::Kremvax::posts`] finds
+/// them. The counts are of posts that match what was asked for, however
+/// many of them were to be listed.
+#[derive(Debug, Clone)]
+pub struct PostList {
+    /// Newest first.
+    pub posts: Vec<ListedPost>,
+    /// How many there are to list: more than in `posts` when only the newest
+    /// were asked for.
+    pub total: usize,
+    /// Left out because the user muted their author or their thread.
+    pub muted: usize,
+    /// Left out because the reading mode hides them: by people the user
+    /// doesn't know.
+    pub unknown: usize,
+    /// Left out because their authors deleted them.
+    pub deleted: usize,
+    /// The reading mode the list was made for.
+    pub mode: ReadingMode,
+}
+
+impl PostList {
+    /// Posts in the list not yet read, muted ones left out.
+    pub fn unread(&self) -> usize {
+        self.posts.iter().filter(|p| p.unread && !p.muted).count()
     }
 }
 

@@ -28,12 +28,46 @@ use crate::text::{self, Named};
 use crate::view::{RepliesToYou, ReplyToYou, ThreadSummary};
 use crate::{Kremvax, build_trees};
 
-/// Why a post is for the user; at least one holds.
+/// Why a post is for the user, if it is: at least one holds then.
 #[derive(Debug, Clone, Copy, Default)]
-struct Why {
-    to_your_post: bool,
-    in_your_thread: bool,
-    mentions_you: bool,
+pub(crate) struct Why {
+    pub(crate) to_your_post: bool,
+    pub(crate) in_your_thread: bool,
+    pub(crate) mentions_you: bool,
+}
+
+impl Why {
+    /// Why `event`, in the thread `root` starts, is for `me`. What the user
+    /// writes themselves never is.
+    pub(crate) fn of(
+        event: &Event,
+        root: &Event,
+        by_id: &HashMap<EventId, &Event>,
+        me: &PublicKey,
+    ) -> Self {
+        if event.pubkey == *me {
+            return Self::default();
+        }
+        let mentions_you = mentions(&event.content, me);
+        let to_your_post = match classify(event) {
+            Some(Post::Reply { parent, .. } | Post::LooseReply { parent, .. }) => {
+                match by_id.get(&parent) {
+                    Some(p) => p.pubkey == *me,
+                    None => !mentions_you && event.tags.public_keys().any(|pk| pk == *me),
+                }
+            }
+            _ => false,
+        };
+        Self {
+            to_your_post,
+            in_your_thread: root.pubkey == *me,
+            mentions_you,
+        }
+    }
+
+    fn any(self) -> bool {
+        self.to_your_post || self.in_your_thread || self.mentions_you
+    }
 }
 
 impl Kremvax {
@@ -52,22 +86,8 @@ impl Kremvax {
             let Some(root) = root_of(event, &by_id) else {
                 continue;
             };
-            let mentions_you = mentions(&event.content, &me);
-            let to_your_post = match classify(event) {
-                Some(Post::Reply { parent, .. } | Post::LooseReply { parent, .. }) => {
-                    match by_id.get(&parent) {
-                        Some(p) => p.pubkey == me,
-                        None => !mentions_you && event.tags.public_keys().any(|pk| pk == me),
-                    }
-                }
-                _ => false,
-            };
-            let why = Why {
-                to_your_post,
-                in_your_thread: root.pubkey == me,
-                mentions_you,
-            };
-            if why.to_your_post || why.in_your_thread || why.mentions_you {
+            let why = Why::of(event, root, &by_id, &me);
+            if why.any() {
                 wanted.insert(event.id, why);
                 roots.insert(root.id);
             }

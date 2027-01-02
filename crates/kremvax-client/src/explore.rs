@@ -59,7 +59,7 @@ use crate::sync::{
 use crate::traffic::{Errand, Question, Took};
 use crate::view::BrowseList;
 
-const DAY: u64 = 24 * 60 * 60;
+pub(crate) const DAY: u64 = 24 * 60 * 60;
 
 /// How a scan behaves.
 #[derive(Debug, Clone)]

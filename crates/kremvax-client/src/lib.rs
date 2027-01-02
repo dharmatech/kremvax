@@ -23,6 +23,7 @@ mod mention;
 pub mod mute;
 mod older;
 pub mod paths;
+mod posts;
 pub mod progress;
 pub mod reading;
 mod replies;
@@ -58,6 +59,7 @@ pub use crate::mention::{Mentionable, typing};
 pub use crate::mute::{Mute, Muted, MutedEntry};
 pub use crate::older::OlderReport;
 pub use crate::paths::Paths;
+pub use crate::posts::PostQuery;
 pub use crate::progress::{Listener, Progress};
 pub use crate::reading::{ReadingMode, Shown, ThreadLine};
 pub use crate::state::{OutboxEntry, SyncPosition};
@@ -65,8 +67,9 @@ pub use crate::sync::{RelayReport, SyncOptions, SyncReport, Waiting, lookup_prof
 pub use crate::traffic::{Took, Traffic};
 pub use crate::trust::{DistrustedEntry, TrustedEntry};
 pub use crate::view::{
-    Author, BrowseList, GroupSummary, LikedPost, Likes, LikesOfYou, LinkedPost, Mention, Missed,
-    PostLink, PostView, Posted, RepliesToYou, ReplyToYou, ThreadSummary, ThreadView, Voucher,
+    Author, BrowseList, GroupSummary, LikedPost, Likes, LikesOfYou, LinkedPost, ListedPost,
+    Mention, Missed, PostLink, PostList, PostView, Posted, RepliesToYou, ReplyToYou, ThreadSummary,
+    ThreadView, Voucher,
 };
 
 use crate::like::Counted;
