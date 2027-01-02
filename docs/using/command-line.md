@@ -16,6 +16,7 @@ kremvax threads comp.lang.lisp
 kremvax replies                            # replies to you and mentions, in any group
 kremvax posts                              # the latest posts in your groups, in one list
 kremvax people                             # who has posted, whoever posted first first
+kremvax export --file kremvax.jsonl        # all posts in a file, for others to load
 kremvax likes                              # your posts that people like, in any group
 kremvax show 3fa9c1d2                      # an id from the list; --peek leaves it unread
 kremvax reply 3fa9c1d2
@@ -160,6 +161,45 @@ groups under it, and counts only what they posted there.
 - People you muted are left out, and so are those who wrote only in threads
   you muted. `--all` lists them too, and marks them `m`.
 - The `Not listed` line says how many were left out, and why.
+
+## Export the posts
+
+`kremvax export` writes the posts stored here so that other people and
+programs can load them: to seed a new client, fill a relay, or keep a copy.
+
+```sh
+kremvax export --file kremvax.jsonl           # everything in one file
+kremvax export comp.lang --file lang.jsonl    # comp.lang and the groups under it
+kremvax export --folder kremvax-posts         # a file for each group and month
+kremvax export | gzip > kremvax.jsonl.gz      # to standard output
+```
+
+The format is one signed Nostr event to a line, which relay programs such as
+strfry read. Use one file to hand to someone. A folder suits publishing:
+exporting to it again writes only the files that changed, and removes what was
+deleted since.
+
+- **What goes in:** the posts of every group stored here, followed or not,
+  with their likes, and the profiles and public trust lists of their authors.
+- **What you add with `--all`:** posts and likes by people you muted, posts in
+  threads you muted, and what [your reading
+  mode](#choose-what-you-see-of-strangers) hides. (In `posts` and `people`,
+  `--all` is only about mutes.)
+- **What never goes in:** deleted posts, though the requests to delete them
+  do, so that copies elsewhere go too; what no relay has accepted yet; and
+  posts that only their author may pass on, or that are past their date.
+- **Your settings and your key stay here.** But an archive shows which groups
+  you have, and someone who compares it with a relay can see whose posts are
+  missing, and guess whom you muted.
+- It asks no relay, so it has only what you have fetched.
+- **Nothing else is overwritten.** It refuses a file that isn't an archive, and
+  a folder with other things in it, apart from a README, a license and names
+  that start with a dot, such as `.git`. An archive that is there becomes what
+  this export has, so don't point it at somebody else's.
+
+To read an archive, [start a local relay with it](practice.md#posts-from-an-archive).
+[The design note](../design/post-archive.md) has the layout of the folder, and
+what an archive proves.
 
 ## Mute a person or a thread
 

@@ -57,7 +57,8 @@ their posts are, and to be able to keep copies in more places.
 5. **Backup relays in Kremvax,** filled slowly by themselves.
 6. **A guide to running your own relay,** and a list of relays whose
    operators are glad to have copies.
-7. **Exporting everything** to a file that anyone can load.
+7. **Exporting everything** to a file that anyone can load. Built:
+   [`kremvax export`](post-archive.md).
 8. **A check that anyone can run,** to compare notes: "this is what my
    relays have, what do yours say?" Someone who missed posts would see it.
    `check` is close, but:

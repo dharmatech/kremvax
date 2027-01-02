@@ -59,6 +59,8 @@ that have since changed.
   nothing when nothing is new, and a whole one once a day
 - [Backup relays](design/backup-relays.md): seeing where posts are, and
   keeping more copies
+- [An archive of the posts](design/post-archive.md): what `kremvax export`
+  writes, and what it proves
 - [Testing against real relays](relay-testing.md)
 - Early experiments: [the protocol](spike-protocol.md) and [the GUI
   framework](spike-gui.md)

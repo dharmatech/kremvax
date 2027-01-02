@@ -1,12 +1,13 @@
 //! `kremvax --json`, run as a program against rust-nostr's in-process
 //! relay: what a front end such as an Emacs client sees.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use kremvax_client::GroupName;
-use kremvax_client::kremvax_core::{reply, thread};
+use kremvax_client::kremvax_core::{like, reply, thread};
+use kremvax_client::store::Store;
+use kremvax_client::{GroupName, archive};
 use nostr_sdk::prelude::*;
 use serde_json::{Value, json};
 
@@ -1272,6 +1273,223 @@ async fn a_front_end_lists_who_has_posted() {
              This counts the posts on this computer. There may be more you haven't fetched.\n"
         )
     );
+}
+
+/// `export` writes what is stored here to a file or a folder, and a relay
+/// filled from either gives someone new the same posts.
+#[tokio::test(flavor = "multi_thread")]
+async fn posts_travel_in_a_file_or_a_folder() {
+    let relay = start_relay().await;
+    let url = relay.url().await.to_string();
+    let [ggxx, rms] = [(); 2].map(|_| Keys::generate());
+    // In November and December 2026.
+    let (november, december) = (1_794_000_000, 1_797_000_000);
+    let sign = |builder: EventBuilder, keys: &Keys, at: u64| {
+        let builder = builder.custom_created_at(Timestamp::from(at));
+        builder.finalize(keys).unwrap()
+    };
+    for (keys, name) in [(&ggxx, "ggxx"), (&rms, "rms")] {
+        let profile = Metadata::new().name(name).as_json();
+        let profile = EventBuilder::new(Kind::Metadata, profile);
+        relay
+            .add_event(sign(profile, keys, november))
+            .await
+            .unwrap();
+    }
+    let group = |name: &str| GroupName::parse(name).unwrap();
+    let t = thread(&group("test.kremvax"), "Editors", "Which one?");
+    let t = sign(t, &ggxx, november);
+    let r1 = reply(&t, &t, "Emacs.", None, None).unwrap();
+    let r1 = sign(r1, &rms, december);
+    let liked = like(&r1, Some(&group("test.kremvax")), None);
+    let liked = sign(liked, &ggxx, december + 1);
+    let lisp = thread(&group("comp.lang.lisp"), "Macros", "Why not?");
+    let lisp = sign(lisp, &rms, december);
+    for event in [&t, &r1, &liked, &lisp] {
+        relay.add_event(event.clone()).await.unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("alice");
+    ok(&home, &["init", "--relay", &url]);
+    let features = ok(&home, &["version"])["features"].clone();
+    assert!(features.as_array().unwrap().contains(&json!("export")));
+    let file = dir.path().join("kremvax.jsonl");
+    let folder = dir.path().join("archive");
+    let (to_file, to_folder) = (file.to_str().unwrap(), folder.to_str().unwrap());
+
+    // Nothing to export yet, and nothing is made for it.
+    let e = err(&home, &["export", "--file", to_file], 1);
+    assert_eq!(e["kind"], "nothing_to_export");
+    let e = err(&home, &["export", "--folder", to_folder], 1);
+    assert_eq!(e["kind"], "nothing_to_export");
+    assert!(!file.exists() && !folder.exists());
+
+    ok(&home, &["subscribe", "test.kremvax"]);
+    ok(&home, &["sync"]);
+    ok(&home, &["browse", "comp", "--scan"]);
+    // From here on, everything comes from the local store.
+    relay.shutdown();
+
+    let wrote = ok(&home, &["export", "--file", to_file]);
+    let bytes = std::fs::metadata(&file).unwrap().len();
+    let expected = json!({
+        "file": to_file,
+        "folder": null,
+        "mode": "everyone",
+        "posts": 3,
+        "people": 2,
+        "groups": ["comp.lang.lisp", "test.kremvax"],
+        "likes": 1,
+        "profiles": 2,
+        "trust_lists": 0,
+        "deletion_requests": 0,
+        "events": 6,
+        "bytes": bytes,
+        "files": 1,
+        "files_written": 1,
+        "files_removed": 0,
+        "muted_posts": 0,
+        "hidden_posts": 0,
+        "deleted_posts": 0,
+        "unsent_posts": 0,
+        "protected_posts": 0,
+        "expired_posts": 0,
+        "posts_without_thread": 0,
+    });
+    assert_eq!(wrote, expected);
+    let wrote = ok(&home, &["export", "--folder", to_folder]);
+    let counts = |v: &Value| {
+        ["files", "files_written", "files_removed", "events"].map(|f| v[f].as_u64().unwrap())
+    };
+    assert_eq!(counts(&wrote), [4, 4, 0, 6]);
+    assert_eq!(
+        (&wrote["file"], &wrote["folder"]),
+        (&Value::Null, &json!(to_folder))
+    );
+    assert_eq!(wrote["bytes"], bytes);
+    let again = ok(&home, &["export", "--folder", to_folder]);
+    assert_eq!(counts(&again), [4, 0, 0, 6]);
+    assert!(folder.join("test/kremvax/2026-11.jsonl").exists());
+
+    // On standard output come the events alone, the same as in the file.
+    let run = |args: &[&str]| {
+        let mut kremvax = Command::new(env!("CARGO_BIN_EXE_kremvax"));
+        kremvax.arg("--home").arg(&home).args(args);
+        kremvax.output().unwrap()
+    };
+    for args in [&["export"][..], &["export", "--file", "-"]] {
+        let out = run(args);
+        assert!(out.status.success());
+        assert_eq!(out.stdout, std::fs::read(&file).unwrap());
+        let said = String::from_utf8(out.stderr).unwrap();
+        let first = "Exported 3 posts by 2 people in 2 groups to standard output (";
+        assert!(said.starts_with(first), "{said}");
+    }
+    let said = text(&home, &["export", "--folder", to_folder]);
+    let first = format!("Exported 3 posts by 2 people in 2 groups to {to_folder} (");
+    assert!(said.starts_with(&first), "{said}");
+    assert!(said.contains("\nIt was up to date already: no file changed.\n"));
+
+    // One branch, and who is left out.
+    let branch = ok(&home, &["export", "comp", "--file", to_file]);
+    assert_eq!(branch["groups"], json!(["comp.lang.lisp"]));
+    assert_eq!((&branch["posts"], &branch["likes"]), (&json!(1), &json!(0)));
+    ok(&home, &["mute", "author", &r1.id.to_hex()]);
+    let wrote = ok(&home, &["export", "--file", to_file]);
+    assert_eq!(
+        (&wrote["posts"], &wrote["muted_posts"]),
+        (&json!(1), &json!(2))
+    );
+    let wrote = ok(&home, &["export", "--file", to_file, "--all"]);
+    assert_eq!(wrote, expected);
+
+    // What makes no sense, or would do harm.
+    for args in [
+        &["export"][..],
+        &["export", "--all"],
+        &["export", "--file", "-"],
+        &["export", "--file", to_file, "--folder", to_folder],
+        &["export", "comp", "--folder", to_folder],
+        &["export", "--file", to_folder],
+        &["export", "--folder"],
+        &["export", "--count", "3", "--file", to_file],
+    ] {
+        assert_eq!(err(&home, args, 2)["kind"], "usage", "{args:?}");
+    }
+    let notes = dir.path().join("notes");
+    std::fs::create_dir(&notes).unwrap();
+    std::fs::write(notes.join("todo.txt"), "Milk").unwrap();
+    let e = err(&home, &["export", "--folder", notes.to_str().unwrap()], 1);
+    assert_eq!(e["kind"], "not_an_archive");
+    assert!(e["message"].as_str().unwrap().contains("todo.txt"));
+    let todo = notes.join("todo.txt");
+    let e = err(&home, &["export", "--file", todo.to_str().unwrap()], 1);
+    assert_eq!(e["kind"], "not_an_archive");
+    assert_eq!(std::fs::read_to_string(&todo).unwrap(), "Milk");
+
+    // Someone new has only the archive.
+    for (name, path) in [("bob", &file), ("carol", &folder)] {
+        let relay = start_relay().await;
+        for event in archive::read(path).unwrap().events {
+            relay.add_event(event).await.unwrap();
+        }
+        let url = relay.url().await.to_string();
+        let newcomer = dir.path().join(name);
+        ok(&newcomer, &["init", "--relay", &url]);
+        ok(&newcomer, &["subscribe", "test.kremvax"]);
+        ok(&newcomer, &["subscribe", "comp.lang.lisp"]);
+        ok(&newcomer, &["sync"]);
+        let list = ok(&newcomer, &["posts"]);
+        let mut ids: Vec<&Value> = list["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["id"])
+            .collect();
+        ids.sort_by_key(|id| id.as_str());
+        let mut expected = [&t, &r1, &lisp].map(|e| json!(e.id.to_hex()));
+        expected.sort_by_key(|id| id.as_str().unwrap().to_string());
+        assert!(ids.into_iter().eq(&expected), "{list}");
+        let shown = ok(&newcomer, &["show", &t.id.to_hex()]);
+        assert_eq!(shown["posts"][1]["author"]["name"], "rms");
+        assert_eq!(shown["posts"][1]["likes"]["count"], 1);
+    }
+}
+
+/// Whoever reads the events may stop before the last one.
+#[test]
+fn an_export_to_a_pipe_may_be_cut_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("alice");
+    ok(&home, &["init", "--relay", "ws://127.0.0.1:9"]);
+    // More than a pipe holds.
+    let store = home.join("data").join("events.db");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = Store::open(&store).await.unwrap();
+        let group = GroupName::parse("test.kremvax").unwrap();
+        for n in 0..8 {
+            let body = format!("{n} {}", "Hello. ".repeat(6_000));
+            let post = thread(&group, "Long", &body);
+            let post = post.finalize(&Keys::generate()).unwrap();
+            store.save(&post).await.unwrap();
+        }
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kremvax"))
+        .arg("--home")
+        .arg(&home)
+        .arg("export")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = [0];
+    child.stdout.take().unwrap().read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"{");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
 }
 
 /// What `relay` has with the id `id`.

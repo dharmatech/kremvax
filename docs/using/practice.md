@@ -25,6 +25,19 @@ On its first screen, remove the public relays and add
 The examples below refuse any relay that isn't on your machine: never
 point simulated spam at a public relay.
 
+## Posts from an archive
+
+The relay can start with the posts that [`kremvax
+export`](command-line.md#export-the-posts) wrote, a file or a folder:
+
+```sh
+cargo run -p kremvax-client --example local-relay 7777 kremvax.jsonl
+```
+
+It checks each post, and says how many it loaded. It never changes the
+archive. Then `kremvax browse --scan` lists the groups in it, and a sync
+fetches those you follow.
+
 ## Sample groups
 
 To try Browse without public relays, fill the local relay with sample

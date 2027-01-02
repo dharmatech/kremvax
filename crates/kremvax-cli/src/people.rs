@@ -23,7 +23,7 @@ pub async fn command(k: &Kremvax, mut args: Vec<String>, json: bool) -> Res {
 }
 
 /// `1 person`, `2 people`.
-fn persons(n: usize) -> String {
+pub fn persons(n: usize) -> String {
     if n == 1 {
         "1 person".to_string()
     } else {

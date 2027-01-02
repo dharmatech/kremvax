@@ -62,6 +62,7 @@ additions.
 | Replies to you, in any group | `replies` |
 | Posts in one list: the latest, one person's, or a group's | `posts [PREFIX] [--by PERSON \| --others] [--new] [--count N] [--days N]` |
 | Who has posted, by their first post | `people [PREFIX]` |
+| All posts in a file or a folder, for other programs | `export [PREFIX] --file PATH`, or `export --folder DIR` |
 | Your posts that people like, in any group | `likes`, or `likes --peek` for the number of new ones |
 | A thread (marks it read) | `show POST`, or `show POST --peek`, then `mark-read POST...` for each post as it is read |
 | Completing a name after `@` | `mentionable` |
@@ -95,6 +96,8 @@ alone, such as hints, is left out, not moved to standard error.
 told what to do instead: `post` and `reply` need `--file` or
 `--draft`, and `delete` needs `--yes`. `init --import` already reads
 the key from standard input and works as it does.
+`export` needs `--file` or `--folder`, since its events would go to standard
+output otherwise.
 
 **Ids.** Posts by their full id, 64 hex digits. Any form `show` accepts
 (a short id, `note1`, `nevent1`) is still accepted as input.
@@ -157,7 +160,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.29", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync", "posts", "people"] }
+{ "version": "0.1.0-alpha.29", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync", "posts", "people", "export"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -182,6 +185,7 @@ of their own:
 | `whole_sync` | 0.1.0-alpha.28 | `sync --whole`, and `asked_in_full` and `only_in_full` for each relay in `sync` |
 | `posts` | 0.1.0-alpha.29 | the `posts` command |
 | `people` | not released yet | the `people` command |
+| `export` | not released yet | the `export` command |
 
 ### `groups`
 
@@ -436,6 +440,56 @@ each once:
 - hidden: the reading mode hides all they wrote. When it shows any post of
   theirs, they are listed, and all their posts count.
 - deleted: they deleted all they wrote.
+
+### `export [PREFIX] [--file PATH | --folder DIR] [--all]`
+
+```json
+{
+  "file": null,
+  "folder": "/home/alice/kremvax-posts",
+  "mode": "everyone",
+  "posts": 123,
+  "people": 7,
+  "groups": ["comp.editors.emacs", "test.kremvax"],
+  "likes": 80,
+  "profiles": 8,
+  "trust_lists": 5,
+  "deletion_requests": 3,
+  "events": 219,
+  "bytes": 221874,
+  "files": 14,
+  "files_written": 2,
+  "files_removed": 0,
+  "muted_posts": 0,
+  "hidden_posts": 4,
+  "deleted_posts": 2,
+  "unsent_posts": 1,
+  "protected_posts": 0,
+  "expired_posts": 0,
+  "posts_without_thread": 0
+}
+```
+
+What was written, and where: `file` and `folder` are absolute paths, one of
+them `null`. The posts themselves are in the files, a signed event to a line
+([the layout](design/post-archive.md)). With `--json`, one of the two options
+has to be there, since without them the events go to standard output. `PREFIX`
+doesn't go with `--folder`. It asks no relay anything, and marks nothing read.
+
+`events` is how many lines there are: the posts, and the four kinds of event
+after them. `files` is how many files the folder has now. `files_written` of
+them were new or had changed, and `files_removed` had nothing left in them;
+when both are 0, the folder was up to date. For a file, they are 1, 1 and 0.
+
+The rest counts the posts left out, each once:
+
+- muted, and hidden by the reading mode: `--all` adds both.
+- deleted by their authors, not accepted by any relay yet, for their author
+  alone to send (NIP-70), or expired (NIP-40): nothing adds these.
+- without a thread: answers whose first post isn't stored here.
+
+Two errors are its own: `nothing_to_export` and `not_an_archive`. Nothing was
+written then.
 
 ### `likes [--peek]`
 
@@ -896,6 +950,8 @@ kinds carry fields of their own:
 | `draft` | A draft that can't be posted, or `post` with a top-level name such as `emacs`, where new threads don't go | |
 | `sync_first` | A change to the profile or trust list before they were fetched (after an import) | |
 | `relay` | Talking to relays failed | |
+| `nothing_to_export` | `export` found no posts to write, and wrote nothing | |
+| `not_an_archive` | `export` was to write over a file, or into a folder, that no export made | |
 | `error` | Anything else | |
 
 More kinds will come; a front end treats a kind it doesn't know as

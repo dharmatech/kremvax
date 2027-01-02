@@ -10,12 +10,13 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
+use kremvax_client::archive::FolderReport;
 use kremvax_client::nostr_sdk::prelude::{Metadata, PublicKey, ToBech32};
 use kremvax_client::text::{A_POST, Linked};
 use kremvax_client::traffic::{self, Question, Step};
 use kremvax_client::{
-    Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Mentionable, Muted,
-    MutedEntry, OlderReport, OutboxEntry, PeopleList, PostList, ReadingMode, RelayReport,
+    Activity, Author, BrowseList, DistrustedEntry, Event, EventId, Export, GroupNode, Mentionable,
+    Muted, MutedEntry, OlderReport, OutboxEntry, PeopleList, PostList, ReadingMode, RelayReport,
     RepliesToYou, ReplyToYou, ScanReport, Shown, SyncReport, ThreadSummary, ThreadView, Timestamp,
     TrustedEntry, Voucher, view,
 };
@@ -36,8 +37,8 @@ use serde::Serialize;
 /// and `--traffic` on `sync` and `browse --scan`), `older_threads`
 /// (`threads` says whether there may be older ones, and `--older` fetches
 /// them), `whole_sync` (`sync --whole`, and `sync` says how many groups
-/// each relay was asked about in full), `posts` (the `posts` command), and
-/// `people` (the `people` command).
+/// each relay was asked about in full), `posts` (the `posts` command),
+/// `people` (the `people` command), and `export` (the `export` command).
 pub const FEATURES: &[&str] = &[
     "json",
     "paths",
@@ -55,6 +56,7 @@ pub const FEATURES: &[&str] = &[
     "whole_sync",
     "posts",
     "people",
+    "export",
 ];
 
 fn hex(id: &EventId) -> String {
@@ -917,6 +919,89 @@ impl From<&kremvax_client::ListedPerson> for ListedPerson {
     }
 }
 
+/// What an export wrote, and where.
+#[derive(Debug, Serialize)]
+pub struct Exported {
+    /// Absolute. One of these two is there, and the other is null.
+    pub file: Option<String>,
+    pub folder: Option<String>,
+    pub mode: &'static str,
+    pub posts: usize,
+    /// How many people wrote those.
+    pub people: usize,
+    pub groups: Vec<String>,
+    pub likes: usize,
+    pub profiles: usize,
+    pub trust_lists: usize,
+    pub deletion_requests: usize,
+    /// All of these together: as many as there are lines.
+    pub events: usize,
+    pub bytes: u64,
+    /// How many files there are now, how many of them were new or had
+    /// changed, and how many had nothing left in them and were removed.
+    pub files: usize,
+    pub files_written: usize,
+    pub files_removed: usize,
+    /// Left out, unless `--all` was given: muted by the user, and hidden by
+    /// the reading mode.
+    pub muted_posts: usize,
+    pub hidden_posts: usize,
+    /// Left out whatever was given.
+    pub deleted_posts: usize,
+    pub unsent_posts: usize,
+    pub protected_posts: usize,
+    pub expired_posts: usize,
+    pub posts_without_thread: usize,
+}
+
+impl Exported {
+    pub fn to_file(export: &Export, file: String, bytes: u64) -> Self {
+        let report = FolderReport {
+            files: 1,
+            bytes,
+            written: 1,
+            removed: 0,
+        };
+        Self::new(export, Some(file), None, &report)
+    }
+
+    pub fn to_folder(export: &Export, folder: String, report: &FolderReport) -> Self {
+        Self::new(export, None, Some(folder), report)
+    }
+
+    fn new(
+        e: &Export,
+        file: Option<String>,
+        folder: Option<String>,
+        report: &FolderReport,
+    ) -> Self {
+        Self {
+            file,
+            folder,
+            mode: e.mode.as_str(),
+            posts: e.posts,
+            people: e.people,
+            groups: e.groups.iter().map(ToString::to_string).collect(),
+            likes: e.likes,
+            profiles: e.profiles,
+            trust_lists: e.trust_lists,
+            deletion_requests: e.deletion_requests,
+            events: e.archive.len(),
+            bytes: report.bytes,
+            files: report.files,
+            files_written: report.written,
+            files_removed: report.removed,
+            muted_posts: e.left_out.muted,
+            hidden_posts: e.left_out.hidden,
+            deleted_posts: e.left_out.deleted,
+            unsent_posts: e.left_out.unsent,
+            protected_posts: e.left_out.protected,
+            expired_posts: e.left_out.expired,
+            posts_without_thread: e.left_out.without_thread,
+        }
+    }
+}
+
 /// The user's posts that people like.
 #[derive(Debug, Serialize)]
 pub struct LikesOfYou {
@@ -1596,6 +1681,7 @@ pub fn library_error(e: &kremvax_client::Error) -> (&'static str, ErrorFields) {
         E::Draft(_) => "draft",
         E::OwnEventsNotFetched => "sync_first",
         E::Relay(_) => "relay",
+        E::NotAnArchive { .. } => "not_an_archive",
         _ => "error",
     };
     (kind, f)
@@ -1898,7 +1984,8 @@ mod tests {
                 "older_threads",
                 "whole_sync",
                 "posts",
-                "people"
+                "people",
+                "export"
             ])
         );
     }

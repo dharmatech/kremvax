@@ -4,6 +4,7 @@
 //! editor, and prints, as sentences or, with `--json`, as one JSON object
 //! (see the `json` module). All behavior lives in the library.
 
+mod export;
 mod json;
 mod people;
 mod posts;
@@ -97,6 +98,16 @@ Reading (works offline):
                               last, and how many posts. Your reading mode
                               and mutes apply; --all also lists the people
                               you muted. It asks no relay
+  export [PREFIX] [--file PATH | --folder DIR] [--all]
+                              Write the posts stored here, or those under
+                              PREFIX, for other Nostr programs to load: one
+                              signed event to a line. They go to standard
+                              output, or to the file PATH, or to DIR with a
+                              file for each group and month, where only
+                              what changed is written again. Posts you
+                              muted, and those your reading mode hides, are
+                              left out unless you add --all. Deleted and
+                              unsent ones always are
   likes [--peek]              List your posts that people like, in any
                               group, the latest like first. That makes them
                               old news; with --peek they stay new. Likes
@@ -188,8 +199,9 @@ the GROUP of `post` stands in for a missing Group: header.
 
 With --json, a command prints one JSON object instead of sentences, and
 an error is a JSON object too, with a kind programs can act on: see
-docs/json-output.md. `post` and `reply` then need --file or --draft, and
-`delete` needs --yes. Nothing is sent before the next sync.
+docs/json-output.md. `post` and `reply` then need --file or --draft,
+`export` needs --file or --folder, and `delete` needs --yes. Nothing is sent
+before the next sync.
 ";
 
 /// A failure, and whether it was the command line's fault.
@@ -525,6 +537,7 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
         }
         "posts" => posts::command(&k, args, json).await?,
         "people" => people::command(&k, args, json).await?,
+        "export" => export::command(&k, args, json).await?,
         "likes" => {
             let peek = take_flag(&mut args, "--peek");
             positional(args, [])?;
