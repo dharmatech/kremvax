@@ -92,7 +92,7 @@ fn draw(lines: &[String], before: usize) -> usize {
 }
 
 /// Columns and rows of the terminal.
-fn window_size() -> (usize, usize) {
+pub fn window_size() -> (usize, usize) {
     #[cfg(unix)]
     if let Ok(size) = rustix::termios::tcgetwinsize(std::io::stdout())
         && size.ws_col > 0

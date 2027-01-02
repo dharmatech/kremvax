@@ -5,6 +5,7 @@
 //! (see the `json` module). All behavior lives in the library.
 
 mod json;
+mod posts;
 mod progress;
 mod traffic;
 
@@ -14,13 +15,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
-use kremvax_client::nostr_sdk::prelude::{PublicKey, ToBech32};
+use kremvax_client::nostr_sdk::prelude::ToBech32;
 use kremvax_client::view::{short_id, utc_date, utc_datetime};
 use kremvax_client::{
     Activity, Author, BrowseList, Draft, Event, EventId, GroupName, GroupNode, Kremvax, Likes,
-    LikesOfYou, Mentionable, Missed, Mute, Muted, MutedEntry, OlderReport, Paths, ProfileUpdate,
-    ReadingMode, RelayReport, ScanReport, Shown, SyncOptions, SyncReport, ThreadView, compose,
-    config, trust,
+    LikesOfYou, Mention, Mentionable, Missed, Mute, Muted, MutedEntry, OlderReport, Paths,
+    ProfileUpdate, ReadingMode, RelayReport, ScanReport, Shown, SyncOptions, SyncReport,
+    ThreadView, compose, config, trust,
 };
 use progress::Live;
 use serde::Serialize;
@@ -76,6 +77,16 @@ Reading (works offline):
                               yours, are in threads you started, or mention
                               you, in any group. Your reading mode and
                               mutes apply
+  posts [PREFIX] [--by PERSON] [--new] [--count N] [--days N] [--all] [--full]
+                              List the latest 20 posts in the groups you
+                              follow, newest first, or in the groups under
+                              PREFIX, followed or not. --by lists one
+                              person's posts, whatever your reading mode
+                              (`--by me` lists yours), and --new only those
+                              you haven't read. --count N lists the latest N,
+                              and --days N all of the last N days. --all also
+                              lists the posts you muted, and --full shows
+                              each post's text. Nothing is marked read
   likes [--peek]              List your posts that people like, in any
                               group, the latest like first. That makes them
                               old news; with --peek they stay new. Likes
@@ -293,6 +304,17 @@ fn take_value(args: &mut Vec<String>, name: &str) -> Res<Option<String>> {
     Ok(values.pop())
 }
 
+/// Remove `--name N`, a number of `things` of at least 1.
+fn take_number(args: &mut Vec<String>, name: &str, things: &str) -> Res<Option<u64>> {
+    match take_value(args, name)? {
+        None => Ok(None),
+        Some(n) => match n.parse::<u64>() {
+            Ok(n) if n > 0 => Ok(Some(n)),
+            _ => usage(format!("{name} needs a number of {things}, not {n:?}")),
+        },
+    }
+}
+
 fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
     let before = args.len();
     args.retain(|a| a != name);
@@ -316,6 +338,15 @@ fn positional<const N: usize>(args: Vec<String>, names: [&str; N]) -> Res<[Strin
 
 fn group(name: &str) -> Res<GroupName> {
     Ok(GroupName::parse(name)?)
+}
+
+/// The group, or branch of groups, that may be the last argument.
+fn prefix(args: Vec<String>) -> Res<Option<GroupName>> {
+    if args.is_empty() {
+        return Ok(None);
+    }
+    let [name] = positional(args, ["group name"])?;
+    Ok(Some(group(&name)?))
 }
 
 fn paths(home: Option<String>) -> Res<Paths> {
@@ -463,20 +494,8 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
             if traffic && !scan {
                 return usage("--traffic needs --scan: without it, browse asks no relay");
             }
-            let days = match take_value(&mut args, "--days")? {
-                None => 30,
-                Some(d) => match d.parse::<u64>() {
-                    Ok(n) if n > 0 => n,
-                    _ => return usage(format!("--days needs a number of days, not {d:?}")),
-                },
-            };
-            let prefix = match args.len() {
-                0 => None,
-                _ => {
-                    let [name] = positional(args, ["group name"])?;
-                    Some(group(&name)?)
-                }
-            };
+            let days = take_number(&mut args, "--days", "days")?.unwrap_or(30);
+            let prefix = prefix(args)?;
             browse(&k, prefix.as_ref(), scan, traffic, days, json).await?;
         }
         "sync" => {
@@ -494,6 +513,7 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
             positional(args, [])?;
             replies_to_you(&k, json).await?;
         }
+        "posts" => posts::command(&k, args, json).await?,
         "likes" => {
             let peek = take_flag(&mut args, "--peek");
             positional(args, [])?;
@@ -1745,7 +1765,7 @@ fn render_thread(view: &ThreadView, all: bool) -> String {
             text("(a reply to a post that is not available here)");
         }
         match &post.body {
-            Some(body) => kremvax_client::text::name_mentions(body, |pk| mention_name(post, pk))
+            Some(body) => name_mentions(body, &post.mentions)
                 .lines()
                 .for_each(|l| text(&clean(l))),
             None => text("(deleted by its author)"),
@@ -2752,13 +2772,15 @@ fn author_name(author: &Author) -> String {
     out
 }
 
-/// How a post's text shows a mention of `pubkey`: `@` and the person's
-/// name with their marks.
-fn mention_name(post: &kremvax_client::PostView, pubkey: &PublicKey) -> String {
-    match post.mentions.iter().find(|m| m.person.pubkey == *pubkey) {
-        Some(m) => format!("@{}", author_name(&m.person)),
-        None => format!("@{}", kremvax_client::view::short_npub(pubkey)),
-    }
+/// A post's text as it is shown: each mention is `@` and the person's name
+/// with their marks.
+fn name_mentions(body: &str, mentions: &[Mention]) -> String {
+    kremvax_client::text::name_mentions(body, |pubkey| {
+        match mentions.iter().find(|m| m.person.pubkey == *pubkey) {
+            Some(m) => format!("@{}", author_name(&m.person)),
+            None => format!("@{}", kremvax_client::view::short_npub(pubkey)),
+        }
+    })
 }
 
 /// What the marks among `authors` mean, one line each, for the end of a

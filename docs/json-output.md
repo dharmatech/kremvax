@@ -60,6 +60,7 @@ additions.
 | Browse the hierarchy | `browse [PREFIX] [--scan]` |
 | Thread list | `threads GROUP`, or `threads GROUP --older` to fetch older ones first |
 | Replies to you, in any group | `replies` |
+| Posts in one list: the latest, one person's, or a group's | `posts [PREFIX] [--by PERSON] [--new] [--count N] [--days N]` |
 | Your posts that people like, in any group | `likes`, or `likes --peek` for the number of new ones |
 | A thread (marks it read) | `show POST`, or `show POST --peek`, then `mark-read POST...` for each post as it is read |
 | Completing a name after `@` | `mentionable` |
@@ -155,7 +156,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.28", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync"] }
+{ "version": "0.1.0-alpha.28", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync", "posts"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -178,6 +179,7 @@ of their own:
 | `traffic` | 0.1.0-alpha.27 | the `traffic` command, and `--traffic` on `sync` and `browse --scan` |
 | `older_threads` | 0.1.0-alpha.27 | `may_have_older` and `older` in `threads`, and `threads --older` |
 | `whole_sync` | 0.1.0-alpha.28 | `sync --whole`, and `asked_in_full` and `only_in_full` for each relay in `sync` |
+| `posts` | not released yet | the `posts` command |
 
 ### `groups`
 
@@ -323,6 +325,72 @@ thread: the replies they leave out are only counted, in
 left out. `unread` comes from the same read marks as `show`: reading
 the thread marks the reply read. Unlike `show`, `replies` marks
 nothing read.
+
+### `posts [PREFIX]`
+
+```json
+{
+  "mode": "everyone",
+  "posts": [
+    {
+      "id": "…",
+      "thread": "…",
+      "parent": "…",
+      "group": "test.kremvax",
+      "subject": "This is a test",
+      "author": PERSON,
+      "created_at": 1766300000,
+      "to_your_post": true,
+      "in_your_thread": false,
+      "mentions_you": false,
+      "unread": true,
+      "muted": false,
+      "excerpt": "Hey nooga! Welcome.",
+      "body": null,
+      "mentions": []
+    }
+  ],
+  "total": 142,
+  "muted_posts": 0,
+  "hidden_posts": 2,
+  "deleted_posts": 1
+}
+```
+
+Posts stored locally, newest first, from however many threads they are in.
+It asks no relay anything, and marks nothing read. Without arguments, these
+are the latest 20 in the groups you follow, your own included. The arguments
+mean what they do in the text, and can be combined:
+
+| Argument | What it lists |
+|---|---|
+| `PREFIX` | posts in that group and the groups under it, followed or not |
+| `--by PERSON` | one person's posts: an `npub`, a post's id, a name, or `me`. A name several people use is the error `several_people` |
+| `--new` | posts you haven't read |
+| `--count N` | the latest N instead of 20 |
+| `--days N` | posts of the last N days: all of them, unless `--count` says how many |
+| `--all` | also posts by people you muted and in threads you muted |
+| `--full` | the same posts, with `body` and `mentions` |
+
+A row starts with the fields of a row of `replies`, which mean the same, so
+one piece of code can draw both lists. In your own posts, `to_your_post`,
+`in_your_thread`, `mentions_you` and `unread` are always false. The first post
+of a thread has its own `id` as `thread` and `parent`. The rest is only here:
+
+- `excerpt` is the start of the text on one line, made as in `show`.
+- `muted` says that you muted the author or the thread. It is never true
+  without `--all`. Such a post can be `unread` here, though it counts as
+  unread nowhere else.
+- `body` is the text as written, and `mentions` the people it mentions, as
+  in `show`. Without `--full`, they are `null` and empty.
+
+`total` is how many posts there are to list, of which `posts` has the
+latest. `muted_posts`, `hidden_posts` and `deleted_posts` count those left
+out: muted, hidden by the reading mode, and deleted by their authors. Each
+is counted once, and only if it is among those you asked for; `--count`
+makes no difference. With `--by`, the reading mode hides nothing, since you
+asked for that person. Posts whose thread isn't stored here are neither
+listed nor counted, as `show` can't show them either.
 
 ### `likes [--peek]`
 

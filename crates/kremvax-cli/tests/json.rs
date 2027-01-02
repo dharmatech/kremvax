@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use kremvax_client::GroupName;
-use kremvax_client::kremvax_core::thread;
+use kremvax_client::kremvax_core::{reply, thread};
 use nostr_sdk::prelude::*;
 use serde_json::{Value, json};
 
@@ -952,4 +952,202 @@ async fn what_is_written_is_sent_at_once() {
         "{said}"
     );
     assert_eq!(waiting(&kay), 1);
+}
+
+/// `posts` lists what is stored here in one list, and asks no relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_front_end_lists_posts_from_many_threads() {
+    let relay = start_relay().await;
+    let url = relay.url().await.to_string();
+    let [ggxx, rms, copy] = [(); 3].map(|_| Keys::generate());
+    let now = Timestamp::now().as_secs();
+    let sign = |builder: EventBuilder, keys: &Keys, hours_ago: u64| {
+        let at = Timestamp::from(now - hours_ago * 60 * 60);
+        builder.custom_created_at(at).finalize(keys).unwrap()
+    };
+    let group = |name: &str| GroupName::parse(name).unwrap();
+    for (keys, name) in [(&ggxx, "ggxx"), (&rms, "rms"), (&copy, "RMS")] {
+        let profile = Metadata::new().name(name).as_json();
+        let profile = EventBuilder::new(Kind::Metadata, profile);
+        relay.add_event(sign(profile, keys, 90)).await.unwrap();
+    }
+    let t = thread(&group("test.kremvax"), "Editors", "Which one?");
+    let t = sign(t, &ggxx, 80);
+    let answer = |to: &Event, body: &str| reply(&t, to, body, None, None).unwrap();
+    let r1 = sign(answer(&t, "Emacs."), &rms, 70);
+    let r2 = sign(answer(&t, "Mine."), &copy, 60);
+    let lisp = thread(&group("comp.lang.lisp"), "Macros", "Why *not*?");
+    let lisp = sign(lisp, &ggxx, 2);
+    for event in [&t, &r1, &r2, &lisp] {
+        relay.add_event(event.clone()).await.unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("alice");
+    ok(&home, &["init", "--relay", &url]);
+    let features = ok(&home, &["version"])["features"].clone();
+    assert!(features.as_array().unwrap().contains(&json!("posts")));
+    let nothing = text(&home, &["posts"]);
+    assert!(nothing.starts_with("No posts in the groups you follow.\nYou don't follow any"));
+    ok(&home, &["subscribe", "test.kremvax"]);
+    ok(&home, &["sync"]);
+    ok(&home, &["browse", "comp", "--scan"]);
+    let npub = ok(&home, &["whoami"])["npub"].as_str().unwrap().to_string();
+    // ggxx answers Alice's post, and mentions her.
+    let (code, mine) = kremvax(
+        &home,
+        &["reply", &r1.id.to_hex(), "--file", "-"],
+        "Subject: Editors\n\nVi.\n",
+    );
+    assert_eq!(code, 0, "{mine}");
+    let mine = mine["id"].as_str().unwrap().to_string();
+    ok(&home, &["sync"]);
+    let vi = relay_event(&relay, &mine).await;
+    let body = format!("Ask nostr:{npub}.\n\nAgain.");
+    let r3 = sign(answer(&vi, &body), &ggxx, 0);
+    relay.add_event(r3.clone()).await.unwrap();
+    ok(&home, &["sync"]);
+    // From here on, everything comes from the local store.
+    relay.shutdown();
+
+    let id = |e: &Event| json!(e.id.to_hex());
+    let ids = |args: &[&str]| -> Vec<Value> {
+        let list = ok(&home, &[&["posts"][..], args].concat());
+        let posts = list["posts"].as_array().unwrap().iter();
+        posts.map(|p| p["id"].clone()).collect()
+    };
+    let sorted = |mut ids: Vec<Value>| {
+        ids.sort_by_key(|id| id.as_str().unwrap().to_string());
+        ids
+    };
+    // ggxx's answer may be of the same second as Alice's post.
+    let listed = ids(&[]);
+    assert_eq!(listed.len(), 5);
+    assert_eq!(
+        sorted(listed[..2].to_vec()),
+        sorted(vec![json!(mine), id(&r3)])
+    );
+    assert_eq!(listed[2..], [id(&r2), id(&r1), id(&t)]);
+
+    // A group Alice doesn't follow, and the branch above it.
+    assert_eq!(ids(&["comp.lang.lisp"]), [id(&lisp)]);
+    assert_eq!(ids(&["comp"]), [id(&lisp)]);
+    assert_eq!(ids(&["rec"]), [] as [Value; 0]);
+
+    // By name, by key, by post, and Alice herself.
+    assert_eq!(ids(&["--by", "ggxx"]), [id(&r3), id(&t)]);
+    assert_eq!(ids(&["--by", &t.id.to_hex()[..8]]), [id(&r3), id(&t)]);
+    for me in ["me", "Me", &npub] {
+        assert_eq!(ids(&["--by", me]), [json!(mine)]);
+    }
+    let e = err(&home, &["posts", "--by", "rms"], 1);
+    assert_eq!(e["kind"], "several_people");
+    assert_eq!(e["npubs"].as_array().unwrap().len(), 2);
+    let e = err(&home, &["posts", "--by", "nobody here"], 1);
+    assert_eq!(e["kind"], "not_a_person");
+
+    // How many, since when, and not read yet.
+    let list = ok(&home, &["posts", "--count", "1", "--by=ggxx"]);
+    assert_eq!(list["posts"].as_array().unwrap().len(), 1);
+    assert_eq!(list["total"], 2);
+    assert_eq!(ids(&["--days", "1"]).len(), 2);
+    assert_eq!(ids(&["--days", "3"])[2..], [id(&r2), id(&r1)]);
+    ok(&home, &["mark-read", &r2.id.to_hex()]);
+    assert_eq!(ids(&["--new"]), [id(&r3), id(&r1), id(&t)]);
+    assert_eq!(ids(&["--new", "comp", "--by", "ggxx"]), [id(&lisp)]);
+    assert_eq!(ids(&["--new"]).len(), 3, "listing marks nothing read");
+    for args in [
+        &["--count", "0"][..],
+        &["--count", "many"],
+        &["--days", "0"],
+        &["--count"],
+        &["comp", "rec"],
+        &["--threads"],
+    ] {
+        let e = err(&home, &[&["posts"][..], args].concat(), 2);
+        assert_eq!(e["kind"], "usage", "{args:?}");
+    }
+
+    // A row is a row of `replies`, and more.
+    let list = ok(&home, &["posts", "--by", "ggxx", "--count", "1"]);
+    let row = list["posts"][0].as_object().unwrap().clone();
+    let replies = ok(&home, &["replies"]);
+    assert_eq!(replies["replies"].as_array().unwrap().len(), 1);
+    let reply = replies["replies"][0].as_object().unwrap();
+    for (field, value) in reply {
+        assert_eq!(row.get(field), Some(value), "{field}");
+    }
+    let mut more: Vec<&str> = row.keys().map(String::as_str).collect();
+    more.retain(|field| !reply.contains_key(*field));
+    more.sort_unstable();
+    assert_eq!(more, ["body", "excerpt", "mentions", "muted"]);
+    assert_eq!(reply["to_your_post"], true);
+    assert_eq!(reply["mentions_you"], true);
+    let short = kremvax_client::view::short_npub(&PublicKey::parse(&npub).unwrap());
+    assert_eq!(row["excerpt"], format!("Ask @{short}. Again."));
+    assert_eq!((&row["body"], &row["mentions"]), (&json!(null), &json!([])));
+    let list = ok(&home, &["posts", "--by", "ggxx", "--count", "1", "--full"]);
+    let row = &list["posts"][0];
+    assert_eq!(row["body"], body);
+    assert_eq!(row["mentions"][0]["person"]["npub"], npub);
+    assert_eq!(
+        (&row["mentions"][0]["start"], &row["mentions"][0]["end"]),
+        (&json!(4), &json!(4 + "nostr:".len() + npub.len()))
+    );
+
+    // What is left out is counted.
+    let counts = |args: &[&str]| -> Vec<u64> {
+        let list = ok(&home, &[&["posts"][..], args].concat());
+        ["total", "muted_posts", "hidden_posts", "deleted_posts"]
+            .map(|field| list[field].as_u64().unwrap())
+            .to_vec()
+    };
+    assert_eq!(counts(&[]), [5, 0, 0, 0]);
+    ok(&home, &["mute", "author", &r2.id.to_hex()]);
+    ok(&home, &["reading-mode", "trusted"]);
+    ok(&home, &["delete", &mine, "--yes"]);
+    // Alice answered rms there, so he is not one of those hidden.
+    assert_eq!(counts(&[]), [1, 1, 2, 1]);
+    assert_eq!(counts(&["--all"]), [2, 0, 2, 1]);
+    assert_eq!(counts(&["--by", "ggxx"]), [2, 0, 0, 0]);
+    let list = ok(&home, &["posts", "--all"]);
+    assert_eq!(list["mode"], "trusted");
+    let muted: Vec<&Value> = list["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["muted"])
+        .collect();
+    assert_eq!(muted, [true, false]);
+
+    // And in words, whole when it isn't for a terminal.
+    let said = text(&home, &["posts", "--all"]);
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines[0], "Posts in the groups you follow: 2, 1 new");
+    let at = |e: &Event| kremvax_client::view::utc_minute(e.created_at);
+    assert_eq!(
+        lines[3],
+        format!(
+            "m  {}  {}  RMS   test.kremvax  Editors · Mine.",
+            &r2.id.to_hex()[..8],
+            at(&r2)
+        )
+    );
+    assert!(lines[4].starts_with("*  ") && lines[4].ends_with("Editors · Emacs."));
+    assert_eq!(
+        *lines.last().unwrap(),
+        "Not listed: 2 posts from people you don't know, which your reading mode (trusted) \
+         hides, and 1 post its author deleted."
+    );
+}
+
+/// What `relay` has with the id `id`.
+async fn relay_event(relay: &MockRelay, id: &str) -> Event {
+    let client = Client::default();
+    client.add_relay(relay.url().await).await.unwrap();
+    client.connect().await;
+    let filter = Filter::new().id(EventId::from_hex(id).unwrap());
+    let found = client.fetch_events(filter).await.unwrap();
+    client.shutdown().await;
+    found.into_iter().next().unwrap()
 }

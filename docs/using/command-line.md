@@ -14,6 +14,7 @@ kremvax post comp.lang.lisp                # opens your editor
 kremvax sync                               # fetches new posts
 kremvax threads comp.lang.lisp
 kremvax replies                            # replies to you and mentions, in any group
+kremvax posts                              # the latest posts in your groups, in one list
 kremvax likes                              # your posts that people like, in any group
 kremvax show 3fa9c1d2                      # an id from the list; --peek leaves it unread
 kremvax reply 3fa9c1d2
@@ -78,6 +79,45 @@ in its thread. It fetches the likes of your posts too: `kremvax likes`
 lists the posts and who likes them, with `*` on those with new likes. A
 group you only looked into isn't otherwise kept up to date: `browse GROUP
 --scan` looks again.
+
+## All posts in one list
+
+`kremvax posts` lists posts rather than threads: the latest 20 in the
+groups you follow, your own included, newest first. It reads what is stored
+here and asks no relay, so run `kremvax sync` first for the latest.
+
+```text
+   ID        DATE (UTC)        FROM   GROUP           SUBJECT · TEXT
+*@ 3fa9c1d2  2027-01-01 07:22  rms    comp.lang.lisp  Macros · Functions first, and…
+   7f3e78f7  2027-01-01 06:40  alice  comp.lang.lisp  Macros · Do you reach for macros…
+```
+
+`*` is new, and `@` is for you: it answers one of your posts, is in a
+thread you started, or mentions you. After the subject comes how the text
+starts, without what it quotes. A terminal shows as much of it as fits; a
+file or another program gets the whole line.
+
+These narrow the list, alone or together:
+
+```sh
+kremvax posts comp.lang                    # comp.lang and the groups under it
+kremvax posts --by alice                   # one person: a name, an npub or a post
+kremvax posts --by me                      # your own
+kremvax posts --new                        # those you haven't read
+kremvax posts --count 50                   # more than 20
+kremvax posts --days 7                     # all of the last 7 days
+kremvax posts comp.lang --by alice --new --full   # with the whole text of each
+```
+
+- You don't need to follow a group to list it by name. Without a name, only
+  the groups you follow are listed, with `--by` too.
+- Posts from people you muted, and in threads you muted, are left out unless
+  you add `--all`, which marks them `m`.
+- [Your reading mode](#choose-what-you-see-of-strangers) applies, but not
+  with `--by`: you asked for that person.
+- The last line counts what was left out, deleted posts too.
+- Nothing is marked read. `kremvax show ID` shows a post in its thread, and
+  marks the thread read.
 
 ## Mute a person or a thread
 
@@ -161,7 +201,8 @@ KREMVAX_HOME=/tmp/bob kremvax trust ALICES_NPUB
 
 ## Offline, and sending
 
-Reading never needs the network: `threads` and `show` read the local store.
+Reading never needs the network: `threads`, `posts` and `show` read the local
+store.
 
 What you write goes to all your relays at once: posts, replies, likes,
 deletions, your trust list and your profile. So others have it with their next

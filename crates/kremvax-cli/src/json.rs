@@ -15,9 +15,9 @@ use kremvax_client::text::{A_POST, Linked};
 use kremvax_client::traffic::{self, Question, Step};
 use kremvax_client::{
     Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Mentionable, Muted,
-    MutedEntry, OlderReport, OutboxEntry, ReadingMode, RelayReport, RepliesToYou, ReplyToYou,
-    ScanReport, Shown, SyncReport, ThreadSummary, ThreadView, Timestamp, TrustedEntry, Voucher,
-    view,
+    MutedEntry, OlderReport, OutboxEntry, PostList, ReadingMode, RelayReport, RepliesToYou,
+    ReplyToYou, ScanReport, Shown, SyncReport, ThreadSummary, ThreadView, Timestamp, TrustedEntry,
+    Voucher, view,
 };
 use serde::Serialize;
 
@@ -35,8 +35,8 @@ use serde::Serialize;
 /// (`sync` counts the posts to read), `traffic` (the `traffic` command,
 /// and `--traffic` on `sync` and `browse --scan`), `older_threads`
 /// (`threads` says whether there may be older ones, and `--older` fetches
-/// them), and `whole_sync` (`sync --whole`, and `sync` says how many groups
-/// each relay was asked about in full).
+/// them), `whole_sync` (`sync --whole`, and `sync` says how many groups
+/// each relay was asked about in full), and `posts` (the `posts` command).
 pub const FEATURES: &[&str] = &[
     "json",
     "paths",
@@ -52,6 +52,7 @@ pub const FEATURES: &[&str] = &[
     "traffic",
     "older_threads",
     "whole_sync",
+    "posts",
 ];
 
 fn hex(id: &EventId) -> String {
@@ -738,7 +739,7 @@ pub struct Replies {
     pub hidden_replies: usize,
 }
 
-/// One reply to the user.
+/// One reply to the user, and how every row of `posts` starts.
 #[derive(Debug, Serialize)]
 pub struct Reply {
     pub id: String,
@@ -782,6 +783,78 @@ impl From<&ReplyToYou> for Reply {
             in_your_thread: r.in_your_thread,
             mentions_you: r.mentions_you,
             unread: r.unread,
+        }
+    }
+}
+
+/// Posts from many threads in one list.
+#[derive(Debug, Serialize)]
+pub struct Posts {
+    pub mode: &'static str,
+    /// Newest first.
+    pub posts: Vec<ListedPost>,
+    /// How many there are to list: more than in `posts` when only the
+    /// newest were asked for.
+    pub total: usize,
+    /// Left out: by people the user muted, or in threads they muted.
+    pub muted_posts: usize,
+    /// Left out: by people the user doesn't know, which the reading mode
+    /// hides.
+    pub hidden_posts: usize,
+    /// Left out: deleted by their authors.
+    pub deleted_posts: usize,
+}
+
+/// One post in a list: a row of `replies`, and more.
+#[derive(Debug, Serialize)]
+pub struct ListedPost {
+    #[serde(flatten)]
+    pub row: Reply,
+    /// By someone the user muted, or in a thread they muted. Only with
+    /// `--all`.
+    pub muted: bool,
+    /// The start of what its author wrote, on one line.
+    pub excerpt: String,
+    /// With `--full`.
+    pub body: Option<String>,
+    /// The people the body mentions, in order, with `--full`.
+    pub mentions: Vec<Mention>,
+}
+
+impl Posts {
+    pub fn new(l: &PostList, full: bool) -> Self {
+        Self {
+            mode: l.mode.as_str(),
+            posts: l.posts.iter().map(|p| ListedPost::new(p, full)).collect(),
+            total: l.total,
+            muted_posts: l.muted,
+            hidden_posts: l.unknown,
+            deleted_posts: l.deleted,
+        }
+    }
+}
+
+impl ListedPost {
+    fn new(p: &kremvax_client::ListedPost, full: bool) -> Self {
+        let mentions = p.mentions.iter().filter(|_| full);
+        Self {
+            row: Reply {
+                id: hex(&p.id),
+                thread: hex(&p.thread),
+                parent: hex(&p.parent),
+                group: p.group.to_string(),
+                subject: p.subject.clone(),
+                author: Person::from(&p.author),
+                created_at: secs(p.created_at),
+                to_your_post: p.to_your_post,
+                in_your_thread: p.in_your_thread,
+                mentions_you: p.mentions_you,
+                unread: p.unread,
+            },
+            muted: p.muted,
+            excerpt: p.excerpt.clone(),
+            body: full.then(|| p.body.clone()),
+            mentions: mentions.map(|m| Mention::new(&p.body, m)).collect(),
         }
     }
 }
@@ -1765,7 +1838,8 @@ mod tests {
                 "new_posts",
                 "traffic",
                 "older_threads",
-                "whole_sync"
+                "whole_sync",
+                "posts"
             ])
         );
     }
