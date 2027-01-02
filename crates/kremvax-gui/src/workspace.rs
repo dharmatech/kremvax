@@ -12,6 +12,12 @@
 //! unfolds it. Groups with such a name belong to other Nostr clients, and
 //! are read by subscribing to them by name.
 //!
+//! At the top, **Latest posts** lists posts rather than threads: what other
+//! people wrote in all the subscribed groups, newest first, and with Include
+//! mine the user's own too. Choosing one shows that post alone, and marks
+//! only it read. Show in thread shows the whole thread at that post, and Back
+//! returns. The up and down keys move through the list.
+//!
 //! Above the switch, **Replies to you** lists the threads holding replies
 //! to the user's posts, posts in threads they started, and posts that
 //! mention them, in any group,
@@ -67,10 +73,12 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::assets;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::tooltip::Tooltip;
@@ -82,9 +90,9 @@ use gpui_kit::*;
 use kremvax_client::text::Linked;
 use kremvax_client::{
     Author, BrowseList, Downloaded, EventId, Fetched, GroupName, GroupNode, GroupSummary, Kremvax,
-    LikesOfYou, Missed, Mute, Muted, OutboxEntry, PostView, PublicKey, ReadingMode, RepliesToYou,
-    Result, ScanReport, Shown, SyncOptions, SyncReport, ThreadLayout, ThreadSummary, ThreadView,
-    Timestamp, text, view,
+    LikesOfYou, Missed, Mute, Muted, OutboxEntry, PostList, PostQuery, PostView, PublicKey,
+    ReadingMode, RepliesToYou, Result, ScanReport, Shown, SyncOptions, SyncReport, ThreadLayout,
+    ThreadSummary, ThreadView, Timestamp, text, view,
 };
 
 use crate::backend::Backend;
@@ -103,6 +111,11 @@ const MAX_BODY_WIDTH: f32 = 760.0;
 const NAME_LINE: f32 = 26.0;
 /// Height of a row in the thread list.
 const THREAD_ROW: f32 = 30.0;
+/// How many of the latest posts are listed at first, and how many more Show
+/// more adds.
+const LATEST: usize = 50;
+/// Height of a row in that list.
+const LATEST_ROW: f32 = 50.0;
 /// Height of a row in the list of the user's posts that people like.
 const LIKED_ROW: f32 = 44.0;
 /// Width of its column of counts: room for a heart and four digits.
@@ -136,6 +149,16 @@ pub struct Workspace {
     backend: Backend,
     me: Option<Author>,
     groups: Vec<GroupSummary>,
+    /// The latest posts; `None` until first listed.
+    latest: Option<PostList>,
+    /// How many of them were asked for. There are more once others came in
+    /// above them.
+    latest_count: usize,
+    latest_scroll: UniformListScrollHandle,
+    /// Has the keyboard while the reader moves through them.
+    latest_focus: FocusHandle,
+    /// The same, after a click in the post shown alone.
+    alone_focus: FocusHandle,
     /// `None` until first read from the store.
     replies: Option<RepliesToYou>,
     /// The user's posts that people like; `None` until first read.
@@ -165,8 +188,8 @@ pub struct Workspace {
     unknown_column: bool,
     thread_scroll: UniformListScrollHandle,
     open: Option<OpenThread>,
-    /// The post to scroll to in the thread being opened.
-    go_to: Option<EventId>,
+    /// The post being opened, until its thread has been read.
+    go_to: Option<GoTo>,
     /// What was open before, the latest last, as the reader left it.
     places: Vec<Place>,
     /// The post being downloaded.
@@ -193,10 +216,20 @@ pub struct Workspace {
 enum Showing {
     /// The threads of `group`, if one is selected.
     Group,
+    /// The latest posts in the subscribed groups; `group` is `None`.
+    Latest,
     /// The threads holding replies to the user; `group` is `None`.
     Replies,
     /// The user's posts that people like; `group` is `None`.
     Likes,
+}
+
+/// A post to open, and how.
+#[derive(Clone, Copy)]
+struct GoTo {
+    post: EventId,
+    /// Show only that post, not its thread around it.
+    alone: bool,
 }
 
 /// A message under the top bar.
@@ -438,6 +471,8 @@ struct OpenThread {
     focus: Option<EventId>,
     /// The post the tree shows.
     chosen: EventId,
+    /// Only that post is shown, whatever the layout.
+    alone: bool,
 }
 
 impl OpenThread {
@@ -618,6 +653,11 @@ impl Workspace {
             backend,
             me: None,
             groups: Vec::new(),
+            latest: None,
+            latest_count: LATEST,
+            latest_scroll: UniformListScrollHandle::new(),
+            latest_focus: cx.focus_handle(),
+            alone_focus: cx.focus_handle(),
             replies: None,
             likes: None,
             fresh_likes: HashSet::new(),
@@ -819,10 +859,7 @@ impl Workspace {
                 this.refresh_browse(cx);
                 this.refresh_groups(cx);
                 this.refresh_threads(cx);
-                if let Some(open) = &this.open {
-                    let id = open.view.id;
-                    this.open_thread(id, cx);
-                }
+                this.read_again(cx);
                 if !this.browse.queued.is_empty() {
                     let next = this.browse.queued.remove(0);
                     this.start_scan(next, cx);
@@ -895,6 +932,161 @@ impl Workspace {
         cx.notify();
     }
 
+    /// List the latest posts in the subscribed groups. They start at the
+    /// newest, however far down the list was read the last time.
+    fn show_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.showing == Showing::Latest {
+            self.refresh_threads(cx);
+        } else {
+            self.showing = Showing::Latest;
+            self.group = None;
+            self.show_muted = false;
+            self.show_unknown = false;
+            self.set_threads(Vec::new());
+            self.latest_count = LATEST;
+            self.scroll_latest(Pixels::ZERO);
+            self.refresh_latest(None, cx);
+        }
+        self.latest_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Read the latest posts, at least down to `down_to`.
+    fn refresh_latest(&mut self, down_to: Option<EventId>, cx: &mut Context<Self>) {
+        let query = PostQuery {
+            others: !self.backend.kremvax().include_mine(),
+            count: Some(self.latest_count),
+            down_to,
+            ..PostQuery::default()
+        };
+        self.tasks.threads = Some(self.backend.run(
+            cx,
+            move |k| async move { k.posts(&query).await },
+            |this, result, cx| {
+                if this.showing != Showing::Latest {
+                    return;
+                }
+                match result {
+                    Ok(latest) => {
+                        this.set_latest(latest);
+                        cx.notify();
+                    }
+                    Err(e) => this.report(e, cx),
+                }
+            },
+        ));
+    }
+
+    /// The last of the latest posts listed, of those Include mine lists.
+    fn last_listed(&self) -> Option<EventId> {
+        let k = self.backend.kremvax();
+        let mine = k.include_mine();
+        let mut posts = self.latest.as_ref()?.posts.iter().rev();
+        posts
+            .find(|p| mine || p.author.pubkey != k.public_key())
+            .map(|p| p.id)
+    }
+
+    /// Take on the latest posts just read. Where the reader has scrolled
+    /// down the list, it stays at what they see, whatever came in above. At
+    /// its top, they see what came in. Nor is there a place to stay at when
+    /// all of it has gone, as the reading mode can do.
+    fn set_latest(&mut self, latest: PostList) {
+        let top = -self.latest_scroll.0.borrow().base_handle.offset().y;
+        if let Some(old) = &self.latest
+            && top > Pixels::ZERO
+        {
+            let first = (top / px(LATEST_ROW)) as usize;
+            let moved = old
+                .posts
+                .iter()
+                .enumerate()
+                .skip(first)
+                .find_map(|(was, p)| {
+                    let is = latest.posts.iter().position(|q| q.id == p.id)?;
+                    Some(is as f32 - was as f32)
+                });
+            self.scroll_latest(match moved {
+                Some(rows) => top + px(rows * LATEST_ROW),
+                None => Pixels::ZERO,
+            });
+        }
+        self.latest = Some(latest);
+    }
+
+    /// Scroll the latest posts to `top` pixels down.
+    fn scroll_latest(&self, top: Pixels) {
+        let list = self.latest_scroll.0.borrow();
+        list.base_handle.set_offset(point(Pixels::ZERO, -top));
+    }
+
+    /// List more of the latest posts. They are all stored here: this asks no
+    /// relay.
+    fn show_more(&mut self, cx: &mut Context<Self>) {
+        let listed = self.latest.as_ref().map_or(0, |l| l.posts.len());
+        self.latest_count = listed + LATEST;
+        self.refresh_threads(cx);
+    }
+
+    /// List the user's own posts among the latest too, from now on, or not.
+    fn set_include_mine(&mut self, on: bool, cx: &mut Context<Self>) {
+        match self.backend.kremvax().set_include_mine(on) {
+            Ok(()) => self.refresh_threads(cx),
+            Err(e) => self.report(e, cx),
+        }
+        cx.notify();
+    }
+
+    /// The post the reader is at, to mark it among the latest posts: the one
+    /// being opened, the one shown alone or under the tree, or else the one
+    /// the thread was opened at.
+    fn current_post(&self) -> Option<EventId> {
+        if let Some(to) = self.go_to {
+            return Some(to.post);
+        }
+        let open = self.open.as_ref()?;
+        match self.layout {
+            ThreadLayout::All if !open.alone => open.focus,
+            _ => Some(open.chosen),
+        }
+    }
+
+    /// Show the next of the latest posts, or the one before. From a post that
+    /// isn't among them, the next is the newest.
+    fn latest_next(&mut self, forward: bool, cx: &mut Context<Self>) {
+        // A key must not throw away a draft.
+        if self.showing != Showing::Latest || !matches!(self.pane, Pane::Thread) {
+            return;
+        }
+        let Some(latest) = &self.latest else {
+            return;
+        };
+        let at = self.current_post();
+        let at = at.and_then(|id| latest.posts.iter().position(|p| p.id == id));
+        let next = match (at, forward) {
+            (Some(at), true) => Some(at + 1),
+            (Some(at), false) => at.checked_sub(1),
+            (None, true) => Some(0),
+            (None, false) => None,
+        };
+        let Some((next, id)) = next.and_then(|ix| Some((ix, latest.posts.get(ix)?.id))) else {
+            return;
+        };
+        // With the last one, bring Show more into view too.
+        let last = next + 1 == latest.posts.len() && latest.total > latest.posts.len();
+        self.latest_scroll
+            .scroll_to_item(next + usize::from(last), ScrollStrategy::Nearest);
+        self.open_alone(id, cx);
+    }
+
+    /// Move through the latest posts with the up and down keys.
+    fn latest_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(forward) = up_or_down(event) {
+            self.latest_next(forward, cx);
+            cx.stop_propagation();
+        }
+    }
+
     /// Show the threads holding replies to the user in the thread list.
     fn show_replies(&mut self, cx: &mut Context<Self>) {
         if self.showing != Showing::Replies {
@@ -954,6 +1146,10 @@ impl Workspace {
     }
 
     fn refresh_threads(&mut self, cx: &mut Context<Self>) {
+        if self.showing == Showing::Latest {
+            self.refresh_latest(self.last_listed(), cx);
+            return;
+        }
         if self.showing == Showing::Likes {
             self.tasks.threads = Some(self.backend.run(
                 cx,
@@ -1343,10 +1539,7 @@ impl Workspace {
             },
             |this, result, cx| match result {
                 Ok(_) => {
-                    if let Some(open) = &this.open {
-                        let id = open.view.id;
-                        this.open_thread(id, cx);
-                    }
+                    this.read_again(cx);
                     this.refresh_outbox(cx);
                     this.sync_by_itself(Why::Change, cx);
                 }
@@ -1380,10 +1573,7 @@ impl Workspace {
         self.refresh_groups(cx);
         self.refresh_browse(cx);
         self.refresh_threads(cx);
-        if let Some(open) = &self.open {
-            let id = open.view.id;
-            self.open_thread(id, cx);
-        }
+        self.read_again(cx);
         cx.notify();
     }
 
@@ -1392,10 +1582,7 @@ impl Workspace {
         self.refresh_groups(cx);
         self.refresh_browse(cx);
         self.refresh_threads(cx);
-        if let Some(open) = &self.open {
-            let id = open.view.id;
-            self.open_thread(id, cx);
-        }
+        self.read_again(cx);
         cx.notify();
     }
 
@@ -1484,7 +1671,7 @@ impl Workspace {
                 ThreadLayout::All => open.show_chosen(),
             }
         }
-        self.focus_tree(window, cx);
+        self.focus_reading(window, cx);
         self.chosen_changed(cx);
         if let Err(e) = self.backend.kremvax().set_thread_layout(layout) {
             self.report(e, cx);
@@ -1500,6 +1687,22 @@ impl Workspace {
     fn focus_tree(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.layout == ThreadLayout::Tree {
             self.tree_focus.focus(window, cx);
+        }
+    }
+
+    /// Give the keyboard to what the up and down keys move through, if it is
+    /// shown: the tree, or else the latest posts.
+    fn focus_reading(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // Of the post being opened, if there is one.
+        let whole = match (self.go_to, &self.open) {
+            (Some(to), _) => Some(!to.alone),
+            (None, open) => open.as_ref().map(|open| !open.alone),
+        };
+        let tree = self.layout == ThreadLayout::Tree && whole == Some(true);
+        if self.showing == Showing::Latest && !tree {
+            self.latest_focus.focus(window, cx);
+        } else if whole != Some(false) {
+            self.focus_tree(window, cx);
         }
     }
 
@@ -1538,17 +1741,18 @@ impl Workspace {
         }
     }
 
-    /// Bring the chosen post's line into view and mark the post read, if
-    /// the tree is what is shown.
+    /// Mark the chosen post read if it is shown alone, or if the tree is
+    /// what is shown, and then bring its line into view too.
     fn chosen_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(open) = &self.open else {
             return;
         };
-        if self.layout != ThreadLayout::Tree || !matches!(self.pane, Pane::Thread) {
+        let tree = self.layout == ThreadLayout::Tree && !open.alone;
+        if !(tree || open.alone) || !matches!(self.pane, Pane::Thread) {
             return;
         }
-        if let Some(line) = open.line_of(open.chosen) {
+        if let Some(line) = open.line_of(open.chosen).filter(|_| tree) {
             self.tree_scroll
                 .scroll_to_item(line, ScrollStrategy::Nearest);
         }
@@ -1566,9 +1770,27 @@ impl Workspace {
     /// Open the thread that `post` is in, scrolled to it and with it
     /// marked.
     fn open_at(&mut self, post: EventId, cx: &mut Context<Self>) {
+        self.go_to(post, false, cx);
+    }
+
+    /// Show only `post`.
+    fn open_alone(&mut self, post: EventId, cx: &mut Context<Self>) {
+        self.go_to(post, true, cx);
+    }
+
+    fn go_to(&mut self, post: EventId, alone: bool, cx: &mut Context<Self>) {
         self.pane = Pane::Thread;
-        self.go_to = Some(post);
+        self.go_to = Some(GoTo { post, alone });
         self.open_thread(post, cx);
+        cx.notify();
+    }
+
+    /// Show the thread around the post that is shown alone.
+    fn show_in_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = &self.open {
+            self.open_at(open.chosen, cx);
+            self.focus_reading(window, cx);
+        }
     }
 
     /// Go back to what was open before, where the reader left it.
@@ -1580,13 +1802,13 @@ impl Workspace {
         let Some(Place { mut open, layout }) = self.places.pop() else {
             return;
         };
-        if self.layout == ThreadLayout::All && layout == ThreadLayout::Tree {
+        if self.layout == ThreadLayout::All && layout == ThreadLayout::Tree && !open.alone {
             open.show_chosen();
         }
         let id = open.view.id;
         self.go_to = None;
         self.open = Some(open);
-        self.focus_tree(window, cx);
+        self.focus_reading(window, cx);
         self.chosen_changed(cx);
         // Something may have come in since.
         self.open_thread(id, cx);
@@ -1603,7 +1825,7 @@ impl Workspace {
             .is_some_and(|row| row.post.linked(&to).is_some());
         if here {
             self.open_at(to, cx);
-            self.focus_tree(window, cx);
+            self.focus_reading(window, cx);
             return;
         }
         self.notice = Some(if self.downloading.is_some() {
@@ -1732,9 +1954,21 @@ impl Workspace {
             },
             |this, result, cx| match result {
                 Ok((view, bodies)) => this.show_thread(view, bodies, cx),
-                Err(e) => this.report(e, cx),
+                Err(e) => {
+                    this.go_to = None;
+                    this.report(e, cx);
+                }
             },
         ));
+    }
+
+    /// Read the open thread again for what has changed, or the one that is
+    /// just being opened.
+    fn read_again(&mut self, cx: &mut Context<Self>) {
+        let opening = self.go_to.map(|to| to.post);
+        if let Some(id) = opening.or(self.open.as_ref().map(|open| open.view.id)) {
+            self.open_thread(id, cx);
+        }
     }
 
     fn show_thread(&mut self, view: ThreadView, bodies: Vec<Option<Body>>, cx: &mut Context<Self>) {
@@ -1756,35 +1990,39 @@ impl Workspace {
                 }
             })
             .collect();
-        let (seen, revealed, opened, quotes, show_hidden, focus, chosen, mut top) = match &self.open
-        {
-            Some(old) if old.view.id == view.id => (
-                old.seen.clone(),
-                old.revealed.clone(),
-                old.opened.clone(),
-                old.quotes.clone(),
-                old.show_hidden,
-                old.focus,
-                Some(old.chosen).filter(|id| view.posts.iter().any(|p| p.id == *id)),
-                Some(old.list.logical_scroll_top()),
-            ),
-            _ => (
-                Rc::default(),
-                Rc::default(),
-                HashSet::new(),
-                HashSet::new(),
-                false,
-                None,
-                None,
-                None,
-            ),
-        };
+        let (seen, revealed, opened, quotes, show_hidden, focus, chosen, mut top, alone) =
+            match &self.open {
+                Some(old) if old.view.id == view.id => (
+                    old.seen.clone(),
+                    old.revealed.clone(),
+                    old.opened.clone(),
+                    old.quotes.clone(),
+                    old.show_hidden,
+                    old.focus,
+                    Some(old.chosen).filter(|id| view.posts.iter().any(|p| p.id == *id)),
+                    Some(old.list.logical_scroll_top()),
+                    old.alone,
+                ),
+                _ => (
+                    Rc::default(),
+                    Rc::default(),
+                    HashSet::new(),
+                    HashSet::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    false,
+                ),
+            };
         let (mut opened, mut show_hidden) = (opened, show_hidden);
         let mut items = thread_items(&view, &opened, show_hidden);
         let go_to = self
             .go_to
             .take()
-            .filter(|id| view.posts.iter().any(|p| p.id == *id));
+            .filter(|to| view.posts.iter().any(|p| p.id == to.post));
+        let alone = go_to.map_or(alone && chosen.is_some(), |to| to.alone);
+        let go_to = go_to.map(|to| to.post);
         if let Some(post) = go_to {
             let line = |items: &[Item]| {
                 items
@@ -1824,8 +2062,14 @@ impl Workspace {
         if let Some(top) = top {
             list.scroll_to(top);
         }
-        // Reading the same thread again, as after a sync, goes nowhere.
-        let moved = go_to.is_some() || self.open.as_ref().is_some_and(|o| o.view.id != view.id);
+        // Reading the same thread again, as after a sync, goes nowhere. Nor
+        // does going from one post alone to another, as in the tree: they are
+        // in the list beside it.
+        let moved = match &self.open {
+            Some(old) if old.alone && alone => false,
+            Some(old) => go_to.is_some() || old.view.id != view.id,
+            None => false,
+        };
         let old = self.open.replace(OpenThread {
             view,
             rows: Rc::new(rows),
@@ -1838,11 +2082,12 @@ impl Workspace {
             show_hidden,
             focus: go_to.or(focus),
             chosen,
+            alone,
         });
         if let Some(mut open) = old
             && moved
         {
-            if self.layout == ThreadLayout::All {
+            if self.layout == ThreadLayout::All && !open.alone {
                 open.chosen = open.post_in_view();
             }
             if self.places.len() == PLACES {
@@ -2007,10 +2252,7 @@ impl Workspace {
                 this.refresh_groups(cx);
                 this.refresh_browse(cx);
                 this.refresh_threads(cx);
-                if let Some(open) = &this.open {
-                    let id = open.view.id;
-                    this.open_thread(id, cx);
-                }
+                this.read_again(cx);
                 if let Pane::Settings { view, .. } = &this.pane {
                     view.update(cx, |settings, cx| settings.refresh(cx));
                 }
@@ -2060,7 +2302,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let subscription = cx.subscribe_in(&compose, window, |this, _, event, window, cx| {
-            this.focus_tree(window, cx);
+            this.focus_reading(window, cx);
             match event {
                 ComposeEvent::Posted(posted) => {
                     this.pane = Pane::Thread;
@@ -2219,7 +2461,7 @@ impl Workspace {
                 NoticeButton::Open(id) => {
                     this.notice = None;
                     this.open_at(*id, cx);
-                    this.focus_tree(window, cx);
+                    this.focus_reading(window, cx);
                 }
             })),
         )
@@ -2243,6 +2485,7 @@ impl Workspace {
             }))
             .child(Tab::new().flex_1().label("Subscribed"))
             .child(Tab::new().flex_1().label("Browse"));
+        let latest = self.render_latest_entry(cx);
         let replies = self.render_replies_entry(cx);
         let likes = self.render_likes_entry(cx);
         let body = match self.sidebar {
@@ -2252,11 +2495,32 @@ impl Workspace {
         v_flex()
             .size_full()
             .bg(cx.theme().sidebar)
+            .child(latest)
             .child(replies)
             .child(likes)
             .child(div().p_2().child(tabs))
             .child(body)
             .into_any_element()
+    }
+
+    /// The line that shows the latest posts. It has no number: the groups
+    /// below say how many posts are new.
+    fn render_latest_entry(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.render_entry(
+            "latest-posts",
+            assets::IconName::Clock,
+            "Latest posts",
+            Showing::Latest,
+            false,
+            cx,
+        )
+        .tooltip(|window, cx| {
+            Tooltip::new("The latest posts in all the groups you subscribe to, in one list")
+                .build(window, cx)
+        })
+        .on_click(cx.listener(|this, _, window, cx| this.show_latest(window, cx)))
+        .test_support()
+        .into_any_element()
     }
 
     /// The line that shows the replies to the user, whichever list is
@@ -2280,6 +2544,7 @@ impl Workspace {
             .build(window, cx)
         })
         .on_click(cx.listener(|this, _, _, cx| this.show_replies(cx)))
+        .test_support()
         .into_any_element()
     }
 
@@ -2316,6 +2581,7 @@ impl Workspace {
             .build(window, cx)
         })
         .on_click(cx.listener(|this, _, _, cx| this.show_likes(cx)))
+        .test_support()
         .into_any_element()
     }
 
@@ -2324,7 +2590,7 @@ impl Workspace {
     fn render_entry(
         &self,
         id: &'static str,
-        icon: IconName,
+        icon: impl Into<Icon>,
         label: &'static str,
         what: Showing,
         bold: bool,
@@ -2620,10 +2886,12 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The middle column: a header for the selected group or the replies
-    /// to the user, the reading mode switch, and the thread list.
+    /// The middle column: a header for the selected group or for what else
+    /// is listed, the reading mode switch, and the list.
     fn render_threads(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (header, empty) = if self.showing == Showing::Replies {
+        let (header, empty) = if self.showing == Showing::Latest {
+            self.render_latest_header(cx)
+        } else if self.showing == Showing::Replies {
             self.render_replies_header(cx)
         } else if self.showing == Showing::Likes {
             self.render_likes_header(cx)
@@ -2673,20 +2941,26 @@ impl Workspace {
                     )
                     .on_click(cx.listener(|this, ix: &usize, window, cx| {
                         this.set_reading_mode(ReadingMode::ALL[*ix], cx);
-                        this.focus_tree(window, cx);
+                        this.focus_reading(window, cx);
                     }))
                     .child(Tab::new().label("Show"))
                     .child(Tab::new().label("Collapse"))
                     .child(Tab::new().label("Hide")),
             );
-        if self.showing == Showing::Likes {
+        let posts = match self.showing {
+            Showing::Latest => Some(self.render_latest(empty, cx)),
+            Showing::Likes => Some(self.render_liked_posts(empty, cx)),
+            Showing::Group | Showing::Replies => None,
+        };
+        if let Some(posts) = posts {
             return v_flex()
                 .size_full()
                 .child(header)
                 .child(switch)
-                .child(self.render_liked_posts(empty, cx))
+                .child(posts)
                 .into_any_element();
         }
+        let theme = cx.theme();
         let replies_width = if self.unknown_column { 72. } else { 44. };
         let columns = h_flex()
             .px_3()
@@ -2865,6 +3139,267 @@ impl Workspace {
             }
         };
         (header.into_any_element(), empty)
+    }
+
+    /// The header above the latest posts: how many, what was left out, and
+    /// the switch for the user's own. Also what the list says when empty.
+    fn render_latest_header(&self, cx: &mut Context<Self>) -> (AnyElement, &'static str) {
+        let theme = cx.theme();
+        let mine = self.backend.kremvax().include_mine();
+        let mut about = String::new();
+        if let Some(l) = &self.latest {
+            if l.posts.len() < l.total {
+                about = format!("The latest {} of ", l.posts.len());
+            }
+            if l.total > 0 {
+                about.push_str(&format!(
+                    "{}, {} new.",
+                    ui::plural(l.total, "post"),
+                    l.unread
+                ));
+            }
+            if l.unknown > 0 {
+                ui::add_sentence(
+                    &mut about,
+                    &format!("{} from people you don't know hidden.", l.unknown),
+                );
+            }
+            if l.muted > 0 {
+                ui::add_sentence(
+                    &mut about,
+                    &format!("{} from people or threads you muted not shown.", l.muted),
+                );
+            }
+        }
+        let header = h_flex()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
+                            .child("Latest posts"),
+                    )
+                    .when(!about.is_empty(), |col| col.child(ui::hint(about, cx))),
+            )
+            .child(
+                div().flex_none().child(
+                    Switch::new("include-mine")
+                        .small()
+                        .checked(mine)
+                        .label("Include mine")
+                        .tooltip("List your own posts too")
+                        .on_click(cx.listener(|this, on: &bool, window, cx| {
+                            this.set_include_mine(*on, cx);
+                            this.focus_reading(window, cx);
+                        })),
+                ),
+            );
+        let empty = match (self.groups.is_empty(), mine) {
+            (true, _) => {
+                "You haven't subscribed to any groups yet. Once you do, their latest posts show \
+                 here."
+            }
+            (false, true) => "No posts yet in the groups you subscribe to. Sync to fetch some.",
+            (false, false) => {
+                "No posts from other people yet in the groups you subscribe to. Sync to fetch \
+                 some."
+            }
+        };
+        (header.into_any_element(), empty)
+    }
+
+    /// The latest posts, and the line that offers more.
+    fn render_latest(&self, empty: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let list = match &self.latest {
+            // Not read yet.
+            None => div().into_any_element(),
+            Some(l) if l.posts.is_empty() => {
+                div().p_3().child(ui::hint(empty, cx)).into_any_element()
+            }
+            Some(l) => uniform_list(
+                "latest-list",
+                l.posts.len() + usize::from(l.posts.len() < l.total),
+                cx.processor(|this, range: Range<usize>, _window, cx| {
+                    range
+                        .map(|ix| this.render_latest_post(ix, cx))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.latest_scroll)
+            .flex_1()
+            .into_any_element(),
+        };
+        v_flex()
+            .id("latest")
+            .flex_1()
+            .min_h_0()
+            .track_focus(&self.latest_focus)
+            .on_key_down(cx.listener(Self::latest_key))
+            .child(list)
+            .into_any_element()
+    }
+
+    /// One of the latest posts: who wrote it, where and when, and under that
+    /// the subject and how the text starts. After the last, Show more.
+    fn render_latest_post(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(latest) = &self.latest else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let row = h_flex()
+            .id(("latest-post", ix))
+            .w_full()
+            .h(px(LATEST_ROW))
+            .px_3()
+            .gap_2()
+            .text_sm();
+        let Some(p) = latest.posts.get(ix) else {
+            let listed = latest.posts.len();
+            let more = LATEST.min(latest.total - listed);
+            return row
+                .items_center()
+                .text_color(theme.muted_foreground)
+                .child(div().w(px(10.)))
+                .child(div().flex_1().min_w_0().truncate().child(format!(
+                    "These are the latest {listed} of {}.",
+                    latest.total
+                )))
+                .child(
+                    Button::new("more-latest")
+                        .xsmall()
+                        .label("Show more")
+                        .tooltip(format!("List {more} more, of those stored here"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_more(cx);
+                            this.focus_reading(window, cx);
+                        })),
+                )
+                .into_any_element();
+        };
+        let id = p.id;
+        let selected = self.current_post() == Some(id);
+        // Read a moment ago, if the list hasn't been read again since.
+        let seen = |open: &OpenThread| open.seen.borrow().marked.contains(&id);
+        let new = p.unread && !self.open.as_ref().is_some_and(seen);
+        let (who, group) = (ui::mention_tip(&p.author), p.group.to_string());
+        let why = match () {
+            _ if p.to_your_post => Some("Answers one of your posts"),
+            _ if p.in_your_thread => Some("In a thread you started"),
+            _ if p.mentions_you => Some("Mentions you"),
+            _ => None,
+        };
+        let first_line = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .id(("latest-who", ix))
+                            .max_w(px(150.))
+                            .truncate()
+                            .text_color(ui::person_color(&p.author.pubkey))
+                            .when(new, |name| name.font_weight(FontWeight::BOLD))
+                            .child(p.author.name.clone())
+                            .tooltip(move |window, cx| Tooltip::new(who.clone()).build(window, cx)),
+                    )
+                    .children(trust_icons(&p.author, cx)),
+            )
+            .children(why.map(|why| {
+                div()
+                    .id(("latest-for-you", ix))
+                    .flex_none()
+                    .child(
+                        Icon::new(IconName::Inbox)
+                            .xsmall()
+                            .text_color(theme.primary),
+                    )
+                    .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
+            }))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_end()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        div()
+                            .id(("latest-group", ix))
+                            .min_w_0()
+                            .truncate()
+                            .child(group.clone())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(group.clone()).build(window, cx)
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(view::post_time(p.created_at, Timestamp::now())),
+            );
+        // Every post of a thread says the same subject, so it leaves room for
+        // what tells them apart.
+        let subject = (!p.starts_with_subject()).then(|| {
+            div()
+                .flex_none()
+                .max_w(if p.excerpt.is_empty() {
+                    relative(1.)
+                } else {
+                    relative(0.6)
+                })
+                .truncate()
+                .child(p.subject.split_whitespace().collect::<Vec<_>>().join(" "))
+        });
+        let text = match (&subject, p.excerpt.is_empty()) {
+            (Some(_), false) => format!("· {}", p.excerpt),
+            _ => p.excerpt.clone(),
+        };
+        row.items_start()
+            .py_1()
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme.list_active))
+            .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(10.))
+                    .text_color(theme.primary)
+                    .child(if new { "●" } else { "" }),
+            )
+            .child(
+                v_flex().flex_1().min_w_0().child(first_line).child(
+                    h_flex().gap_1().children(subject).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(text),
+                    ),
+                ),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_alone(id, cx);
+                this.focus_reading(window, cx);
+            }))
+            .test_support()
+            .into_any_element()
     }
 
     /// The header above the threads holding replies to the user: how
@@ -3111,7 +3646,7 @@ impl Workspace {
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_at(id, cx);
-                this.focus_tree(window, cx);
+                this.focus_reading(window, cx);
             }))
             .into_any_element()
     }
@@ -3295,30 +3830,7 @@ impl Workspace {
                     .items_center()
                     .text_color(theme.muted_foreground)
                     .child(div().min_w_0().truncate().child(t.author.name.clone()))
-                    .when(t.author.trusted, |d| {
-                        d.child(
-                            Icon::new(IconName::Check)
-                                .xsmall()
-                                .flex_shrink_0()
-                                .text_color(theme.success),
-                        )
-                    })
-                    .when(t.author.distrusted, |d| {
-                        d.child(
-                            Icon::new(IconName::Ban)
-                                .xsmall()
-                                .flex_shrink_0()
-                                .text_color(theme.danger),
-                        )
-                    })
-                    .when(t.author.shares_trusted_name, |d| {
-                        d.child(
-                            Icon::new(IconName::TriangleAlert)
-                                .xsmall()
-                                .flex_shrink_0()
-                                .text_color(theme.warning),
-                        )
-                    }),
+                    .children(trust_icons(&t.author, cx)),
             )
             .child(replies)
             .child(
@@ -3331,12 +3843,18 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus_tree(window, cx);
                 this.pane = Pane::Thread;
-                this.go_to = None;
+                // From one of its posts alone to the thread, at that post.
+                let alone = this.open.as_ref().filter(|o| o.alone && o.view.id == id);
+                this.go_to = alone.map(|open| GoTo {
+                    post: open.chosen,
+                    alone: false,
+                });
                 if let Some(open) = &mut this.open {
                     open.focus = None;
                 }
                 this.open_thread(id, cx);
             }))
+            .test_support()
             .into_any_element()
     }
 
@@ -3355,9 +3873,18 @@ impl Workspace {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .child(ui::hint("Choose a thread to read it.", cx))
+                .child(ui::hint(
+                    match self.showing {
+                        Showing::Latest | Showing::Likes => "Choose a post to read it.",
+                        Showing::Group | Showing::Replies => "Choose a thread to read it.",
+                    },
+                    cx,
+                ))
                 .into_any_element();
         };
+        if open.alone {
+            return self.render_alone(open, cx);
+        }
         let unread = match self.layout {
             ThreadLayout::All => open.view.unread(),
             // It counts down as the reader gets to each.
@@ -3395,33 +3922,7 @@ impl Workspace {
             .gap_1()
             .border_b_1()
             .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .children(self.places.last().map(|place| {
-                        let tip = format!("Back to \"{}\"", place.open.view.subject);
-                        let keys = if cfg!(target_os = "macos") {
-                            "⌘["
-                        } else {
-                            "Alt+Left"
-                        };
-                        Button::new("back")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::ArrowLeft)
-                            .label("Back")
-                            .tooltip(format!("{tip} ({keys})"))
-                            .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
-                    }))
-                    .child(ui::hint(ui::group_path(open.view.group.as_str()), cx)),
-            )
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::BOLD)
-                    .child(open.view.subject.clone()),
-            )
+            .children(self.render_thread_title(open, cx))
             .child(
                 h_flex()
                     .gap_2()
@@ -3441,6 +3942,117 @@ impl Workspace {
             .child(header)
             .child(div().flex_1().min_h_0().child(posts))
             .into_any_element()
+    }
+
+    /// The group and the subject of the open thread, with Back.
+    fn render_thread_title(&self, open: &OpenThread, cx: &mut Context<Self>) -> [AnyElement; 2] {
+        let back = self.places.last().map(|place| {
+            let tip = format!("Back to \"{}\"", place.open.view.subject);
+            let keys = if cfg!(target_os = "macos") {
+                "⌘["
+            } else {
+                "Alt+Left"
+            };
+            Button::new("back")
+                .ghost()
+                .xsmall()
+                .icon(IconName::ArrowLeft)
+                .label("Back")
+                .tooltip(format!("{tip} ({keys})"))
+                .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
+        });
+        let place = h_flex()
+            .gap_2()
+            .items_center()
+            .children(back)
+            .child(ui::hint(ui::group_path(open.view.group.as_str()), cx));
+        let subject = div()
+            .text_xl()
+            .font_weight(FontWeight::BOLD)
+            .child(open.view.subject.clone());
+        [place.into_any_element(), subject.into_any_element()]
+    }
+
+    /// The chosen post alone, under its thread's group and subject, with
+    /// whom it answers and the way to the whole thread.
+    fn render_alone(&self, open: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let post = open.row(open.chosen).map(|row| &row.post);
+        let answers = post.and_then(|post| answered(open, post)).map(|to| {
+            let who = ui::mention_label(&to.author);
+            let who = match to.mine {
+                true => "you",
+                false => who.strip_prefix('@').unwrap_or(&who),
+            };
+            let tip = ui::mention_tip(&to.author);
+            ui::hint(format!("In reply to {who}"), cx)
+                .truncate()
+                .id("in-reply-to")
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        });
+        let stub = |post: &PostView| post.muted && !open.revealed.borrow().contains(&post.id);
+        let reply = post.filter(|post| !stub(post)).map(|post| {
+            let (id, author) = (post.id, post.author.name.clone());
+            Button::new("reply-alone").xsmall().label("Reply").on_click(
+                cx.listener(move |this, _, window, cx| this.reply(id, author.clone(), window, cx)),
+            )
+        });
+        let posts = ui::plural(open.view.posts.len(), "post");
+        let thread = Button::new("show-in-thread")
+            .xsmall()
+            .label(format!("Show in thread ({posts})"))
+            .tooltip("Show the whole thread, at this post")
+            .on_click(cx.listener(|this, _, window, cx| this.show_in_thread(window, cx)));
+        let header = v_flex()
+            .px_4()
+            .py_3()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .children(self.render_thread_title(open, cx))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(div().flex_1().min_w(px(100.)).children(answers))
+                    .child(h_flex().flex_none().gap_2().children(reply).child(thread)),
+            )
+            .children(self.render_thread_muted(&open.view, cx));
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(
+                div()
+                    .id("alone")
+                    .flex_1()
+                    .min_h_0()
+                    .track_focus(&self.alone_focus)
+                    .on_key_down(cx.listener(Self::latest_key))
+                    .children(self.render_chosen(open, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The chosen post in full, in a place of its own to scroll in.
+    fn render_chosen(&self, open: &OpenThread, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row = open.row(open.chosen)?;
+        let shown = open.revealed.borrow().contains(&row.post.id);
+        let thread = ThreadContext {
+            alone: open.alone,
+            ..ThreadContext::new(&open.view, &self.clicks)
+        };
+        let workspace = cx.entity().downgrade();
+        // Its own id, so that each post starts at its top.
+        let id = SharedString::from(format!("chosen-{}", row.post.id.to_hex()));
+        Some(
+            div()
+                .id(id)
+                .size_full()
+                .overflow_y_scroll()
+                .child(render_post(row, &thread, shown, false, 0, &workspace, cx))
+                .into_any_element(),
+        )
     }
 
     /// Every post in the open thread, in full.
@@ -3513,21 +4125,7 @@ impl Workspace {
         .track_scroll(&self.tree_scroll)
         .size_full();
 
-        let post = open.row(open.chosen).map(|row| {
-            let shown = open.revealed.borrow().contains(&row.post.id);
-            let thread = ThreadContext::new(&open.view, &self.clicks);
-            let workspace = cx.entity().downgrade();
-            // Its own id, so that each post starts at its top.
-            div()
-                .id(SharedString::from(format!(
-                    "chosen-{}",
-                    row.post.id.to_hex()
-                )))
-                .size_full()
-                .overflow_y_scroll()
-                .child(render_post(row, &thread, shown, false, 0, &workspace, cx))
-        });
-
+        let post = self.render_chosen(open, cx);
         let needed = px(depths.len() as f32 * tree::ROW + 10.);
         let height = needed.min(self.tree_height).max(px(TREE_MIN_HEIGHT));
         let workspace = cx.entity().downgrade();
@@ -3558,16 +4156,10 @@ impl Workspace {
             .size_full()
             .track_focus(&self.tree_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
+                if let Some(forward) = up_or_down(event) {
+                    this.choose_next(forward, cx);
+                    cx.stop_propagation();
                 }
-                let forward = match event.keystroke.key.as_str() {
-                    "down" => true,
-                    "up" => false,
-                    _ => return,
-                };
-                this.choose_next(forward, cx);
-                cx.stop_propagation();
             }))
             .child(panes)
             .into_any_element()
@@ -3656,30 +4248,7 @@ impl Workspace {
                                 .when(new, |name| name.font_weight(FontWeight::BOLD))
                                 .child(post.author.name.clone()),
                         )
-                        .when(post.author.trusted, |name| {
-                            name.child(
-                                Icon::new(IconName::Check)
-                                    .xsmall()
-                                    .flex_shrink_0()
-                                    .text_color(theme.success),
-                            )
-                        })
-                        .when(post.author.distrusted, |name| {
-                            name.child(
-                                Icon::new(IconName::Ban)
-                                    .xsmall()
-                                    .flex_shrink_0()
-                                    .text_color(theme.danger),
-                            )
-                        })
-                        .when(post.author.shares_trusted_name, |name| {
-                            name.child(
-                                Icon::new(IconName::TriangleAlert)
-                                    .xsmall()
-                                    .flex_shrink_0()
-                                    .text_color(theme.warning),
-                            )
-                        }),
+                        .children(trust_icons(&post.author, cx)),
                 )
                 .children(row.new_subject.clone().map(|subject| {
                     div()
@@ -4044,6 +4613,42 @@ fn unread_badge(n: usize, cx: &App) -> Div {
         .child(n.to_string())
 }
 
+/// The marks beside a name in a list: a check for someone the user trusts, a
+/// crossed circle for someone they chose not to, and a warning for another
+/// key with the name of someone they trust.
+fn trust_icons(author: &Author, cx: &App) -> impl Iterator<Item = Icon> + use<> {
+    let theme = cx.theme();
+    [
+        (author.trusted, IconName::Check, theme.success),
+        (author.distrusted, IconName::Ban, theme.danger),
+        (
+            author.shares_trusted_name,
+            IconName::TriangleAlert,
+            theme.warning,
+        ),
+    ]
+    .into_iter()
+    .filter(|(shown, ..)| *shown)
+    .map(|(_, icon, color)| Icon::new(icon).xsmall().flex_shrink_0().text_color(color))
+}
+
+/// Which way a key moves through a list: `true` is down.
+fn up_or_down(event: &KeyDownEvent) -> Option<bool> {
+    match event.keystroke.key.as_str() {
+        _ if event.keystroke.modifiers.modified() => None,
+        "down" => Some(true),
+        "up" => Some(false),
+        _ => None,
+    }
+}
+
+/// The post that `post` answers. `None` for a first post, and for one that
+/// says itself that what it answers isn't here.
+fn answered<'a>(open: &'a OpenThread, post: &PostView) -> Option<&'a PostView> {
+    let parent = post.parent.filter(|_| !post.missing_parent)?;
+    open.row(parent).map(|row| &row.post)
+}
+
 /// What drawing a post needs to know about its thread, for its menu, and
 /// about the mouse, for its links.
 struct ThreadContext {
@@ -4051,6 +4656,8 @@ struct ThreadContext {
     subject: String,
     muted: Option<Muted>,
     clicks: SteadyClicks,
+    /// The post is shown alone, with Reply over it.
+    alone: bool,
 }
 
 impl ThreadContext {
@@ -4060,6 +4667,7 @@ impl ThreadContext {
             subject: view.subject.clone(),
             muted: view.muted,
             clicks: clicks.clone(),
+            alone: false,
         }
     }
 }
@@ -4155,6 +4763,8 @@ fn render_post(
     }
     if !stub {
         buttons = buttons.children(likes(post, workspace, cx));
+    }
+    if !stub && !thread.alone {
         let workspace = workspace.clone();
         let (id, author) = (post.id, post.author.name.clone());
         buttons = buttons.child(
@@ -4536,8 +5146,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        LastSync, NAME_LINE, Notice, NoticeButton, OpenThread, ScrollStrategy, ThreadRow, Why,
-        Workspace,
+        LATEST_ROW, LastSync, NAME_LINE, Notice, NoticeButton, OpenThread, Pane, ScrollStrategy,
+        ThreadRow, Why, Workspace,
     };
     use crate::backend::{Backend, runtime};
     use crate::pace;
@@ -4717,6 +5327,86 @@ mod tests {
 
         fn opened(&mut self) -> Option<EventId> {
             self.thread(|open| open.view.id)
+        }
+
+        /// Choose Latest posts, and wait until `count` are listed.
+        fn list_latest(&mut self, count: usize) {
+            self.click("latest-posts");
+            self.wait_until(|s| s.latest().len() == count);
+        }
+
+        fn latest(&mut self) -> Vec<EventId> {
+            self.reading(|this| {
+                let posts = this.latest.iter().flat_map(|l| &l.posts);
+                posts.map(|p| p.id).collect()
+            })
+        }
+
+        /// How many of the latest posts there are, and how many are new.
+        fn latest_counts(&mut self) -> (usize, usize) {
+            self.reading(|this| this.latest.as_ref().map(|l| (l.total, l.unread)))
+                .unwrap()
+        }
+
+        /// Click one of the latest posts, by its place in the list.
+        fn click_latest(&mut self, ix: usize) {
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    window.click(("latest-post", ix), cx)
+                })
+                .unwrap();
+            self.wait_opened();
+        }
+
+        /// Wait until the post that was chosen is open: its rows are new.
+        fn wait_opened(&mut self) {
+            self.wait_until(|s| s.reading(|this| this.go_to.is_none()));
+        }
+
+        /// The post shown alone, if one is.
+        fn alone(&mut self) -> Option<EventId> {
+            self.thread(|open| open.alone.then_some(open.chosen))
+                .flatten()
+        }
+
+        /// Whether the window has drawn something with this id.
+        fn drawn(&mut self, id: &'static str) -> bool {
+            self.update(|_, _, _| {});
+            self.cx
+                .update_window(self.window, |_, window, _| window.try_find(id).is_some())
+                .unwrap()
+        }
+
+        /// As many posts by someone else, an hour apart, in a group the user
+        /// then follows too, the newest first.
+        fn many_posts(&mut self, count: u64) -> Vec<EventId> {
+            let group = GroupName::parse("comp.lang.scheme").unwrap();
+            let keys = Keys::generate();
+            let now = Timestamp::now().as_secs();
+            let posts: Vec<_> = (1..=count)
+                .map(|n| {
+                    let at = Timestamp::from(now - n * 60 * 60);
+                    let post = thread(&group, &format!("Post {n}"), "x").custom_created_at(at);
+                    post.finalize(&keys).unwrap()
+                })
+                .collect();
+            runtime().block_on(async {
+                for post in &posts {
+                    self._relay.add_event(post.clone()).await.unwrap();
+                }
+                let you = self.backend.kremvax();
+                you.subscribe(&group).unwrap();
+                you.sync().await.unwrap();
+            });
+            posts.iter().map(|p| p.id).collect()
+        }
+
+        /// How far down the latest posts are scrolled, in rows.
+        fn latest_scrolled(&mut self) -> f32 {
+            self.reading(|this| {
+                let offset = this.latest_scroll.0.borrow().base_handle.offset();
+                -offset.y / px(LATEST_ROW)
+            })
         }
 
         /// How many places Back can go to.
@@ -5003,6 +5693,251 @@ mod tests {
         assert_eq!(shown(&mut screen), (true, true));
         screen.update(|this, _, cx| this.toggle_quote(quoting, 0, cx));
         assert_eq!(shown(&mut screen), (false, false));
+    }
+
+    #[gpui_kit::test]
+    fn a_latest_post_is_shown_alone_and_only_it_is_read(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        screen.list_latest(4);
+        let latest = screen.latest();
+        assert_eq!(screen.latest_counts(), (4, 4));
+        assert_eq!(screen.unread().len(), 4, "listing marks nothing read");
+        // The places of some of the listed posts in their thread, in order.
+        let places = |listed: &[usize]| {
+            let place = |ix: &usize| posts.iter().position(|id| *id == latest[*ix]);
+            let mut places: Vec<usize> = listed.iter().filter_map(place).collect();
+            places.sort();
+            places
+        };
+
+        screen.click_latest(1);
+        assert_eq!(screen.alone(), Some(latest[1]));
+        screen.wait_until(|s| s.latest_counts() == (4, 3));
+        assert_eq!(screen.unread(), places(&[0, 2, 3]));
+        assert_eq!(screen.latest(), latest, "what is read stays listed");
+        assert!(screen.drawn("show-in-thread"));
+
+        // Up and down go through the list, each post as it is shown.
+        screen.press("down");
+        screen.wait_until(|s| s.alone() == Some(latest[2]));
+        screen.wait_until(|s| s.unread() == places(&[0, 3]));
+        screen.press("up");
+        screen.press("up");
+        screen.press("up");
+        screen.wait_until(|s| s.alone() == Some(latest[0]));
+        screen.wait_until(|s| s.unread() == places(&[3]));
+        // Going through them leaves nowhere to go back to.
+        assert_eq!(screen.places(), 0);
+
+        // One is being opened when a sync ends, which reads the open thread
+        // again.
+        screen.update(|this, _, cx| {
+            this.open_alone(latest[2], cx);
+            this.read_again(cx);
+        });
+        screen.wait_opened();
+        assert_eq!(screen.alone(), Some(latest[2]));
+
+        // Nor does a key throw away a draft.
+        screen.update(|this, window, cx| {
+            this.new_thread(window, cx);
+            this.latest_focus.focus(window, cx);
+        });
+        screen.press("down");
+        assert!(screen.reading(|this| matches!(this.pane, Pane::Compose { .. })));
+        assert_eq!(screen.alone(), Some(latest[2]));
+    }
+
+    #[gpui_kit::test]
+    fn show_in_thread_and_back_to_the_post_alone(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        for layout in [ThreadLayout::Tree, ThreadLayout::All] {
+            screen.update(|this, window, cx| this.set_layout(layout, window, cx));
+            screen.list_latest(4);
+            // One with a post before it in the thread and one after it, and
+            // the same in the list.
+            let latest = screen.latest();
+            let ix = (1..3).find(|ix| latest[*ix] != posts[0] && latest[*ix] != posts[3]);
+            let ix = ix.unwrap_or(1);
+            screen.click_latest(ix);
+            assert_eq!(screen.alone(), Some(latest[ix]));
+            let places = screen.places();
+
+            screen.click("show-in-thread");
+            screen.wait_opened();
+            assert_eq!(screen.alone(), None);
+            assert_eq!(screen.opened(), Some(posts[0]));
+            assert_eq!(screen.chosen(), Some(latest[ix]));
+            assert_eq!(screen.places(), places + 1);
+            assert!(!screen.drawn("show-in-thread"));
+            assert_eq!(screen.reading(|this| this.current_post()), Some(latest[ix]));
+            if layout == ThreadLayout::Tree {
+                // The keys are the tree's, and the list marks where it is.
+                let at = posts.iter().position(|id| *id == latest[ix]).unwrap();
+                let next = posts[if at == 3 { 2 } else { at + 1 }];
+                screen.press(if at == 3 { "up" } else { "down" });
+                assert_eq!(screen.chosen(), Some(next));
+                assert_eq!(screen.alone(), None);
+                assert_eq!(screen.reading(|this| this.current_post()), Some(next));
+            }
+
+            screen.click("back");
+            assert_eq!(screen.alone(), Some(latest[ix]), "at once");
+            assert_eq!(screen.places(), places);
+            // The thread is read again meanwhile, which changes nothing.
+            let before = screen.thread(|open| open.rows.clone()).unwrap();
+            screen.update(|this, _, cx| this.read_again(cx));
+            screen.wait_until(|s| {
+                let same = |open: &OpenThread| Rc::ptr_eq(&open.rows, &before);
+                s.thread(same) == Some(false)
+            });
+            assert_eq!(screen.alone(), Some(latest[ix]));
+            // And the keys are the list's again.
+            screen.press("down");
+            screen.wait_until(|s| s.alone() == Some(latest[ix + 1]));
+            screen.update(|this, _, _| this.open = None);
+        }
+
+        // Its thread, chosen in the thread list, is shown whole.
+        screen.list_latest(4);
+        screen.click_latest(2);
+        let alone = screen.alone().unwrap();
+        let lisp = GroupName::parse("comp.lang.lisp").unwrap();
+        screen.update(|this, _, cx| this.select_group(lisp, cx));
+        screen.wait_until(|s| s.listed() == 1);
+        assert_eq!(screen.alone(), Some(alone));
+        screen
+            .cx
+            .update_window(screen.window, |_, window, cx| {
+                window.click(("thread", 0usize), cx)
+            })
+            .unwrap();
+        screen.wait_opened();
+        assert_eq!((screen.alone(), screen.chosen()), (None, Some(alone)));
+    }
+
+    #[gpui_kit::test]
+    fn include_mine_is_remembered(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let mine = screen.linking(&[screen.posts[0]]);
+        screen.list_latest(4);
+        assert!(!screen.latest().contains(&mine));
+        let latest = screen.latest();
+        screen.click_latest(3);
+
+        screen.click("include-mine");
+        screen.wait_until(|s| s.latest().len() == 5);
+        assert!(screen.latest().contains(&mine));
+        assert_eq!(screen.alone(), Some(latest[3]));
+        let paths = screen.backend.kremvax().paths().clone();
+        let again = runtime().block_on(Kremvax::open(paths)).unwrap();
+        assert!(again.include_mine());
+
+        // Another list and back.
+        screen.click("replies-to-you");
+        screen.list_latest(5);
+        screen.click("include-mine");
+        screen.wait_until(|s| s.latest() == latest);
+        assert!(!screen.backend.kremvax().include_mine());
+        // The keys are the list's after that.
+        screen.press("up");
+        screen.wait_until(|s| s.alone() == Some(latest[2]));
+    }
+
+    /// After a sync, the post stays chosen, and what the reader sees of the
+    /// list stays where it is.
+    #[gpui_kit::test]
+    fn the_latest_posts_stay_in_place_through_a_sync(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let many = screen.many_posts(120);
+        screen.list_latest(50);
+        // Kay's four are the newest.
+        assert_eq!(screen.latest()[4..], many[..46]);
+        assert_eq!(screen.latest_counts(), (124, 124), "listed or not");
+
+        screen.update(|this, _, _| this.latest_scroll.scroll_to_item(30, ScrollStrategy::Top));
+        screen.update(|_, _, _| {});
+        assert_eq!(screen.latest_scrolled(), 30.);
+        screen.click_latest(32);
+        assert_eq!(screen.alone(), Some(many[28]));
+        for subject in ["New", "Newer"] {
+            screen.kay_writes(subject);
+        }
+        screen.sync(|this, cx| this.start_sync(Why::Asked, cx));
+        // None of the fifty made room for the two.
+        screen.wait_until(|s| s.latest().len() == 52);
+        assert_eq!(screen.latest()[6..], many[..46]);
+        assert_eq!(screen.latest_scrolled(), 32.);
+        assert_eq!(screen.alone(), Some(many[28]));
+        screen.wait_until(|s| s.latest_counts() == (126, 125));
+        screen.press("down");
+        screen.wait_until(|s| s.alone() == Some(many[29]));
+        assert_eq!(screen.latest_scrolled(), 32., "it was in view");
+
+        // Fifty more, and then all there are.
+        for (listed, last) in [(102, 51), (126, 101)] {
+            screen.update(|this, _, _| {
+                this.latest_scroll
+                    .scroll_to_item(last + 1, ScrollStrategy::Bottom)
+            });
+            screen.update(|_, _, _| {});
+            let scrolled = screen.latest_scrolled();
+            screen.click("more-latest");
+            screen.wait_until(|s| s.latest().len() == listed);
+            assert_eq!(screen.latest_scrolled(), scrolled);
+        }
+        assert_eq!(screen.latest()[6..], many[..]);
+        assert!(!screen.drawn("more-latest"));
+
+        // With all that is in view gone, as when strangers are hidden, it
+        // starts at the newest again.
+        screen.update(|this, _, _| {
+            let all = this.latest.clone().unwrap();
+            let mut fewer = all.clone();
+            fewer.posts.truncate(60);
+            this.scroll_latest(px(70. * LATEST_ROW));
+            this.set_latest(fewer);
+            assert_eq!(this.latest_scroll.0.borrow().base_handle.offset().y, px(0.));
+            this.set_latest(all);
+        });
+
+        // At the top, what comes in is seen.
+        screen.update(|this, _, _| this.latest_scroll.scroll_to_item(0, ScrollStrategy::Top));
+        screen.update(|_, _, _| {});
+        screen.kay_writes("Newest");
+        screen.sync(|this, cx| this.start_sync(Why::Asked, cx));
+        screen.wait_until(|s| s.latest().len() == 127);
+        assert_eq!(screen.latest_scrolled(), 0.);
+
+        // From another list, it starts anew.
+        screen.click("likes-of-you");
+        screen.list_latest(50);
+        assert_eq!(screen.latest_scrolled(), 0.);
+    }
+
+    #[gpui_kit::test]
+    fn after_a_reply_the_post_it_answers_stays_shown(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        screen.list_latest(4);
+        let latest = screen.latest();
+        screen.click_latest(1);
+        screen.click("reply-alone");
+        screen.wait_until(|s| s.reading(|this| matches!(this.pane, Pane::Compose { .. })));
+        screen
+            .cx
+            .update_window(screen.window, |_, window, cx| window.input("Indeed.", cx))
+            .unwrap();
+        screen.press("secondary-enter");
+        screen.wait_until(|s| s.reading(|this| matches!(this.pane, Pane::Thread)));
+        screen.wait_until(|s| s.thread(|open| open.rows.len()) == Some(5));
+        assert_eq!(screen.alone(), Some(latest[1]));
+        assert_eq!(screen.places(), 0);
+        assert_eq!(screen.unread().len(), 3, "no other was shown");
+        // And the keys go on from there.
+        screen.press("down");
+        screen.wait_until(|s| s.alone() == Some(latest[2]));
     }
 
     #[gpui_kit::test]

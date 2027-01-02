@@ -13,9 +13,11 @@
 //! - `completion`: whom to list while an `@name` is typed in it.
 //! - [`settings`]: name, relays and background sync.
 //! - `tree`: what the tree view of a thread draws on each line.
+//! - `assets`: the icons.
 //! - `desktop`: quitting, and the menu bar on macOS.
 
 pub mod app;
+mod assets;
 pub mod backend;
 mod completion;
 pub mod compose;
@@ -103,7 +105,7 @@ pub fn main() {
     };
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             fonts::load(cx);

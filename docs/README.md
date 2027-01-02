@@ -43,6 +43,7 @@ that have since changed.
 - [Likes](likes.md)
 - [Completing @mentions](mention-completion.md)
 - [Seeing a thread as a tree](thread-tree.md)
+- [The latest posts in one list](latest-posts.md)
 - [Links from one post to another](post-links.md)
 - [Groups with a dot](design/dotted-groups.md): why Browse leaves out
   one-word groups such as `asknostr`

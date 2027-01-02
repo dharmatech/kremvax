@@ -124,6 +124,8 @@ kremvax posts comp.lang --by alice --new --full   # with the whole text of each
 - The last line counts what was left out, deleted posts too.
 - Nothing is marked read. `kremvax show ID` shows a post in its thread, and
   marks the thread read.
+- **Latest posts** in [the graphical client](graphical-client.md#latest-posts)
+  is the same list as `kremvax posts --others`.
 
 ## Mute a person or a thread
 

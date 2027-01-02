@@ -10,7 +10,7 @@ of GPUI to the official GPUI 0.3.0. The update needed no changes here.
 
 Everything the screens show comes from `kremvax-client` as plain data
 (`GroupSummary`, `ThreadSummary`, `ThreadView`, `PostView`, `SyncReport`,
-`OutboxEntry`, `RepliesToYou`), and every change goes through a
+`OutboxEntry`, `RepliesToYou`, `PostList`), and every change goes through a
 `Kremvax` method. Sorting, unread counts, quoting a reply, checking a
 draft and reading post bodies are all in the library, with tests, so
 the command-line tool and the GUI behave the same. Phase 2 added to the
@@ -75,9 +75,48 @@ arrive either way. Reading a peeked thread marks its posts read, as
 anywhere. Switching back to Subscribed with a peeked group selected
 selects the first subscribed group.
 
+### Latest posts
+
+At the top of the left column, **Latest posts** draws `Kremvax::posts`
+(`PostList`), the list `kremvax posts` prints
+([latest-posts.md](latest-posts.md) says how it was decided): other people's
+posts in the subscribed groups, newest first, and with **Include mine** the
+user's own (`include_mine` in `config.toml`, `Kremvax::set_include_mine`).
+
+- **A click shows only that post** (`Workspace::open_alone`). Its whole
+  thread is read all the same, as `OpenThread` with `alone` set, and the post
+  is drawn as the tree draws its chosen one (`render_chosen`), so its heart,
+  its menu, its links and its older quotes work. Reply is above it, and not
+  beside the post too. It isn't a third `thread_layout`: an older `kremvax`
+  would refuse a `config.toml` with a value it doesn't know.
+- **Only that post is marked read** (`chosen_changed`, as in the tree).
+- **Show in thread** opens the thread at the post, in the layout last used,
+  as a link does. **Back** finds the post alone again, since `alone` is part of
+  what `Workspace::places` keeps. Going from one post of the list to another
+  adds nothing there.
+- **Up and Down** go through the list while the list or the post has the
+  keyboard (`latest_next`). When the tree is shown they are the tree's.
+  `focus_reading` decides who gets the keyboard. They do nothing behind a
+  draft, which a click in any list would throw away
+  ([issue #6](https://github.com/dharmatech/kremvax/issues/6)).
+- **The selected row** is the post the reader is at (`current_post`), so it
+  follows when they move through the tree.
+- **Reading the list again,** after each post read and each sync, asks for the
+  posts down to the last one listed (`PostQuery::down_to`), so that new ones
+  push none off its end. `set_latest` keeps the rows in view where they are,
+  unless the list is at its top. Choosing the entry from another list starts
+  at the latest 50 again.
+- **A click isn't lost to a sync** that ends while the post is being opened:
+  `read_again` reads the post being opened (`go_to`), not the one still on the
+  screen.
+
+The clock isn't among the icons GPUI Kit puts in a program, and an icon that
+is missing draws nothing and says nothing. `assets.rs` adds it: add others
+there.
+
 ### Replies to you
 
-Above the Subscribed/Browse switch, **Replies to you** draws
+Under it, above the Subscribed/Browse switch, **Replies to you** draws
 `Kremvax::replies_to_you` (`RepliesToYou`): the threads where someone
 answered one of your posts, posted in a thread you started, or mentioned
 you outside a quote (issue #7), in any group, with how many of those
@@ -451,7 +490,10 @@ number beside Replies to you's badge, the list, its tooltip and its dot,
 a thread opened at a post far down, a like taken back and made again, a
 flood on one post (`like-flood --post`) in Show and in Collapse, the dark
 theme, and the narrowest window. The first try had too little room for
-the count of a flood. What a relay missed was checked with three local
+the count of a flood. Latest posts was checked with the showcase, posts for
+the user and a group with a name of 42 letters: a post alone and in its
+thread, Back, the keys, Show more, Include mine, the tooltips, both themes,
+the narrowest window, and three floods in Show and in Hide. What a relay missed was checked with three local
 relays, one up, one down and one that refuses posts: both of the others
 under **Not on every relay yet** in Details, the refusal's reason, the
 line gone once the relay that was down is back and has the posts, and
@@ -512,8 +554,8 @@ Mac.
 
 - Collapsing branches of a thread (the spike had it; it needs each
   post's number of descendants from the library).
-- Keyboard navigation beyond the tree's Up and Down (next unread, page
-  down) and a scrollbar on the thread.
+- Keyboard navigation beyond Up and Down in the tree and in Latest posts
+  (next unread, page down) and a scrollbar on the thread.
 - Times are in UTC, as in the command-line tool.
 - Windows (Phase 5). The Mac build is new and hasn't been tried on a
   real Mac; see [macos.md](macos.md).

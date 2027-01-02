@@ -6,9 +6,30 @@ start.
 ![Subscribed groups on the left, the threads of comp.lang.lisp in the
 middle, and a nested thread on the right](../images/kremvax-gui.png)
 
+## Latest posts
+
+**Latest posts** (top left) lists what other people wrote in all the
+groups you subscribe to, newest first. Each post has two lines: who wrote
+it, the group and the time (in UTC), then the subject and how the text
+starts. A dot marks posts you haven't read, and the tray icon of Replies to
+you marks those that are for you.
+
+- **Click a post,** or press the up and down keys, to read it on the right.
+  Only that post is marked read, and it stays in the list, so you can find it
+  again.
+- **Show in thread** shows the whole discussion at that post. **Back**, or
+  Alt+Left, returns to the post.
+- **Include mine** lists your own posts too. Kremvax remembers it.
+- **Show more,** at the end of the list, goes back another 50 posts. They are
+  all on your computer already, so nothing is asked of your relays.
+
+The header says how many posts there are and how many are new, and what your
+[reading mode](#threads) and mutes leave out. `kremvax posts` lists
+[the same in a terminal](command-line.md#all-posts-in-one-list).
+
 ## Replies to you
 
-**Replies to you** (top left) lists the threads where someone answered
+**Replies to you** (under it) lists the threads where someone answered
 one of your posts, posted in a thread you started, or mentioned you, in
 any group, whether you subscribe to it or not, with how many you haven't
 read. Opening one shows the whole thread. Your reading mode and mutes
