@@ -505,6 +505,53 @@ pub struct PostList {
     pub mode: ReadingMode,
 }
 
+/// Someone in a list of people, and what they have posted.
+#[derive(Debug, Clone)]
+pub struct ListedPerson {
+    pub author: Author,
+    /// How many posts of theirs count, at least one.
+    pub posts: usize,
+    /// The times of the first and the last of them, as their author gave
+    /// them.
+    pub first_post_at: Timestamp,
+    pub last_post_at: Timestamp,
+    /// The groups they are in, by name.
+    pub groups: Vec<GroupName>,
+    /// The user muted them, or every thread they are counted in. Such
+    /// people are listed only when asked for.
+    pub muted: bool,
+}
+
+/// People who have posted, as [`crate::Kremvax::people`] finds them.
+#[derive(Debug, Clone)]
+pub struct PeopleList {
+    /// Whoever posted first comes first.
+    pub people: Vec<ListedPerson>,
+    /// People left out because the user muted them, or every thread they
+    /// posted in.
+    pub muted: usize,
+    /// Left out because the reading mode hides all they wrote: people the
+    /// user doesn't know.
+    pub unknown: usize,
+    /// Left out because they deleted all they wrote.
+    pub deleted: usize,
+    /// The reading mode the list was made for.
+    pub mode: ReadingMode,
+}
+
+impl PeopleList {
+    /// How many posts those listed have written.
+    pub fn posts(&self) -> usize {
+        self.people.iter().map(|p| p.posts).sum()
+    }
+
+    /// How many groups they have written in.
+    pub fn groups(&self) -> usize {
+        let groups = self.people.iter().flat_map(|p| &p.groups);
+        groups.collect::<BTreeSet<_>>().len()
+    }
+}
+
 /// A whole thread, ready to draw.
 #[derive(Debug, Clone)]
 pub struct ThreadView {

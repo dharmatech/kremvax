@@ -9,11 +9,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use kremvax_core::{GroupName, display_subject, subject_tag};
+use kremvax_core::{GroupName, ThreadTree, display_subject, subject_tag};
 use nostr_sdk::prelude::*;
 
 use crate::error::Result;
 use crate::explore::{DAY, keeps};
+use crate::mute::Mutes;
 use crate::reading::{Reading, parent_of};
 use crate::replies::Why;
 use crate::sync::back;
@@ -48,12 +49,50 @@ pub struct PostQuery {
     pub muted: bool,
 }
 
-/// A post to list, and where it is.
-struct Found<'a> {
-    post: &'a Event,
-    root: &'a Event,
-    group: &'a GroupName,
-    muted: bool,
+/// A stored post, where it is, and what may keep it out of a list.
+pub(crate) struct ThreadPost<'a> {
+    pub(crate) post: &'a Event,
+    /// The first post of its thread, which may be this one.
+    pub(crate) root: &'a Event,
+    pub(crate) group: &'a GroupName,
+    /// Its author deleted it.
+    pub(crate) deleted: bool,
+    /// The user muted its author or its thread.
+    pub(crate) muted: bool,
+    /// The reading mode hides it, as a post by someone the user doesn't
+    /// know.
+    pub(crate) hidden: bool,
+}
+
+/// The posts in `trees`, each judged as its thread shows it. `by_id` has
+/// every stored post, and `taken_back` what its authors deleted.
+pub(crate) fn thread_posts<'a>(
+    trees: &'a HashMap<GroupName, Vec<ThreadTree>>,
+    by_id: &HashMap<EventId, &'a Event>,
+    taken_back: &HashSet<(PublicKey, EventId)>,
+    reading: &Reading,
+    mutes: &Mutes,
+) -> Vec<ThreadPost<'a>> {
+    let mut posts = Vec::new();
+    for (group, trees) in trees {
+        for tree in trees {
+            let lines = tree.lines();
+            let events: Vec<&Event> = lines.iter().map(|l| &l.node.event).collect();
+            let root = by_id[&tree.root];
+            let judged = reading.judge(root, &events[1..]);
+            let thread_muted = mutes.thread(root).is_some();
+            posts.extend(events.into_iter().map(|event| ThreadPost {
+                post: by_id[&event.id],
+                root,
+                group,
+                deleted: taken_back.contains(&(event.pubkey, event.id)),
+                muted: thread_muted || mutes.author(&event.pubkey),
+                hidden: judged.hidden.contains(&event.id)
+                    || (event.id == root.id && judged.root_hidden),
+            }));
+        }
+    }
+    posts
 }
 
 impl Kremvax {
@@ -88,37 +127,20 @@ impl Kremvax {
         let taken_back = self.store.deletion_requests().await?;
         let (web, mutes) = self.standings().await?;
         let reading = Reading::new(self.reading_mode(), me, &web, &mutes);
-        let mut found: Vec<Found> = Vec::new();
+        let mut found: Vec<ThreadPost> = Vec::new();
         let (mut muted, mut unknown, mut deleted) = (0, 0, 0);
-        for (group, trees) in &trees {
-            for tree in trees {
-                let lines = tree.lines();
-                let events: Vec<&Event> = lines.iter().map(|l| &l.node.event).collect();
-                let root = by_id[&tree.root];
-                let judged = reading.judge(root, &events[1..]);
-                let thread_muted = mutes.thread(root).is_some();
-                for event in events.into_iter().filter(|e| asked_for(e)) {
-                    let post = by_id[&event.id];
-                    let is_muted = thread_muted || mutes.author(&post.pubkey);
-                    let is_hidden = judged.hidden.contains(&post.id)
-                        || (post.id == root.id && judged.root_hidden);
-                    // Deleted ones first: nothing brings those back, so
-                    // the other counts say what the user would see.
-                    if taken_back.contains(&(post.pubkey, post.id)) {
-                        deleted += 1;
-                    } else if is_muted && !query.muted {
-                        muted += 1;
-                    } else if is_hidden && query.by.is_none() {
-                        unknown += 1;
-                    } else {
-                        found.push(Found {
-                            post,
-                            root,
-                            group,
-                            muted: is_muted,
-                        });
-                    }
-                }
+        let posts = thread_posts(&trees, &by_id, &taken_back, &reading, &mutes);
+        for post in posts.into_iter().filter(|p| asked_for(p.post)) {
+            // Deleted ones first: nothing brings those back, so the other
+            // counts say what the user would see.
+            if post.deleted {
+                deleted += 1;
+            } else if post.muted && !query.muted {
+                muted += 1;
+            } else if post.hidden && query.by.is_none() {
+                unknown += 1;
+            } else {
+                found.push(post);
             }
         }
         found.sort_by(|a, b| {
