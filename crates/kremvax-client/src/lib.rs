@@ -28,6 +28,7 @@ pub mod paths;
 mod people;
 mod posts;
 pub mod progress;
+pub mod raw;
 pub mod reading;
 mod replies;
 pub mod state;

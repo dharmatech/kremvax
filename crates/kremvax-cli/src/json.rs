@@ -38,7 +38,8 @@ use serde::Serialize;
 /// (`threads` says whether there may be older ones, and `--older` fetches
 /// them), `whole_sync` (`sync --whole`, and `sync` says how many groups
 /// each relay was asked about in full), `posts` (the `posts` command),
-/// `people` (the `people` command), and `export` (the `export` command).
+/// `people` (the `people` command), `export` (the `export` command), and
+/// `raw` (the `raw` command).
 pub const FEATURES: &[&str] = &[
     "json",
     "paths",
@@ -57,6 +58,7 @@ pub const FEATURES: &[&str] = &[
     "posts",
     "people",
     "export",
+    "raw",
 ];
 
 fn hex(id: &EventId) -> String {
@@ -1663,6 +1665,10 @@ pub fn library_error(e: &kremvax_client::Error) -> (&'static str, ErrorFields) {
             f.id = Some(id.clone());
             "not_a_post"
         }
+        E::Deleted(id) => {
+            f.id = Some(id.clone());
+            "deleted"
+        }
         E::ThreadMissing(id) => {
             f.id = Some(id.clone());
             "thread_missing"
@@ -1985,7 +1991,8 @@ mod tests {
                 "whole_sync",
                 "posts",
                 "people",
-                "export"
+                "export",
+                "raw"
             ])
         );
     }

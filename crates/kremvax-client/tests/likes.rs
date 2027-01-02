@@ -165,7 +165,7 @@ async fn some_posts_cant_be_liked() {
     sync(&alice).await;
     sync(&bob).await;
     assert_eq!(likes(&bob, &r.id).await.count, 0);
-    assert!(matches!(bob.like(&r.id).await, Err(Error::LikeDeleted(_))));
+    assert!(matches!(bob.like(&r.id).await, Err(Error::Deleted(_))));
     assert!(bob.outbox().unwrap().is_empty());
 }
 

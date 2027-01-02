@@ -49,8 +49,9 @@ pub enum Error {
     NotYourPost,
     /// The user tried to like their own post.
     LikeOwnPost,
-    /// The user tried to like a post its author deleted.
-    LikeDeleted(String),
+    /// Its author deleted the post the user wants to like, or to see as an
+    /// event.
+    Deleted(String),
     /// Neither a key, a post whose author could be named, nor a name in
     /// a stored profile.
     NotAPerson(String),
@@ -144,7 +145,7 @@ impl fmt::Display for Error {
             ),
             Self::NotYourPost => write!(f, "you can only delete your own posts"),
             Self::LikeOwnPost => write!(f, "you can't like your own post"),
-            Self::LikeDeleted(id) => write!(f, "the author of {id} deleted it"),
+            Self::Deleted(id) => write!(f, "the author of {id} deleted it"),
             Self::NotAPerson(input) => write!(
                 f,
                 "{input} is not a public key (npub1...), a post in the local store, or the \

@@ -4406,6 +4406,7 @@ dependencies = [
  "nostr-sqlite",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-tungstenite",

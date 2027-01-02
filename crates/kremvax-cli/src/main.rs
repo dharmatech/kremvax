@@ -23,7 +23,7 @@ use kremvax_client::{
     Activity, Author, BrowseList, Draft, Event, EventId, GroupName, GroupNode, Kremvax, Likes,
     LikesOfYou, Mention, Mentionable, Missed, Mute, Muted, MutedEntry, OlderReport, Paths,
     ProfileUpdate, ReadingMode, RelayReport, ScanReport, Shown, SyncOptions, SyncReport,
-    ThreadView, compose, config, trust,
+    ThreadView, compose, config, raw, text, trust,
 };
 use progress::Live;
 use serde::Serialize;
@@ -123,6 +123,10 @@ Reading (works offline):
   show POST [--all] [--peek]  Show a thread and mark it read. --all also
                               shows the posts of people you muted. With
                               --peek, nothing is marked read
+  raw POST                    Show the signed Nostr event that a post is, as
+                              JSON on one line, for other Nostr programs
+                              to take. `kremvax raw POST | jq` is easier to
+                              read
   mark-read POST...           Mark only these posts read
   reading-mode [MODE]         Show or set how posts from people you don't
                               know are shown: everyone (the default),
@@ -574,6 +578,12 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
                 .map(|p| p.id)
                 .collect();
             k.mark_read(&ids)?;
+        }
+        "raw" => {
+            // It is one JSON object already, with --json or without.
+            let [id] = positional(args, ["post id"])?;
+            let event = k.raw(&k.resolve(&id).await?).await?;
+            println!("{}", raw::line(&event));
         }
         "mark-read" => mark_read(&k, args, json).await?,
         "mentionable" => {
@@ -2893,11 +2903,7 @@ fn plural(n: usize, word: &str) -> String {
 /// cursor, change colors, or reorder what the terminal shows.
 fn clean(text: &str) -> String {
     text.chars()
-        .filter(|&c| {
-            c == '\t'
-                || !(c.is_control()
-                    || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        })
+        .filter(|&c| c == '\t' || !text::is_control(c))
         .collect()
 }
 

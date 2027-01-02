@@ -82,6 +82,17 @@ pub struct Style {
     pub emphasis: bool,
 }
 
+/// Whether `c` could change how the text around it is shown instead of
+/// being shown itself: control characters, which can move a terminal's
+/// cursor and change its colors, and those that reorder text.
+pub fn is_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
 // --- Parsing -------------------------------------------------------------------
 
 /// Find the conventions in a body.

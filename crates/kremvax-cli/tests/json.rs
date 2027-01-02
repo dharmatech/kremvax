@@ -1502,3 +1502,62 @@ async fn relay_event(relay: &MockRelay, id: &str) -> Event {
     client.shutdown().await;
     found.into_iter().next().unwrap()
 }
+
+/// `raw` prints the event a post is, as its author signed it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_is_shown_as_the_event_it_is() {
+    let relay = start_relay().await;
+    let url = relay.url().await.to_string();
+    let ggxx = Keys::generate();
+    let group = GroupName::parse("test.kremvax").unwrap();
+    let sign = |builder: EventBuilder| builder.finalize(&ggxx).unwrap();
+    // The second has a character that reorders the text after it.
+    let t = sign(thread(&group, "Editors", "Which \"one\"?\n\nSay."));
+    let odd = sign(reply(&t, &t, "\u{202e}scamE", None, None).unwrap());
+    let gone = sign(reply(&t, &t, "Never mind.", None, None).unwrap());
+    let request = sign(EventBuilder::new(Kind::EventDeletion, "").tag(Tag::event(gone.id)));
+    let note = sign(EventBuilder::new(Kind::TextNote, "Elsewhere"));
+    for event in [&t, &odd, &gone] {
+        relay.add_event(event.clone()).await.unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("alice");
+    ok(&home, &["init", "--relay", &url]);
+    let features = ok(&home, &["version"])["features"].clone();
+    assert!(features.as_array().unwrap().contains(&json!("raw")));
+    ok(&home, &["subscribe", "test.kremvax"]);
+    ok(&home, &["sync"]);
+    // From here on, everything comes from the local store.
+    relay.shutdown();
+
+    let hex = t.id.to_hex();
+    assert_eq!(text(&home, &["raw", &hex[..8]]), t.as_json() + "\n");
+    // With --json it is the same, since it is one JSON object already.
+    let v = ok(&home, &["raw", &t.id.to_bech32().unwrap()]);
+    assert_eq!(v, serde_json::to_value(&t).unwrap());
+    let said = text(&home, &["raw", &odd.id.to_hex()]);
+    assert!(said.contains(r#""content":"\u202escamE""#), "{said}");
+    assert_eq!(Event::from_json(&said).unwrap(), odd);
+    // Nothing was marked read.
+    assert_eq!(ok(&home, &["groups"])["groups"][0]["unread"], 3);
+
+    // What there is no event for, or none of a post.
+    let store = Store::open(&home.join("data").join("events.db"))
+        .await
+        .unwrap();
+    for event in [&request, &note] {
+        store.save(event).await.unwrap();
+    }
+    for (id, kind) in [
+        (gone.id, "deleted"),
+        (note.id, "not_a_post"),
+        (EventId::from_byte_array([7; 32]), "not_found"),
+    ] {
+        let e = err(&home, &["raw", &id.to_hex()], 1);
+        assert_eq!(e["kind"], kind, "{e}");
+        assert_eq!(e["id"], id.to_hex()[..8]);
+    }
+    assert_eq!(err(&home, &["raw"], 2)["kind"], "usage");
+    assert_eq!(err(&home, &["raw", &hex, "--all"], 2)["kind"], "usage");
+}

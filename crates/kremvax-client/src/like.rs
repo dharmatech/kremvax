@@ -104,7 +104,7 @@ impl Kremvax {
             return Err(Error::LikeOwnPost);
         }
         if !self.deleted_among(&[&event]).await?.is_empty() {
-            return Err(Error::LikeDeleted(short));
+            return Err(Error::Deleted(short));
         }
         let (standing, newest) = self.own_likes(post).await?;
         if !standing.is_empty() {
