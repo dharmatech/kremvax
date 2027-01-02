@@ -63,6 +63,7 @@ additions.
 | Posts in one list: the latest, one person's, or a group's | `posts [PREFIX] [--by PERSON \| --others] [--new] [--count N] [--days N]` |
 | Who has posted, by their first post | `people [PREFIX]` |
 | All posts in a file or a folder, for other programs | `export [PREFIX] --file PATH`, or `export --folder DIR` |
+| The Nostr event a post is | `raw POST` |
 | Your posts that people like, in any group | `likes`, or `likes --peek` for the number of new ones |
 | A thread (marks it read) | `show POST`, or `show POST --peek`, then `mark-read POST...` for each post as it is read |
 | Completing a name after `@` | `mentionable` |
@@ -160,7 +161,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.29", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync", "posts", "people", "export"] }
+{ "version": "0.1.0-alpha.29", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync", "posts", "people", "export", "raw"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -186,6 +187,7 @@ of their own:
 | `posts` | 0.1.0-alpha.29 | the `posts` command |
 | `people` | not released yet | the `people` command |
 | `export` | not released yet | the `export` command |
+| `raw` | not released yet | the `raw` command, and the error kind `deleted` |
 
 ### `groups`
 
@@ -645,6 +647,19 @@ npub for a name, as elsewhere; the text output only counts those.
 `hidden` and `muted` are likes left out of `count`: from people the
 reading mode hides, and from people you muted. A deleted post has none.
 
+### `raw POST`
+
+```json
+{"id":"3fa9c1d2…","pubkey":"3bf0c63f…","created_at":1797000000,"kind":1111,"tags":[["I","#comp.lang.lisp"],…],"content":"Why not?","sig":"…"}
+```
+
+The signed Nostr event that the post is, rather than Kremvax's view of it:
+the fields are [Nostr's](https://github.com/nostr-protocol/nips/blob/master/01.md),
+and [the protocol](spec.md) says what the tags mean. It prints the same
+without `--json`. Control characters, and those that reorder text, are
+written as escapes such as `\u202e`; the values are the same. It marks nothing
+read, and asks no relay. A post its author deleted is the error `deleted`.
+
 ### `mark-read POST...`
 
 ```json
@@ -941,6 +956,7 @@ kinds carry fields of their own:
 | `not_found` | No such post in the local store | `id` |
 | `ambiguous_id` | A short id matches several posts | `id`, `matches` |
 | `not_a_post` | The id is an event, but not a Kremvax thread or reply | `id` |
+| `deleted` | `raw` or `like` of a post its author deleted | `id` |
 | `thread_missing` | A reply whose thread isn't stored yet: sync | `id` |
 | `not_your_post` | `delete` of someone else's post | |
 | `not_a_person` | Not a key, a post, or a known name | `input` |

@@ -83,10 +83,11 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::text::{MarkdownExtensions, TextView};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar, h_flex, v_flex,
+    ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kremvax_client::raw::formatted;
 use kremvax_client::text::Linked;
 use kremvax_client::{
     Author, BrowseList, Downloaded, EventId, Fetched, GroupName, GroupNode, GroupSummary, Kremvax,
@@ -98,6 +99,7 @@ use kremvax_client::{
 use crate::backend::Backend;
 use crate::compose::{Compose, ComposeEvent};
 use crate::pace;
+use crate::raw;
 use crate::settings::{Settings, SettingsEvent};
 use crate::tree::{self, Guide};
 use crate::ui::{self, SteadyClicks};
@@ -640,7 +642,8 @@ impl Workspace {
                     "left" => alone(alt, [platform, control, shift]),
                     _ => false,
                 };
-                if back && event.action.is_none() {
+                // Not behind a dialog, where nobody would see it.
+                if back && event.action.is_none() && !window.has_active_dialog(cx) {
                     this.go_back(window, cx);
                 }
             }),
@@ -2124,6 +2127,20 @@ impl Workspace {
                     this.refresh_groups(cx);
                     this.refresh_threads(cx);
                 }
+                Err(e) => this.report(e, cx),
+            },
+        );
+        task.detach();
+    }
+
+    /// Show the event a post is, in a dialog over the thread.
+    fn show_raw(&mut self, post: EventId, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.backend.run_in(
+            window,
+            cx,
+            move |k| async move { k.raw(&post).await.map(|event| formatted(&event)) },
+            |this, result, window, cx| match result {
+                Ok(json) => raw::open(json, window, cx),
                 Err(e) => this.report(e, cx),
             },
         );
@@ -5032,9 +5049,10 @@ fn trust_tag(post: &PostView, cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// The ⋯ menu on a post: copy a link to it, trust or stop trusting its
-/// author, not trust them, and mute or unmute them (unless it's the
-/// user's), then mute or unmute the thread.
+/// The ⋯ menu on a post: copy a link to it and show it as raw JSON (unless
+/// it's deleted), trust or stop trusting its author, not trust them, and
+/// mute or unmute them (unless it's the user's), then mute or unmute the
+/// thread.
 fn post_menu(
     post: &PostView,
     thread: &ThreadContext,
@@ -5053,7 +5071,8 @@ fn post_menu(
         post.author.distrusted,
     );
     let (thread_id, thread_muted) = (thread.id, thread.muted == Some(Muted::Thread));
-    let link = (!post.deleted()).then(|| text::post_url(&post.id, &pubkey));
+    let id = post.id;
+    let link = (!post.deleted()).then(|| text::post_url(&id, &pubkey));
     let subject = format!("\"{}\"", thread.subject);
     Button::new(SharedString::from(format!("menu-{}", post.id.to_hex())))
         .ghost()
@@ -5065,7 +5084,11 @@ fn post_menu(
                 let copy = PopupMenuItem::new("Copy link").on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
                 });
-                menu = menu.item(copy).separator();
+                let workspace = workspace.clone();
+                let raw = PopupMenuItem::new("View raw JSON").on_click(move |_, window, cx| {
+                    let _ = workspace.update(cx, |this, cx| this.show_raw(id, window, cx));
+                });
+                menu = menu.item(copy).item(raw).separator();
             }
             if !mine {
                 let (workspace, name) = (workspace.clone(), name.clone());
@@ -5132,14 +5155,14 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gpui_kit::base::TextSelection;
-    use gpui_kit::component::Root;
+    use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AnyWindowHandle, AppContext as _, Context, Entity, MouseButton, MouseDownEvent,
         MouseMoveEvent, MouseUpEvent, PlatformInput, TestAppContext, Window, point, px,
     };
     use kremvax_client::kremvax_core::thread;
-    use kremvax_client::nostr_sdk::prelude::{FinalizeEvent, Keys, MockRelay, Timestamp};
+    use kremvax_client::nostr_sdk::prelude::{Event, FinalizeEvent, Keys, MockRelay, Timestamp};
     use kremvax_client::{
         Downloaded, EventId, Fetched, GroupName, Kremvax, Paths, ReadingMode, ThreadLayout, text,
     };
@@ -5151,6 +5174,7 @@ mod tests {
     };
     use crate::backend::{Backend, runtime};
     use crate::pace;
+    use crate::raw;
 
     /// The third post of the thread, which quotes a quote.
     const QUOTING: &str = "Kay wrote:\n> Kay wrote:\n> > a\n> > b\n> > c\n> > d\n>\n> Two\n\nThree";
@@ -6237,5 +6261,39 @@ mod tests {
             .unwrap()
         };
         assert!(!selected(&mut screen).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_post_is_shown_as_json_to_copy(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        let links = screen.linking(&[posts[2]]);
+        screen.read(links);
+        screen.follow(links, posts[2]);
+        screen.wait_until(|s| s.opened() == Some(posts[0]));
+
+        let shown = |s: &mut Screen| {
+            s.cx.update_window(s.window, |_, window, cx| window.has_active_dialog(cx))
+                .unwrap()
+        };
+        screen.update(|this, window, cx| this.show_raw(posts[2], window, cx));
+        screen.wait_until(shown);
+        screen.click(raw::COPY);
+        let copied = screen.cx.read_from_clipboard().unwrap().text().unwrap();
+        let event = Event::from_json(&copied).unwrap();
+        event.verify().unwrap();
+        assert_eq!(event.id, posts[2]);
+        assert!(
+            copied.contains("\n    [\"subject\", \"Macros\"]"),
+            "{copied}"
+        );
+
+        // Back waits until the dialog is gone.
+        screen.press("alt-left");
+        assert_eq!(screen.opened(), Some(posts[0]));
+        assert!(shown(&mut screen));
+        screen.press("escape");
+        assert!(!shown(&mut screen));
+        assert_eq!(screen.opened(), Some(posts[0]));
     }
 }

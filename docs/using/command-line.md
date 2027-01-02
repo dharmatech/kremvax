@@ -19,6 +19,7 @@ kremvax people                             # who has posted, whoever posted firs
 kremvax export --file kremvax.jsonl        # all posts in a file, for others to load
 kremvax likes                              # your posts that people like, in any group
 kremvax show 3fa9c1d2                      # an id from the list; --peek leaves it unread
+kremvax raw 3fa9c1d2                       # the Nostr event it is, as JSON
 kremvax reply 3fa9c1d2
 kremvax like 3fa9c1d2                      # unlike takes it back
 ```
@@ -200,6 +201,26 @@ deleted since.
 To read an archive, [start a local relay with it](practice.md#posts-from-an-archive).
 [The design note](../design/post-archive.md) has the layout of the folder, and
 what an archive proves.
+
+## See a post as raw JSON
+
+Every post is a Nostr event: a small piece of JSON, signed by its author.
+`kremvax raw` prints it on one line, as other Nostr programs take it, and `jq`
+makes it easier to read:
+
+```sh
+kremvax raw 3fa9c1d2
+kremvax raw 3fa9c1d2 | jq
+kremvax raw 3fa9c1d2 | jq -c '.tags[]'        # one tag to a line
+```
+
+`I` or `E` is the group or the thread it belongs to, `e` the post it answers,
+and the `t` tags name its group and the groups above it.
+[The protocol](../spec.md) explains them all. In the graphical client, **View
+raw JSON** in a post's **⋯** menu shows the same.
+
+`kremvax --json show` is something else: what Kremvax makes of a thread, with
+names, trust and what you have read.
 
 ## Mute a person or a thread
 

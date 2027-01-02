@@ -276,6 +276,19 @@ mentions are. In a post, `PostView::links` says what each link leads to
   When it is done the post opens, unless the reader has left the thread or
   is writing: then a notice says it is here.
 
+### Raw JSON
+
+**View raw JSON**, in a post's ⋯ menu, shows the event the post is
+(`Kremvax::raw`) in a dialog (`raw.rs`), the only dialog so far. The library
+writes it (`raw::formatted`): a line for each field and for each tag, where a
+general JSON formatter gives every value of a tag a line of its own. Control
+characters and those that reorder text are JSON escapes there, so a post can't
+make its own JSON look like something else. The text is a Markdown code block,
+which can be selected like a post's. **Copy** copies what is shown.
+`kremvax raw` prints the same event on one line.
+
+Alt+Left does nothing while the dialog is open.
+
 ## Runtime bridge
 
 nostr-sdk needs tokio; GPUI has its own executor on the main thread.

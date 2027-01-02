@@ -12,6 +12,7 @@
 //! - [`compose`]: writes a new thread or a reply.
 //! - `completion`: whom to list while an `@name` is typed in it.
 //! - [`settings`]: name, relays and background sync.
+//! - `raw`: shows the Nostr event a post is.
 //! - `tree`: what the tree view of a thread draws on each line.
 //! - `assets`: the icons.
 //! - `desktop`: quitting, and the menu bar on macOS.
@@ -24,6 +25,7 @@ pub mod compose;
 mod desktop;
 mod fonts;
 mod pace;
+mod raw;
 pub mod settings;
 mod tree;
 mod ui;

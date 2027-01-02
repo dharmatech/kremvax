@@ -100,8 +100,8 @@ The heart on a post likes it, publicly, and clicking it again takes that
 back; the tooltip says who likes the post. People you muted don't count,
 nor do people you don't know when the reading mode hides them.
 
-The **⋯** menu on a post trusts, doesn't trust or mutes its author, or
-mutes the thread. People you trust are marked **trusted** beside their
+The **⋯** menu on a post copies a link to it, shows its raw JSON, trusts,
+doesn't trust or mutes its author, or mutes the thread. People you trust are marked **trusted** beside their
 name, and people you trust through them **trusted via bob**, with the
 whole path (you → alice → bob → carol) in a tooltip. **Don't trust**
 marks someone **not trusted**: nobody's vouch counts for them, and their
@@ -115,6 +115,12 @@ second person by a name you already trust warns you.
 A muted person's replies shrink to one line that keeps its place, with
 **Show**. The notice at the top can undo a trust, a don't-trust or a
 mute.
+
+**View raw JSON** shows what the post is underneath: a Nostr event, signed
+by its author. That is all there is to a post: who wrote it (`pubkey`), when,
+the text (`content`), and tags that say where it belongs, such as its group
+and its subject. [The protocol](../spec.md) explains each tag. **Copy** takes
+all of it, for another program.
 
 ## Settings
 
