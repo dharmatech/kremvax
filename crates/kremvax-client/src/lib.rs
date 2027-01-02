@@ -8,6 +8,7 @@
 //! Protocol rules (groups, threads, replies, trees) live in `kremvax-core`;
 //! this crate adds storage and networking around them.
 
+pub mod archive;
 pub mod asked;
 mod check;
 pub mod compose;
@@ -15,6 +16,7 @@ pub mod config;
 mod due;
 mod error;
 mod explore;
+mod export;
 pub mod identity;
 mod like;
 mod likes_of_you;
@@ -54,6 +56,7 @@ pub use crate::compose::{Draft, DraftError};
 pub use crate::config::{Config, ThreadLayout};
 pub use crate::error::{Error, Result};
 pub use crate::explore::{ScanOptions, ScanReport};
+pub use crate::export::{Export, ExportQuery, LeftOut};
 pub use crate::like::LIKERS_NAMED;
 pub use crate::links::{Downloaded, Fetched};
 pub use crate::mention::{Mentionable, typing};

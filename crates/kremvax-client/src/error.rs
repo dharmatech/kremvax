@@ -69,6 +69,14 @@ pub enum Error {
     ReadingMode(String),
     /// A draft that cannot be posted.
     Draft(DraftError),
+    /// An archive was to be saved over something that isn't one: a file, or
+    /// a folder with something else in it, named as it is from there.
+    NotAnArchive {
+        path: PathBuf,
+        found: Option<PathBuf>,
+    },
+    /// Reading or writing this file or folder failed.
+    File(PathBuf, std::io::Error),
     /// Reading or writing a file failed.
     Io(std::io::Error),
     /// The local state database failed.
@@ -162,6 +170,22 @@ impl fmt::Display for Error {
                 "{name:?} is not a reading mode; the modes are everyone, collapse and trusted"
             ),
             Self::Draft(e) => write!(f, "{e}"),
+            Self::NotAnArchive { path, found: None } => write!(
+                f,
+                "{} is not an archive, so it was left as it is; give another name",
+                path.display()
+            ),
+            Self::NotAnArchive {
+                path,
+                found: Some(found),
+            } => write!(
+                f,
+                "{} has something in it that is not from an export: {}. Nothing was changed; \
+                 give a new folder, an empty one, or an archive",
+                path.display(),
+                found.display()
+            ),
+            Self::File(path, e) => write!(f, "{}: {e}", path.display()),
             Self::Io(e) => write!(f, "{e}"),
             Self::State(e) => write!(f, "state database: {e}"),
             Self::Store(e) => write!(f, "event store: {e}"),
