@@ -27,7 +27,8 @@ The client library also has the example programs for
 [practice on a private relay](using/practice.md), in
 `crates/kremvax-client/examples`:
 
-- `local-relay.rs` runs a relay on your machine
+- `local-relay.rs` runs a relay on your machine, which can start with the
+  posts of an archive
 - `sample-groups.rs` fills it with sample groups
 - `sample-showcase.rs` fills it with the fuller sample in the README's
   screenshot

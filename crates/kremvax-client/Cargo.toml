@@ -23,6 +23,8 @@ toml = { workspace = true }
 [dev-dependencies]
 # The Markdown parser GPUI Kit's text view uses, to check text::markdown.
 markdown = "1"
+# A store without a limit, for `examples/local-relay.rs`.
+nostr-memory = "0.45"
 nostr-sdk = { workspace = true, features = ["local-relay"] }
 tempfile = { workspace = true }
 # Go-betweens that count messages, for `tests/traffic.rs`, and that hang up,

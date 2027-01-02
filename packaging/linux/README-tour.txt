@@ -4,7 +4,8 @@ You need these only for the guided tour of Kremvax's Emacs client:
 https://github.com/dharmatech/kremvax.el
 
   local-relay        runs a relay on your own machine. Posts are kept in
-                     memory, and are gone when it stops.
+                     memory, and are gone when it stops. It can start with
+                     the posts in a file that `kremvax export` wrote.
   sample-showcase    fills it with made-up people and posts.
   sample-bad-actors  adds trouble: a flood of strangers, someone who
                      copies a trusted person's name, and more.

@@ -4401,6 +4401,7 @@ dependencies = [
  "markdown",
  "nostr",
  "nostr-database",
+ "nostr-memory",
  "nostr-sdk",
  "nostr-sqlite",
  "rusqlite",
