@@ -40,6 +40,9 @@ pub struct PostQuery {
     pub days: Option<u64>,
     /// Only the newest so many of those that pass the other filters.
     pub count: Option<usize>,
+    /// But at least those down to this one, if it passes them: a list that
+    /// is read again keeps what it had, however much came in above it.
+    pub down_to: Option<EventId>,
     /// List posts by people the user muted and posts in threads they muted,
     /// too.
     pub muted: bool,
@@ -123,7 +126,16 @@ impl Kremvax {
             newest_first.then(a.post.id.cmp(&b.post.id))
         });
         let total = found.len();
-        found.truncate(query.count.unwrap_or(usize::MAX));
+        let unread = found
+            .iter()
+            .filter(|f| !f.muted && is_unread(f.post))
+            .count();
+        if let Some(count) = query.count {
+            let last = query
+                .down_to
+                .and_then(|id| found.iter().position(|f| f.post.id == id));
+            found.truncate(count.max(last.map_or(0, |at| at + 1)));
+        }
 
         let mentioned: Vec<Vec<_>> = found
             .iter()
@@ -178,6 +190,7 @@ impl Kremvax {
         Ok(PostList {
             posts,
             total,
+            unread,
             muted,
             unknown,
             deleted,

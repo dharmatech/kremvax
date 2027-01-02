@@ -49,6 +49,7 @@ pub async fn command(k: &Kremvax, mut args: Vec<String>, json: bool) -> Res {
         count: count
             .or(days.is_none().then_some(LATEST))
             .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+        down_to: None,
         muted,
     };
     let found = k.posts(&query).await?;
@@ -123,7 +124,8 @@ fn render(
         }
         let _ = write!(out, "{}", found.total);
         if !query.unread {
-            let _ = write!(out, ", {} new", found.unread());
+            // Of them all, not only of those listed.
+            let _ = write!(out, ", {} new", found.unread);
         }
         out.push_str("\n\n");
         rows(&mut out, list, full, columns);
@@ -211,8 +213,7 @@ fn words(p: &ListedPost, full: bool) -> String {
     if full || text.is_empty() {
         return subject;
     }
-    // A thread without a subject goes by how its text starts: say it once.
-    if p.id == p.thread && text.starts_with(subject.trim_end_matches('…')) {
+    if p.starts_with_subject() {
         return text;
     }
     format!("{subject} · {text}")
@@ -303,6 +304,7 @@ mod tests {
     fn list(posts: Vec<ListedPost>) -> PostList {
         PostList {
             total: posts.len(),
+            unread: posts.iter().filter(|p| p.unread && !p.muted).count(),
             posts,
             muted: 0,
             unknown: 0,
@@ -332,11 +334,12 @@ mod tests {
         posts[1].author.trusted = true;
         posts[1].muted = true;
         posts[1].unread = true;
+        // The new ones are counted among all of them, listed or not.
         let mut found = list(posts);
-        found.total = 7;
+        (found.total, found.unread) = (7, 4);
         assert_eq!(
             render(&found, &all(), None, false, None),
-            "Posts in the groups you follow: the latest 3 of 7, 1 new\n\
+            "Posts in the groups you follow: the latest 3 of 7, 4 new\n\
              \n   \
              ID        DATE (UTC)        FROM   GROUP         SUBJECT · TEXT\n\
              *@ 03030303  2025-12-06 05:49  ggxx   test.kremvax  Editors · Vi, I think. And you?\n\

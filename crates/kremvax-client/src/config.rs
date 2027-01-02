@@ -26,6 +26,8 @@ const HEADER: &str = "\
 # thread_layout: how the graphical client shows a thread: all (the
 #   default) shows every post in full, and tree shows one line for each,
 #   over one post to read.
+# include_mine: whether Latest posts in the graphical client lists your
+#   own posts among the others (default false).
 ";
 
 /// How a graphical client shows a thread.
@@ -58,6 +60,10 @@ pub struct Config {
     /// How a graphical client shows a thread. `None` means all its posts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_layout: Option<ThreadLayout>,
+    /// Whether a graphical client's list of the latest posts has the user's
+    /// own among them. `None` means no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_mine: Option<bool>,
 }
 
 impl Config {
@@ -126,6 +132,7 @@ mod tests {
             trust_depth: None,
             reading_mode: None,
             thread_layout: None,
+            include_mine: None,
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
@@ -133,6 +140,7 @@ mod tests {
         config.trust_depth = Some(3);
         config.reading_mode = Some(ReadingMode::Collapse);
         config.thread_layout = Some(ThreadLayout::Tree);
+        config.include_mine = Some(true);
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);
         assert!(

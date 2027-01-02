@@ -92,6 +92,9 @@ here and asks no relay, so run `kremvax sync` first for the latest.
    7f3e78f7  2027-01-01 06:40  alice  comp.lang.lisp  Macros · Do you reach for macros…
 ```
 
+The line above the list counts the posts: `the latest 20 of 109, 4 new` means
+that 4 of the 109 are new, listed or not.
+
 `*` is new, and `@` is for you: it answers one of your posts, is in a
 thread you started, or mentions you. After the subject comes how the text
 starts, without what it quotes. A terminal shows as much of it as fits; a

@@ -98,7 +98,7 @@ async fn the_latest_posts_in_the_groups_you_follow_come_first() {
 
     let all = list(&k, everything()).await;
     assert_eq!(ids(&all), [twins[0].id, twins[1].id, mine.id, u.id, t.id]);
-    assert_eq!((all.total, all.unread()), (5, 4), "one is Alice's own");
+    assert_eq!((all.total, all.unread), (5, 4), "one is Alice's own");
     assert_eq!(left_out(&all), (0, 0, 0));
     let own = &all.posts[2];
     assert_eq!(own.author.name, "alice");
@@ -115,7 +115,7 @@ async fn the_latest_posts_in_the_groups_you_follow_come_first() {
     };
     let latest = list(&k, latest).await;
     assert_eq!(ids(&latest), [twins[0].id, twins[1].id]);
-    assert_eq!(latest.total, 5);
+    assert_eq!((latest.total, latest.unread), (5, 4), "listed or not");
 
     // Other people's alone: Alice's own take no place among the latest.
     let others = PostQuery {
@@ -131,6 +131,13 @@ async fn the_latest_posts_in_the_groups_you_follow_come_first() {
     };
     let found = list(&k, three).await;
     assert_eq!(ids(&found), [twins[0].id, twins[1].id, u.id]);
+    k.mark_read(&[twins[0].id, t.id]).unwrap();
+    let one = PostQuery {
+        count: Some(1),
+        ..everything()
+    };
+    let found = list(&k, one).await;
+    assert_eq!((found.total, found.unread), (5, 2), "none of them listed");
 
     // Following another group brings its posts in, in their place.
     k.subscribe(&music).unwrap();
@@ -140,6 +147,42 @@ async fn the_latest_posts_in_the_groups_you_follow_come_first() {
         [mine.id, bach.id, u.id, t.id],
         "between the others"
     );
+}
+
+/// A list on a screen is read again after each sync. What came in above
+/// takes no place from what it had.
+#[tokio::test]
+async fn a_list_read_again_goes_down_to_where_it_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let (k, me) = alice(&dir).await;
+    let bob = Keys::generate();
+    let post = |body: &str, ago: u64| starts(&lisp(), body, body, &bob, ago);
+    let old: Vec<Event> = (1..=4).map(|n| post("Old", n * DAY)).collect();
+    arrive(&k, &old.iter().collect::<Vec<_>>()).await;
+    let latest = |down_to: Option<EventId>| PostQuery {
+        others: true,
+        count: Some(2),
+        down_to,
+        ..everything()
+    };
+    let before = list(&k, latest(None)).await;
+    assert_eq!(ids(&before), [old[0].id, old[1].id]);
+
+    // More than the list is long.
+    let new: Vec<Event> = (1..=3).map(|n| post("New", n * HOUR)).collect();
+    let mine = starts(&lisp(), "Mine", "Mine", &me, MINUTE);
+    arrive(&k, &[&new[0], &new[1], &new[2], &mine]).await;
+    let last = before.posts.last().map(|p| p.id);
+    let again = list(&k, latest(last)).await;
+    let all: Vec<EventId> = new.iter().chain(&old).map(|e| e.id).collect();
+    assert_eq!(ids(&again), all[..5]);
+    assert_eq!((again.total, again.unread), (7, 7));
+
+    // It makes no list shorter, and a post that isn't listed does nothing.
+    assert_eq!(ids(&list(&k, latest(Some(all[0]))).await), all[..2]);
+    assert_eq!(ids(&list(&k, latest(Some(mine.id))).await), all[..2]);
+    k.mute(Mute::Thread(old[1].id)).await.unwrap();
+    assert_eq!(ids(&list(&k, latest(last)).await), all[..2]);
 }
 
 #[tokio::test]
@@ -203,7 +246,7 @@ async fn filters_narrow_the_list_together() {
     k.mark_read(&[r2.id]).unwrap();
     let new = list(&k, unread(everything())).await;
     assert_eq!(ids(&new), [r1.id, t.id], "and not Alice's own");
-    assert_eq!((new.total, new.unread()), (2, 2));
+    assert_eq!((new.total, new.unread), (2, 2));
     assert!(ids(&list(&k, unread(by(&me))).await).is_empty());
     let new = list(&k, unread(of_bob(under("comp.lang")))).await;
     assert_eq!(ids(&new), [u.id, t.id]);
@@ -284,7 +327,7 @@ async fn muted_hidden_and_deleted_posts_are_left_out_and_counted() {
     assert_eq!(left_out(&found), (0, 0, 1));
     let muted: Vec<bool> = found.posts.iter().map(|p| p.muted).collect();
     assert_eq!(muted, [true, true, true, false, false, false]);
-    assert_eq!(found.unread(), 1, "Bob's: muted posts are no news");
+    assert_eq!(found.unread, 1, "Bob's: muted posts are no news");
     // Asking for someone by name doesn't undo a mute.
     let found = list(&k, by(&dave)).await;
     assert_eq!((found.total, left_out(&found)), (0, (1, 0, 0)));
@@ -406,6 +449,10 @@ async fn a_post_gives_its_text_and_how_it_starts() {
         of.map(|p| p.subject.clone()).collect()
     };
     assert_eq!(subjects(&found), ["Which Lisp?", "Which Lisp?"]);
+    // Their texts say the subject already.
+    let twice = |p: &&ListedPost| p.starts_with_subject();
+    let twice: Vec<EventId> = found.posts.iter().filter(twice).map(|p| p.id).collect();
+    assert_eq!(twice, [u.id, t.id]);
     let request = EventBuilder::new(Kind::EventDeletion, "").tag(Tag::event(u.id));
     arrive(&k, &[&aged(request, &bob, 30 * MINUTE)]).await;
     let found = list(&k, everything()).await;

@@ -206,6 +206,17 @@ pub fn list_time(t: Timestamp, now: Timestamp) -> String {
     }
 }
 
+/// `14:03` for a time earlier the same day as `now` (UTC), otherwise
+/// `2026-12-13 14:03`. For lists of posts: with only the date, as
+/// [`list_time`] has it, all of a day's posts would say the same.
+pub fn post_time(t: Timestamp, now: Timestamp) -> String {
+    if utc_date(t) == utc_date(now) {
+        list_time(t, now)
+    } else {
+        utc_minute(t)
+    }
+}
+
 /// What an event of the user's is, in a few words, such as
 /// `thread in comp.lang.lisp: "Macros"` or `reply: "Functions first…"`.
 /// For lists of posts waiting to be sent.
@@ -460,6 +471,15 @@ impl ListedPost {
     pub fn for_you(&self) -> bool {
         self.to_your_post || self.in_your_thread || self.mentions_you
     }
+
+    /// Its text starts with its subject, as that of a thread without a
+    /// subject of its own does. A list then says it once.
+    pub fn starts_with_subject(&self) -> bool {
+        let subject = one_line(&self.subject, usize::MAX);
+        self.id == self.thread
+            && !self.excerpt.is_empty()
+            && self.excerpt.starts_with(subject.trim_end_matches('…'))
+    }
 }
 
 /// Posts from many threads in one list, as [`crate::Kremvax::posts`] finds
@@ -472,6 +492,8 @@ pub struct PostList {
     /// How many there are to list: more than in `posts` when only the newest
     /// were asked for.
     pub total: usize,
+    /// How many of `total` the user hasn't read, muted ones left out.
+    pub unread: usize,
     /// Left out because the user muted their author or their thread.
     pub muted: usize,
     /// Left out because the reading mode hides them: by people the user
@@ -481,13 +503,6 @@ pub struct PostList {
     pub deleted: usize,
     /// The reading mode the list was made for.
     pub mode: ReadingMode,
-}
-
-impl PostList {
-    /// Posts in the list not yet read, muted ones left out.
-    pub fn unread(&self) -> usize {
-        self.posts.iter().filter(|p| p.unread && !p.muted).count()
-    }
 }
 
 /// A whole thread, ready to draw.
@@ -845,6 +860,11 @@ mod tests {
         let now = Timestamp::from(1_700_000_000); // 2023-11-14 22:13 UTC
         assert_eq!(list_time(Timestamp::from(1_699_999_000), now), "21:56");
         assert_eq!(list_time(Timestamp::from(1_699_919_999), now), "2023-11-13");
+        assert_eq!(post_time(Timestamp::from(1_699_999_000), now), "21:56");
+        assert_eq!(
+            post_time(Timestamp::from(1_699_919_999), now),
+            "2023-11-13 23:59"
+        );
         assert_eq!(utc_time(Timestamp::from(1_699_999_000), now), "21:56 UTC");
         assert_eq!(
             utc_time(Timestamp::from(1_699_919_999), now),

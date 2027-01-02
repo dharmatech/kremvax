@@ -796,6 +796,8 @@ pub struct Posts {
     /// How many there are to list: more than in `posts` when only the
     /// newest were asked for.
     pub total: usize,
+    /// How many of `total` the user hasn't read, muted ones left out.
+    pub unread: usize,
     /// Left out: by people the user muted, or in threads they muted.
     pub muted_posts: usize,
     /// Left out: by people the user doesn't know, which the reading mode
@@ -827,6 +829,7 @@ impl Posts {
             mode: l.mode.as_str(),
             posts: l.posts.iter().map(|p| ListedPost::new(p, full)).collect(),
             total: l.total,
+            unread: l.unread,
             muted_posts: l.muted,
             hidden_posts: l.unknown,
             deleted_posts: l.deleted,

@@ -319,6 +319,16 @@ impl Kremvax {
         self.update_config(|config| config.thread_layout = Some(layout))
     }
 
+    /// Whether a graphical client should list the user's own posts among
+    /// the latest ones: as last chosen, and not at first.
+    pub fn include_mine(&self) -> bool {
+        self.settings().config.include_mine.unwrap_or(false)
+    }
+
+    pub fn set_include_mine(&self, on: bool) -> Result<()> {
+        self.update_config(|config| config.include_mine = Some(on))
+    }
+
     /// Change the config, save it, and use it from now on. Nothing changes
     /// if saving fails.
     pub(crate) fn update_config(&self, change: impl FnOnce(&mut Config)) -> Result<()> {
@@ -1177,6 +1187,8 @@ mod tests {
         k.set_auto_sync(false).unwrap();
         assert_eq!(k.thread_layout(), ThreadLayout::All);
         k.set_thread_layout(ThreadLayout::Tree).unwrap();
+        assert!(!k.include_mine());
+        k.set_include_mine(true).unwrap();
         let other = RelayUrl::parse("ws://127.0.0.1:7778").unwrap();
         assert!(k.add_relay(&other).unwrap());
         assert!(!k.add_relay(&other).unwrap());
@@ -1186,6 +1198,7 @@ mod tests {
         let reopened = Kremvax::open(paths).await.unwrap();
         assert!(!reopened.auto_sync());
         assert_eq!(reopened.thread_layout(), ThreadLayout::Tree);
+        assert!(reopened.include_mine());
         assert_eq!(reopened.relays(), vec![other]);
     }
 

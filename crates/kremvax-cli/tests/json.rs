@@ -1054,13 +1054,19 @@ async fn a_front_end_lists_posts_from_many_threads() {
     // How many, since when, and not read yet.
     let list = ok(&home, &["posts", "--count", "1", "--by=ggxx"]);
     assert_eq!(list["posts"].as_array().unwrap().len(), 1);
-    assert_eq!(list["total"], 3);
+    assert_eq!((&list["total"], &list["unread"]), (&json!(3), &json!(3)));
     assert_eq!(ids(&["--days", "1"]).len(), 2);
     assert_eq!(ids(&["--days", "3"])[2..], [id(&r2), id(&r1)]);
     ok(&home, &["mark-read", &r2.id.to_hex()]);
     assert_eq!(ids(&["--new"]), [id(&r3), id(&r1), id(&t)]);
     assert_eq!(ids(&["--new", "comp", "--by", "ggxx"]), [id(&lisp)]);
     assert_eq!(ids(&["--new"]).len(), 3, "listing marks nothing read");
+    // The new ones are counted among them all, not only among those listed.
+    let list = ok(&home, &["posts", "--others", "--count", "1"]);
+    assert_eq!((&list["total"], &list["unread"]), (&json!(4), &json!(3)));
+    let said = text(&home, &["posts", "--others", "--count", "1"]);
+    let first = "Posts by others in the groups you follow: the latest 1 of 4, 3 new\n";
+    assert!(said.starts_with(first), "{said}");
     for args in [
         &["--count", "0"][..],
         &["--count", "many"],

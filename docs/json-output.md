@@ -351,6 +351,7 @@ nothing read.
     }
   ],
   "total": 142,
+  "unread": 7,
   "muted_posts": 0,
   "hidden_posts": 2,
   "deleted_posts": 1
@@ -386,7 +387,8 @@ of a thread has its own `id` as `thread` and `parent`. The rest is only here:
   in `show`. Without `--full`, they are `null` and empty.
 
 `total` is how many posts there are to list, of which `posts` has the
-latest. `muted_posts`, `hidden_posts` and `deleted_posts` count those left
+latest. `unread` is how many of `total` you haven't read, in `posts` or not;
+muted ones, which `--all` lists, don't count. `muted_posts`, `hidden_posts` and `deleted_posts` count those left
 out: muted, hidden by the reading mode, and deleted by their authors. Each
 is counted once, and only if it is among those you asked for; `--count`
 makes no difference. With `--by`, the reading mode hides nothing, since you
