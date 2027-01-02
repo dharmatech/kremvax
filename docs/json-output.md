@@ -156,7 +156,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.28", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync", "posts"] }
+{ "version": "0.1.0-alpha.29", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync", "posts"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -179,7 +179,7 @@ of their own:
 | `traffic` | 0.1.0-alpha.27 | the `traffic` command, and `--traffic` on `sync` and `browse --scan` |
 | `older_threads` | 0.1.0-alpha.27 | `may_have_older` and `older` in `threads`, and `threads --older` |
 | `whole_sync` | 0.1.0-alpha.28 | `sync --whole`, and `asked_in_full` and `only_in_full` for each relay in `sync` |
-| `posts` | not released yet | the `posts` command |
+| `posts` | 0.1.0-alpha.29 | the `posts` command |
 
 ### `groups`
 

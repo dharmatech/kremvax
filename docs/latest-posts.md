@@ -1,6 +1,6 @@
 # The latest posts in one list
 
-Date: 2027-01-01. Status: built. dharmatech agreed to the design from a
+Date: 2027-01-01. Status: in alpha.29. dharmatech agreed to the design from a
 sketch, and tried it by hand the same day ("It feels good, very intuitive").
 How it works now is in [gui.md](gui.md), under "Latest posts".
 
