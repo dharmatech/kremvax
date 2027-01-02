@@ -15,6 +15,7 @@ kremvax sync                               # fetches new posts
 kremvax threads comp.lang.lisp
 kremvax replies                            # replies to you and mentions, in any group
 kremvax posts                              # the latest posts in your groups, in one list
+kremvax people                             # who has posted, whoever posted first first
 kremvax likes                              # your posts that people like, in any group
 kremvax show 3fa9c1d2                      # an id from the list; --peek leaves it unread
 kremvax reply 3fa9c1d2
@@ -126,6 +127,39 @@ kremvax posts comp.lang --by alice --new --full   # with the whole text of each
   marks the thread read.
 - **Latest posts** in [the graphical client](graphical-client.md#latest-posts)
   is the same list as `kremvax posts --others`.
+
+## Who has posted
+
+`kremvax people` lists everyone who has posted in the groups stored here,
+followed or not, by their first post:
+
+```text
+  #  NAME     FIRST       LATEST      POSTS
+  1  rms ✓    2026-12-14  2027-01-02     62
+  2  alice    2026-12-17  2026-12-17      2
+  3  knuth ✓  2026-12-19  2027-01-02     39
+
+3 people, 103 posts in 9 groups. `kremvax posts --by NAME` lists someone's posts.
+```
+
+`kremvax people comp.lang` lists those who posted in `comp.lang` and the
+groups under it, and counts only what they posted there.
+
+- It reads what is stored here and asks no relay, so your list can differ
+  from someone else's. There may be posts in groups you never looked into,
+  or on relays you don't use. A group also starts with [the last 30
+  days](#older-threads), so for someone who was there before that, `FIRST`
+  is the first post you have.
+- The days are in UTC, and as the posts give them. Their authors' programs
+  write them, so nothing proves who came first.
+- Someone who only reads, or likes posts, isn't listed. Nobody can tell that
+  two keys are the same person, either.
+- [Your reading mode](#choose-what-you-see-of-strangers) leaves out people
+  when it hides all they wrote, so it clears the list of a flood of
+  strangers.
+- People you muted are left out, and so are those who wrote only in threads
+  you muted. `--all` lists them too, and marks them `m`.
+- The `Not listed` line says how many were left out, and why.
 
 ## Mute a person or a thread
 

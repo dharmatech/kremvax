@@ -5,6 +5,7 @@
 //! (see the `json` module). All behavior lives in the library.
 
 mod json;
+mod people;
 mod posts;
 mod progress;
 mod traffic;
@@ -90,6 +91,12 @@ Reading (works offline):
                               last N days. --all also lists the posts you
                               muted, and --full shows each post's text.
                               Nothing is marked read
+  people [PREFIX] [--all]     List everyone who has posted in the groups
+                              stored here, or in those under PREFIX, by
+                              their first post: when they posted first and
+                              last, and how many posts. Your reading mode
+                              and mutes apply; --all also lists the people
+                              you muted. It asks no relay
   likes [--peek]              List your posts that people like, in any
                               group, the latest like first. That makes them
                               old news; with --peek they stay new. Likes
@@ -517,6 +524,7 @@ async fn run(mut args: Vec<String>, json: bool) -> Res {
             replies_to_you(&k, json).await?;
         }
         "posts" => posts::command(&k, args, json).await?,
+        "people" => people::command(&k, args, json).await?,
         "likes" => {
             let peek = take_flag(&mut args, "--peek");
             positional(args, [])?;

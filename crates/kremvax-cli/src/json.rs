@@ -15,9 +15,9 @@ use kremvax_client::text::{A_POST, Linked};
 use kremvax_client::traffic::{self, Question, Step};
 use kremvax_client::{
     Activity, Author, BrowseList, DistrustedEntry, Event, EventId, GroupNode, Mentionable, Muted,
-    MutedEntry, OlderReport, OutboxEntry, PostList, ReadingMode, RelayReport, RepliesToYou,
-    ReplyToYou, ScanReport, Shown, SyncReport, ThreadSummary, ThreadView, Timestamp, TrustedEntry,
-    Voucher, view,
+    MutedEntry, OlderReport, OutboxEntry, PeopleList, PostList, ReadingMode, RelayReport,
+    RepliesToYou, ReplyToYou, ScanReport, Shown, SyncReport, ThreadSummary, ThreadView, Timestamp,
+    TrustedEntry, Voucher, view,
 };
 use serde::Serialize;
 
@@ -36,7 +36,8 @@ use serde::Serialize;
 /// and `--traffic` on `sync` and `browse --scan`), `older_threads`
 /// (`threads` says whether there may be older ones, and `--older` fetches
 /// them), `whole_sync` (`sync --whole`, and `sync` says how many groups
-/// each relay was asked about in full), and `posts` (the `posts` command).
+/// each relay was asked about in full), `posts` (the `posts` command), and
+/// `people` (the `people` command).
 pub const FEATURES: &[&str] = &[
     "json",
     "paths",
@@ -53,6 +54,7 @@ pub const FEATURES: &[&str] = &[
     "older_threads",
     "whole_sync",
     "posts",
+    "people",
 ];
 
 fn hex(id: &EventId) -> String {
@@ -858,6 +860,59 @@ impl ListedPost {
             excerpt: p.excerpt.clone(),
             body: full.then(|| p.body.clone()),
             mentions: mentions.map(|m| Mention::new(&p.body, m)).collect(),
+        }
+    }
+}
+
+/// Who has posted, whoever posted first first.
+#[derive(Debug, Serialize)]
+pub struct People {
+    pub mode: &'static str,
+    pub people: Vec<ListedPerson>,
+    /// Left out: people the user muted, or who wrote only in threads they
+    /// muted.
+    pub muted_people: usize,
+    /// Left out: people the user doesn't know, all of whose posts the
+    /// reading mode hides.
+    pub hidden_people: usize,
+    /// Left out: people who deleted all they wrote.
+    pub deleted_people: usize,
+}
+
+/// Someone who has posted, and what they have posted.
+#[derive(Debug, Serialize)]
+pub struct ListedPerson {
+    pub person: Person,
+    pub posts: usize,
+    pub first_post_at: u64,
+    pub last_post_at: u64,
+    pub groups: Vec<String>,
+    /// Someone the user muted, or who wrote only in threads they muted.
+    /// Only with `--all`.
+    pub muted: bool,
+}
+
+impl From<&PeopleList> for People {
+    fn from(l: &PeopleList) -> Self {
+        Self {
+            mode: l.mode.as_str(),
+            people: l.people.iter().map(ListedPerson::from).collect(),
+            muted_people: l.muted,
+            hidden_people: l.unknown,
+            deleted_people: l.deleted,
+        }
+    }
+}
+
+impl From<&kremvax_client::ListedPerson> for ListedPerson {
+    fn from(p: &kremvax_client::ListedPerson) -> Self {
+        Self {
+            person: Person::from(&p.author),
+            posts: p.posts,
+            first_post_at: secs(p.first_post_at),
+            last_post_at: secs(p.last_post_at),
+            groups: p.groups.iter().map(ToString::to_string).collect(),
+            muted: p.muted,
         }
     }
 }
@@ -1842,7 +1897,8 @@ mod tests {
                 "traffic",
                 "older_threads",
                 "whole_sync",
-                "posts"
+                "posts",
+                "people"
             ])
         );
     }

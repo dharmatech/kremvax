@@ -61,6 +61,7 @@ additions.
 | Thread list | `threads GROUP`, or `threads GROUP --older` to fetch older ones first |
 | Replies to you, in any group | `replies` |
 | Posts in one list: the latest, one person's, or a group's | `posts [PREFIX] [--by PERSON \| --others] [--new] [--count N] [--days N]` |
+| Who has posted, by their first post | `people [PREFIX]` |
 | Your posts that people like, in any group | `likes`, or `likes --peek` for the number of new ones |
 | A thread (marks it read) | `show POST`, or `show POST --peek`, then `mark-read POST...` for each post as it is read |
 | Completing a name after `@` | `mentionable` |
@@ -156,7 +157,7 @@ same two fields. Without `--json`, `whoami` prints the same block `init`
 does: public key, secret key, config and relays.
 
 ```json
-{ "version": "0.1.0-alpha.29", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync", "posts"] }
+{ "version": "0.1.0-alpha.29", "features": ["json", "paths", "replies", "mentions", "likes", "likes_of_you", "older_quotes", "read_marks", "excerpts", "mentionable", "new_posts", "traffic", "older_threads", "whole_sync", "posts", "people"] }
 ```
 
 `version` is new; `--version` prints the same in text. Later additions
@@ -180,6 +181,7 @@ of their own:
 | `older_threads` | 0.1.0-alpha.27 | `may_have_older` and `older` in `threads`, and `threads --older` |
 | `whole_sync` | 0.1.0-alpha.28 | `sync --whole`, and `asked_in_full` and `only_in_full` for each relay in `sync` |
 | `posts` | 0.1.0-alpha.29 | the `posts` command |
+| `people` | not released yet | the `people` command |
 
 ### `groups`
 
@@ -394,6 +396,46 @@ is counted once, and only if it is among those you asked for; `--count`
 makes no difference. With `--by`, the reading mode hides nothing, since you
 asked for that person. Posts whose thread isn't stored here are neither
 listed nor counted, as `show` can't show them either.
+
+### `people [PREFIX] [--all]`
+
+```json
+{
+  "mode": "everyone",
+  "people": [
+    {
+      "person": PERSON,
+      "posts": 39,
+      "first_post_at": 1766100000,
+      "last_post_at": 1767300000,
+      "groups": ["comp.editors.emacs", "test.kremvax"],
+      "muted": false
+    }
+  ],
+  "muted_people": 0,
+  "hidden_people": 2,
+  "deleted_people": 1
+}
+```
+
+Everyone who has posted in the groups stored locally, followed or not, by
+their first post. It asks no relay anything, so it says who is known here,
+not who there is. With `PREFIX`, it covers only that group and the groups
+under it.
+
+`posts` is how many posts of theirs there are: as many as `posts --by` finds
+with the same `PREFIX` and `--all`. `first_post_at` and `last_post_at` are
+the times of the first and the last of them, which their author's program
+wrote, and `groups` the groups they are in, by name.
+
+`muted_people`, `hidden_people` and `deleted_people` count those left out,
+each once:
+
+- muted: you muted them, or every thread they wrote in. `--all` lists them
+  too, with `muted` true, which it never is otherwise.
+- hidden: the reading mode hides all they wrote. When it shows any post of
+  theirs, they are listed, and all their posts count.
+- deleted: they deleted all they wrote.
 
 ### `likes [--peek]`
 

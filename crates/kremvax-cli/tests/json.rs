@@ -1155,6 +1155,125 @@ async fn a_front_end_lists_posts_from_many_threads() {
     );
 }
 
+/// `people` lists who has posted from what is stored here, and asks no relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_front_end_lists_who_has_posted() {
+    let relay = start_relay().await;
+    let url = relay.url().await.to_string();
+    let [ggxx, rms] = [(); 2].map(|_| Keys::generate());
+    let now = Timestamp::now().as_secs();
+    let sign = |builder: EventBuilder, keys: &Keys, days_ago: u64| {
+        let at = Timestamp::from(now - days_ago * 24 * 60 * 60);
+        builder.custom_created_at(at).finalize(keys).unwrap()
+    };
+    let group = |name: &str| GroupName::parse(name).unwrap();
+    for (keys, name) in [(&ggxx, "ggxx"), (&rms, "rms")] {
+        let profile = Metadata::new().name(name).as_json();
+        let profile = EventBuilder::new(Kind::Metadata, profile);
+        relay.add_event(sign(profile, keys, 9)).await.unwrap();
+    }
+    let t = thread(&group("test.kremvax"), "Editors", "Which one?");
+    let t = sign(t, &ggxx, 8);
+    let r1 = reply(&t, &t, "Emacs.", None, None).unwrap();
+    let r1 = sign(r1, &rms, 7);
+    let lisp = thread(&group("comp.lang.lisp"), "Macros", "Why not?");
+    let lisp = sign(lisp, &ggxx, 2);
+    for event in [&t, &r1, &lisp] {
+        relay.add_event(event.clone()).await.unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("alice");
+    ok(&home, &["init", "--relay", &url]);
+    let features = ok(&home, &["version"])["features"].clone();
+    assert!(features.as_array().unwrap().contains(&json!("people")));
+    let nobody = json!({
+        "mode": "everyone",
+        "people": [],
+        "muted_people": 0,
+        "hidden_people": 0,
+        "deleted_people": 0,
+    });
+    assert_eq!(ok(&home, &["people"]), nobody);
+    ok(&home, &["subscribe", "test.kremvax"]);
+    ok(&home, &["sync"]);
+    ok(&home, &["browse", "comp", "--scan"]);
+    // From here on, everything comes from the local store.
+    relay.shutdown();
+
+    // ggxx's post in a group Alice doesn't follow counts too.
+    let list = ok(&home, &["people"]);
+    let first = &list["people"][0];
+    assert_eq!(first["person"]["name"], "ggxx");
+    assert_eq!(first["person"]["pubkey"], ggxx.public_key().to_hex());
+    let rest = first.as_object().unwrap().iter();
+    let rest: serde_json::Map<String, Value> = rest
+        .filter(|(field, _)| *field != "person")
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    assert_eq!(
+        Value::Object(rest),
+        json!({
+            "posts": 2,
+            "first_post_at": t.created_at.as_secs(),
+            "last_post_at": lisp.created_at.as_secs(),
+            "groups": ["comp.lang.lisp", "test.kremvax"],
+            "muted": false,
+        })
+    );
+    let who = |args: &[&str]| -> Vec<(String, u64)> {
+        let list = ok(&home, &[&["people"][..], args].concat());
+        let people = list["people"].as_array().unwrap().iter();
+        let who = |p: &Value| {
+            let name = p["person"]["name"].as_str().unwrap();
+            (name.to_string(), p["posts"].as_u64().unwrap())
+        };
+        people.map(who).collect()
+    };
+    let [ggxx_2, ggxx_1, rms_1] =
+        [("ggxx", 2), ("ggxx", 1), ("rms", 1)].map(|(n, p)| (n.into(), p));
+    assert_eq!(who(&[]), [ggxx_2.clone(), rms_1.clone()]);
+    assert_eq!(who(&["comp"]), [ggxx_1]);
+    assert_eq!(who(&["rec"]), []);
+    for args in [&["comp", "rec"][..], &["--count", "3"], &["Not a group"]] {
+        let (code, _) = kremvax(&home, &[&["people"][..], args].concat(), "");
+        assert_ne!(code, 0, "{args:?}");
+    }
+
+    // Who is left out is counted.
+    let left_out = |args: &[&str]| -> Vec<u64> {
+        let list = ok(&home, &[&["people"][..], args].concat());
+        ["muted_people", "hidden_people", "deleted_people"]
+            .map(|field| list[field].as_u64().unwrap())
+            .to_vec()
+    };
+    ok(&home, &["mute", "author", &r1.id.to_hex()]);
+    assert_eq!(who(&[]), std::slice::from_ref(&ggxx_2));
+    assert_eq!(left_out(&[]), [1, 0, 0]);
+    assert_eq!(who(&["--all"]), [ggxx_2, rms_1.clone()]);
+    assert_eq!(ok(&home, &["people", "--all"])["people"][1]["muted"], true);
+    ok(&home, &["reading-mode", "trusted"]);
+    assert_eq!(left_out(&[]), [1, 1, 0]);
+    assert_eq!(who(&["--all"]), [rms_1]);
+
+    // And in words.
+    let day = kremvax_client::view::utc_date(r1.created_at);
+    assert_eq!(
+        text(&home, &["people", "--all", "test"]),
+        format!(
+            "People who have posted in test, by first post:\n\
+             \n  \
+             #  NAME  FIRST       LATEST      POSTS\n\
+             m 1  rms   {day}  {day}      1\n\
+             \n\
+             1 person, 1 post in 1 group. `kremvax posts test --by NAME` lists someone's posts.\n\
+             m is someone you muted, or who wrote only in threads you muted.\n\
+             Not listed: 1 person you don't know, whose posts your reading mode (trusted) hides.\n\
+             This counts the posts on this computer. There may be more you haven't fetched.\n"
+        )
+    );
+}
+
 /// What `relay` has with the id `id`.
 async fn relay_event(relay: &MockRelay, id: &str) -> Event {
     let client = Client::default();
