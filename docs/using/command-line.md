@@ -103,6 +103,7 @@ These narrow the list, alone or together:
 kremvax posts comp.lang                    # comp.lang and the groups under it
 kremvax posts --by alice                   # one person: a name, an npub or a post
 kremvax posts --by me                      # your own
+kremvax posts --others                     # everyone's but your own
 kremvax posts --new                        # those you haven't read
 kremvax posts --count 50                   # more than 20
 kremvax posts --days 7                     # all of the last 7 days

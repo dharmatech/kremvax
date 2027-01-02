@@ -1043,6 +1043,8 @@ async fn a_front_end_lists_posts_from_many_threads() {
     for me in ["me", "Me", &npub] {
         assert_eq!(ids(&["--by", me]), [json!(mine)]);
     }
+    assert_eq!(ids(&["--others"]), [id(&r3), id(&r2), id(&r1), id(&t)]);
+    assert_eq!(ids(&["--others", "comp"]), [id(&lisp)]);
     let e = err(&home, &["posts", "--by", "rms"], 1);
     assert_eq!(e["kind"], "several_people");
     assert_eq!(e["npubs"].as_array().unwrap().len(), 2);
@@ -1066,6 +1068,7 @@ async fn a_front_end_lists_posts_from_many_threads() {
         &["--count"],
         &["comp", "rec"],
         &["--threads"],
+        &["--others", "--by", "ggxx"],
     ] {
         let e = err(&home, &[&["posts"][..], args].concat(), 2);
         assert_eq!(e["kind"], "usage", "{args:?}");
@@ -1112,6 +1115,8 @@ async fn a_front_end_lists_posts_from_many_threads() {
     // Alice answered rms there, so he is not one of those hidden.
     assert_eq!(counts(&[]), [1, 1, 2, 1]);
     assert_eq!(counts(&["--all"]), [2, 0, 2, 1]);
+    // The deleted one is Alice's own.
+    assert_eq!(counts(&["--others"]), [1, 1, 2, 0]);
     assert_eq!(counts(&["--by", "ggxx"]), [3, 0, 0, 0]);
     let list = ok(&home, &["posts", "--all"]);
     assert_eq!(list["mode"], "trusted");

@@ -77,16 +77,18 @@ Reading (works offline):
                               yours, are in threads you started, or mention
                               you, in any group. Your reading mode and
                               mutes apply
-  posts [PREFIX] [--by PERSON] [--new] [--count N] [--days N] [--all] [--full]
+  posts [PREFIX] [--by PERSON | --others] [--new] [--count N] [--days N]
+        [--all] [--full]
                               List the latest 20 posts in the groups you
                               follow, newest first, or in the groups under
                               PREFIX, followed or not. --by lists one
                               person's posts in every group stored here,
                               whatever your reading mode (`--by me` lists
-                              yours), and --new only those you haven't read.
-                              --count N lists the latest N, and --days N all
-                              of the last N days. --all also lists the posts
-                              you muted, and --full shows each post's text.
+                              yours). --others leaves out your own, and --new
+                              lists only those you haven't read. --count N
+                              lists the latest N, and --days N all of the
+                              last N days. --all also lists the posts you
+                              muted, and --full shows each post's text.
                               Nothing is marked read
   likes [--peek]              List your posts that people like, in any
                               group, the latest like first. That makes them

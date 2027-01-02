@@ -11,7 +11,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::progress::window_size;
 use crate::{
     Res, author_name, clean, json, legend, name_mentions, plural, prefix, print_json, take_flag,
-    take_number, take_value,
+    take_number, take_value, usage,
 };
 
 /// How many posts are listed when nothing else says.
@@ -20,10 +20,14 @@ const LATEST: u64 = 20;
 /// The mark of a post that is for the user.
 const FOR_YOU: char = '@';
 
-/// `kremvax posts [PREFIX] [--by PERSON] [--new] [--count N] [--days N]
-/// [--all] [--full]`.
+/// `kremvax posts [PREFIX] [--by PERSON | --others] [--new] [--count N]
+/// [--days N] [--all] [--full]`.
 pub async fn command(k: &Kremvax, mut args: Vec<String>, json: bool) -> Res {
     let by = take_value(&mut args, "--by")?;
+    let others = take_flag(&mut args, "--others");
+    if others && by.is_some() {
+        return usage("--others doesn't go with --by, which lists one person's posts");
+    }
     let count = take_number(&mut args, "--count", "posts")?;
     let days = take_number(&mut args, "--days", "days")?;
     let unread = take_flag(&mut args, "--new");
@@ -38,6 +42,7 @@ pub async fn command(k: &Kremvax, mut args: Vec<String>, json: bool) -> Res {
     let query = PostQuery {
         prefix,
         by,
+        others,
         unread,
         days,
         // Days say how many there are; otherwise the list has to end.
@@ -74,6 +79,8 @@ fn scope(query: &PostQuery, by: Option<&str>, found: bool) -> String {
     let mut out = String::new();
     if let Some(by) = by {
         let _ = write!(out, "by {by} ");
+    } else if query.others {
+        out.push_str("by others ");
     }
     match &query.prefix {
         Some(prefix) => {
@@ -435,6 +442,14 @@ mod tests {
         assert_eq!(
             first(&none, &all(), Some("ggxx")),
             "No posts by ggxx in any group stored here."
+        );
+        let others = PostQuery {
+            others: true,
+            ..all()
+        };
+        assert_eq!(
+            first(&some, &others, None),
+            "Posts by others in the groups you follow: 1, 1 new"
         );
         some.total = 30;
         assert_eq!(

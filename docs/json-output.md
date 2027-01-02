@@ -60,7 +60,7 @@ additions.
 | Browse the hierarchy | `browse [PREFIX] [--scan]` |
 | Thread list | `threads GROUP`, or `threads GROUP --older` to fetch older ones first |
 | Replies to you, in any group | `replies` |
-| Posts in one list: the latest, one person's, or a group's | `posts [PREFIX] [--by PERSON] [--new] [--count N] [--days N]` |
+| Posts in one list: the latest, one person's, or a group's | `posts [PREFIX] [--by PERSON \| --others] [--new] [--count N] [--days N]` |
 | Your posts that people like, in any group | `likes`, or `likes --peek` for the number of new ones |
 | A thread (marks it read) | `show POST`, or `show POST --peek`, then `mark-read POST...` for each post as it is read |
 | Completing a name after `@` | `mentionable` |
@@ -366,6 +366,7 @@ mean what they do in the text, and can be combined:
 |---|---|
 | `PREFIX` | posts in that group and the groups under it, followed or not |
 | `--by PERSON` | one person's posts, without `PREFIX` in every group, followed or not: an `npub`, a post's id, a name, or `me`. A name several people use is the error `several_people` |
+| `--others` | everyone's posts but your own. It doesn't go with `--by` |
 | `--new` | posts you haven't read |
 | `--count N` | the latest N instead of 20 |
 | `--days N` | posts of the last N days: all of them, unless `--count` says how many |

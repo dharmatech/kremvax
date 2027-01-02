@@ -32,6 +32,8 @@ pub struct PostQuery {
     /// just those the user follows. The reading mode doesn't hide them then,
     /// since the user asked for this person; mutes still apply.
     pub by: Option<PublicKey>,
+    /// Only posts by other people, not the user's own.
+    pub others: bool,
     /// Only posts the user hasn't read.
     pub unread: bool,
     /// Only posts written in this many days up to now.
@@ -75,6 +77,7 @@ impl Kremvax {
         let is_unread = |post: &Event| post.pubkey != me && !read.contains(&post.id);
         let asked_for = |post: &Event| {
             query.by.is_none_or(|by| post.pubkey == by)
+                && !(query.others && post.pubkey == me)
                 && since.is_none_or(|since| post.created_at >= since)
                 && (!query.unread || is_unread(post))
         };

@@ -117,6 +117,21 @@ async fn the_latest_posts_in_the_groups_you_follow_come_first() {
     assert_eq!(ids(&latest), [twins[0].id, twins[1].id]);
     assert_eq!(latest.total, 5);
 
+    // Other people's alone: Alice's own take no place among the latest.
+    let others = PostQuery {
+        others: true,
+        ..everything()
+    };
+    let found = list(&k, others.clone()).await;
+    assert_eq!(ids(&found), [twins[0].id, twins[1].id, u.id, t.id]);
+    assert_eq!(found.total, 4);
+    let three = PostQuery {
+        count: Some(3),
+        ..others
+    };
+    let found = list(&k, three).await;
+    assert_eq!(ids(&found), [twins[0].id, twins[1].id, u.id]);
+
     // Following another group brings its posts in, in their place.
     k.subscribe(&music).unwrap();
     let all = list(&k, everything()).await;
@@ -210,6 +225,12 @@ async fn filters_narrow_the_list_together() {
     };
     let found = list(&k, one).await;
     assert_eq!((ids(&found), found.total), (vec![u.id], 2));
+    // Of others in a branch, in the last days.
+    let others = PostQuery {
+        others: true,
+        ..last(5, under("comp"))
+    };
+    assert_eq!(ids(&list(&k, others).await), [u.id, r2.id, r1.id]);
     // More days than there have been.
     assert_eq!(list(&k, last(u64::MAX, everything())).await.total, 4);
 }
