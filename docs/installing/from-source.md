@@ -34,6 +34,11 @@ command-line tool, `kremvax`. The
 [Emacs client](https://github.com/dharmatech/kremvax.el) needs only the
 second.
 
+Cargo may warn that the default toolchain was "implicitly overridden".
+That's expected: Kremvax picks its own version of Rust. Don't follow the
+suggestion to use `cargo +stable install`, which may pick a version that's
+too old.
+
 The first build takes about five minutes on a fast computer, and longer
 on a slow one. Then start the graphical client from anywhere:
 

@@ -13,9 +13,17 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# Name the Rust version that rust-toolchain.toml pins. `cargo install` would
+# use it anyway, but warn that it isn't the default one.
+cargo=(cargo)
+if command -v rustup >/dev/null; then
+    toolchain=$(rustup show active-toolchain | cut -d' ' -f1)
+    cargo=(cargo "+$toolchain")
+fi
+
 # The graphical client last: it takes longest, and needs more libraries.
 for folder in crates/kremvax-cli spikes/relays crates/kremvax-gui; do
-    if ! cargo install --locked --path "$folder"; then
+    if ! "${cargo[@]}" install --locked --path "$folder"; then
         echo "install.sh: couldn't install $folder" >&2
         exit 1
     fi
