@@ -216,6 +216,11 @@ impl Kremvax {
         Ok(out)
     }
 
+    /// Whether the user muted this person.
+    pub fn mutes_author(&self, pubkey: &PublicKey) -> Result<bool> {
+        Ok(self.mutes()?.author(pubkey))
+    }
+
     /// Every mute, for deciding what to hide.
     pub(crate) fn mutes(&self) -> Result<Mutes> {
         Ok(Mutes::new(self.state.mutes()?.into_iter().map(|(m, _)| m)))

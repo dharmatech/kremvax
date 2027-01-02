@@ -95,7 +95,7 @@ user's own (`include_mine` in `config.toml`, `Kremvax::set_include_mine`).
   what `Workspace::places` keeps. Going from one post of the list to another
   adds nothing there.
 - **Up and Down** go through the list while the list or the post has the
-  keyboard (`latest_next`). When the tree is shown they are the tree's.
+  keyboard (`next_post`). When the tree is shown they are the tree's.
   `focus_reading` decides who gets the keyboard. They do nothing behind a
   draft, which a click in any list would throw away
   ([issue #6](https://github.com/dharmatech/kremvax/issues/6)).
@@ -103,7 +103,7 @@ user's own (`include_mine` in `config.toml`, `Kremvax::set_include_mine`).
   follows when they move through the tree.
 - **Reading the list again,** after each post read and each sync, asks for the
   posts down to the last one listed (`PostQuery::down_to`), so that new ones
-  push none off its end. `set_latest` keeps the rows in view where they are,
+  push none off its end. `Listing::set` keeps the rows in view where they are,
   unless the list is at its top. Choosing the entry from another list starts
   at the latest 50 again.
 - **A click isn't lost to a sync** that ends while the post is being opened:
@@ -113,6 +113,33 @@ user's own (`include_mine` in `config.toml`, `Kremvax::set_include_mine`).
 The clock isn't among the icons GPUI Kit puts in a program, and an icon that
 is missing draws nothing and says nothing. `assets.rs` adds it: add others
 there.
+
+### One person's posts
+
+`Workspace::show_person` lists one person's posts in the middle column
+([person-posts.md](person-posts.md) says how it was decided): what `kremvax
+posts --by` prints, from every group stored here, whatever the reading mode
+(`PostQuery::by`). Four things call it: the name over a post, the post's ⋯
+menu, an `@name` in a post, and the user's own name in the top bar.
+
+- **It lies over the list the reader was at.** `Showing::Person` only changes
+  what is drawn. `group`, `threads`, `latest` and their places in the list stay
+  as they were, and `PersonPosts::from` says which list is under it (`under`).
+  From one person to another, `from` stays.
+- **The arrow** (`leave_person`) goes back to that list and reads it again. It
+  calls neither `show_latest` nor `select_group`, which start at the top. A
+  group looked into from Browse is found in Browse again. One that was
+  unsubscribed from meanwhile gives way to the first subscribed group, as
+  `refresh_groups` does anywhere, and the arrow names that one.
+- **Rows, keys and Show more are those of Latest posts.** Both lists are a
+  `Listing`, and `listing` is the one that is shown. The rows leave out the
+  name.
+- **Mutes:** the header counts what they leave out, and **Show** asks for it too
+  (`PostQuery::muted`). A post opened then shows its text (`GoTo::reveal`).
+- **The name in the top bar is a `Button`.** GPUI Kit's `TitleBar` takes a press
+  on anything else as the start of moving the window, and then there is no
+  click. Nothing on the right changes, and while a draft is there it keeps the
+  keyboard.
 
 ### Replies to you
 
@@ -331,7 +358,8 @@ library's `text::markdown` turns a body into Markdown in which:
   mentioned person's profile, then ✓ if the user trusts them, or "(not
   trusted)", and "(not the NAME you trust)" for a copy of a trusted
   person's name, as a post's header says them. Over it, a tooltip gives
-  the short npub and how trust reaches them; a click does nothing yet;
+  the short npub and how trust reaches them, and a click lists that
+  person's posts;
 - a link to a post (`nostr:nevent1…` or `nostr:note1…`) becomes a link to
   `nostr:note1…` that says `↗ Macros · Alan Kay ✓, 2026-12-23`, or `⇣ a
   post you don't have yet`. Over it, a tooltip gives the group and how

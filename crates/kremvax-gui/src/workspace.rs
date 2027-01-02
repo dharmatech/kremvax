@@ -18,6 +18,12 @@
 //! only it read. Show in thread shows the whole thread at that post, and Back
 //! returns. The up and down keys move through the list.
 //!
+//! The name over a post, an `@name` in one, the post's menu and the user's own
+//! name at the top each list **one person's posts** in the same way: every one
+//! stored here, in any group, whatever the reading mode. An arrow above that
+//! list leads back to the list the reader came from, as they left it. Mutes
+//! still apply, and the list says so and offers to show what they leave out.
+//!
 //! Above the switch, **Replies to you** lists the threads holding replies
 //! to the user's posts, posts in threads they started, and posts that
 //! mention them, in any group,
@@ -91,9 +97,9 @@ use kremvax_client::raw::formatted;
 use kremvax_client::text::Linked;
 use kremvax_client::{
     Author, BrowseList, Downloaded, EventId, Fetched, GroupName, GroupNode, GroupSummary, Kremvax,
-    LikesOfYou, Missed, Mute, Muted, OutboxEntry, PostList, PostQuery, PostView, PublicKey,
-    ReadingMode, RepliesToYou, Result, ScanReport, Shown, SyncOptions, SyncReport, ThreadLayout,
-    ThreadSummary, ThreadView, Timestamp, text, view,
+    LikesOfYou, ListedPost, Missed, Mute, Muted, OutboxEntry, PostList, PostQuery, PostView,
+    PublicKey, ReadingMode, RepliesToYou, Result, ScanReport, Shown, SyncOptions, SyncReport,
+    ThreadLayout, ThreadSummary, ThreadView, Timestamp, text, view,
 };
 
 use crate::backend::Backend;
@@ -113,10 +119,10 @@ const MAX_BODY_WIDTH: f32 = 760.0;
 const NAME_LINE: f32 = 26.0;
 /// Height of a row in the thread list.
 const THREAD_ROW: f32 = 30.0;
-/// How many of the latest posts are listed at first, and how many more Show
-/// more adds.
+/// How many posts a list of posts has at first, and how many more Show more
+/// adds.
 const LATEST: usize = 50;
-/// Height of a row in that list.
+/// Height of a row in such a list.
 const LATEST_ROW: f32 = 50.0;
 /// Height of a row in the list of the user's posts that people like.
 const LIKED_ROW: f32 = 44.0;
@@ -151,14 +157,12 @@ pub struct Workspace {
     backend: Backend,
     me: Option<Author>,
     groups: Vec<GroupSummary>,
-    /// The latest posts; `None` until first listed.
-    latest: Option<PostList>,
-    /// How many of them were asked for. There are more once others came in
-    /// above them.
-    latest_count: usize,
-    latest_scroll: UniformListScrollHandle,
-    /// Has the keyboard while the reader moves through them.
-    latest_focus: FocusHandle,
+    /// The latest posts.
+    latest: Listing,
+    /// The last person whose posts were listed.
+    person: Option<PersonPosts>,
+    /// Has the keyboard while the reader moves through a list of posts.
+    posts_focus: FocusHandle,
     /// The same, after a click in the post shown alone.
     alone_focus: FocusHandle,
     /// `None` until first read from the store.
@@ -224,6 +228,82 @@ enum Showing {
     Replies,
     /// The user's posts that people like; `group` is `None`.
     Likes,
+    /// The posts of `person`, over the list they were opened from. `group`
+    /// and `threads` are still that one's.
+    Person,
+}
+
+/// A list of posts, newest first, and where the reader is in it.
+struct Listing {
+    /// `None` until first read.
+    list: Option<PostList>,
+    /// How many were asked for. There are more once others came in above
+    /// them.
+    count: usize,
+    scroll: UniformListScrollHandle,
+}
+
+impl Listing {
+    fn new() -> Self {
+        Self {
+            list: None,
+            count: LATEST,
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn posts(&self) -> &[ListedPost] {
+        self.list.as_ref().map_or(&[], |l| &l.posts)
+    }
+
+    /// Take on the posts just read. Where the reader has scrolled down the
+    /// list, it stays at what they see, whatever came in above. At its top,
+    /// they see what came in. Nor is there a place to stay at when all of it
+    /// has gone, as the reading mode can do.
+    fn set(&mut self, new: PostList) {
+        let top = -self.scroll.0.borrow().base_handle.offset().y;
+        if let Some(old) = &self.list
+            && top > Pixels::ZERO
+        {
+            let first = (top / px(LATEST_ROW)) as usize;
+            let moved = old
+                .posts
+                .iter()
+                .enumerate()
+                .skip(first)
+                .find_map(|(was, p)| {
+                    let is = new.posts.iter().position(|q| q.id == p.id)?;
+                    Some(is as f32 - was as f32)
+                });
+            self.scroll_to(match moved {
+                Some(rows) => top + px(rows * LATEST_ROW),
+                None => Pixels::ZERO,
+            });
+        }
+        self.list = Some(new);
+    }
+
+    /// Scroll to `top` pixels down.
+    fn scroll_to(&self, top: Pixels) {
+        let list = self.scroll.0.borrow();
+        list.base_handle.set_offset(point(Pixels::ZERO, -top));
+    }
+}
+
+/// One person's posts, and the way back from them.
+struct PersonPosts {
+    /// Who: the key says it, and the name and the marks go with it.
+    author: Author,
+    /// The user muted them.
+    muted: bool,
+    posts: Listing,
+    /// What mutes leave out is listed too.
+    show_muted: bool,
+    /// The list they were opened from, which the arrow leads to. Never
+    /// another person's.
+    from: Showing,
+    /// That is a group the user looked into from Browse without following it.
+    peeked: bool,
 }
 
 /// A post to open, and how.
@@ -232,6 +312,8 @@ struct GoTo {
     post: EventId,
     /// Show only that post, not its thread around it.
     alone: bool,
+    /// Show its text though the user muted its author.
+    reveal: bool,
 }
 
 /// A message under the top bar.
@@ -656,10 +738,9 @@ impl Workspace {
             backend,
             me: None,
             groups: Vec::new(),
-            latest: None,
-            latest_count: LATEST,
-            latest_scroll: UniformListScrollHandle::new(),
-            latest_focus: cx.focus_handle(),
+            latest: Listing::new(),
+            person: None,
+            posts_focus: cx.focus_handle(),
             alone_focus: cx.focus_handle(),
             replies: None,
             likes: None,
@@ -754,19 +835,11 @@ impl Workspace {
                     this.groups = groups;
                     this.replies = Some(replies);
                     this.set_likes(likes, cx);
-                    let selected = this.showing != Showing::Group
-                        || this
-                            .group
-                            .as_ref()
-                            .is_some_and(|g| this.groups.iter().any(|s| &s.group == g));
                     // In Browse, the selected group may be one being peeked at.
-                    if !selected && this.sidebar == Sidebar::Subscribed {
-                        let first = this.groups.first().map(|g| g.group.clone());
-                        this.group = None;
-                        this.set_threads(Vec::new());
-                        if let Some(g) = first {
-                            this.select_group(g, cx);
-                        }
+                    let peeked =
+                        this.sidebar == Sidebar::Browse || this.person().is_some_and(|p| p.peeked);
+                    if this.under() == Showing::Group && !this.follows_selected() && !peeked {
+                        this.select_first(cx);
                     }
                     cx.notify();
                 }
@@ -779,16 +852,24 @@ impl Workspace {
         self.groups.iter().any(|g| &g.group == group)
     }
 
+    /// Whether a group is selected that the user follows.
+    fn follows_selected(&self) -> bool {
+        self.group.as_ref().is_some_and(|g| self.is_subscribed(g))
+    }
+
+    /// Select the first subscribed group, if there is one, in place of the
+    /// selected one. Under a person's posts, they stay listed.
+    fn select_first(&mut self, cx: &mut Context<Self>) {
+        self.set_group(self.groups.first().map(|g| g.group.clone()));
+        if self.showing == Showing::Group {
+            self.refresh_threads(cx);
+        }
+    }
+
     fn show_subscribed(&mut self, cx: &mut Context<Self>) {
         self.sidebar = Sidebar::Subscribed;
-        if self.showing == Showing::Group
-            && !self.group.as_ref().is_some_and(|g| self.is_subscribed(g))
-        {
-            self.group = None;
-            self.set_threads(Vec::new());
-            if let Some(first) = self.groups.first().map(|g| g.group.clone()) {
-                self.select_group(first, cx);
-            }
+        if self.showing == Showing::Group && !self.follows_selected() {
+            self.select_first(cx);
         }
         cx.notify();
     }
@@ -924,15 +1005,20 @@ impl Workspace {
     fn select_group(&mut self, group: GroupName, cx: &mut Context<Self>) {
         if self.showing != Showing::Group || self.group.as_ref() != Some(&group) {
             self.showing = Showing::Group;
-            self.group = Some(group);
-            self.show_muted = false;
-            self.show_unknown = false;
-            self.may_have_older = false;
-            self.set_threads(Vec::new());
-            self.thread_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.set_group(Some(group));
         }
         self.refresh_threads(cx);
         cx.notify();
+    }
+
+    /// Start at the top of `group`, before its threads have been read.
+    fn set_group(&mut self, group: Option<GroupName>) {
+        self.group = group;
+        self.show_muted = false;
+        self.show_unknown = false;
+        self.may_have_older = false;
+        self.set_threads(Vec::new());
+        self.thread_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     /// List the latest posts in the subscribed groups. They start at the
@@ -946,11 +1032,11 @@ impl Workspace {
             self.show_muted = false;
             self.show_unknown = false;
             self.set_threads(Vec::new());
-            self.latest_count = LATEST;
-            self.scroll_latest(Pixels::ZERO);
+            self.latest.count = LATEST;
+            self.latest.scroll_to(Pixels::ZERO);
             self.refresh_latest(None, cx);
         }
-        self.latest_focus.focus(window, cx);
+        self.posts_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -958,7 +1044,7 @@ impl Workspace {
     fn refresh_latest(&mut self, down_to: Option<EventId>, cx: &mut Context<Self>) {
         let query = PostQuery {
             others: !self.backend.kremvax().include_mine(),
-            count: Some(self.latest_count),
+            count: Some(self.latest.count),
             down_to,
             ..PostQuery::default()
         };
@@ -971,7 +1057,7 @@ impl Workspace {
                 }
                 match result {
                     Ok(latest) => {
-                        this.set_latest(latest);
+                        this.latest.set(latest);
                         cx.notify();
                     }
                     Err(e) => this.report(e, cx),
@@ -984,50 +1070,149 @@ impl Workspace {
     fn last_listed(&self) -> Option<EventId> {
         let k = self.backend.kremvax();
         let mine = k.include_mine();
-        let mut posts = self.latest.as_ref()?.posts.iter().rev();
+        let mut posts = self.latest.posts().iter().rev();
         posts
             .find(|p| mine || p.author.pubkey != k.public_key())
             .map(|p| p.id)
     }
 
-    /// Take on the latest posts just read. Where the reader has scrolled
-    /// down the list, it stays at what they see, whatever came in above. At
-    /// its top, they see what came in. Nor is there a place to stay at when
-    /// all of it has gone, as the reading mode can do.
-    fn set_latest(&mut self, latest: PostList) {
-        let top = -self.latest_scroll.0.borrow().base_handle.offset().y;
-        if let Some(old) = &self.latest
-            && top > Pixels::ZERO
-        {
-            let first = (top / px(LATEST_ROW)) as usize;
-            let moved = old
-                .posts
-                .iter()
-                .enumerate()
-                .skip(first)
-                .find_map(|(was, p)| {
-                    let is = latest.posts.iter().position(|q| q.id == p.id)?;
-                    Some(is as f32 - was as f32)
-                });
-            self.scroll_latest(match moved {
-                Some(rows) => top + px(rows * LATEST_ROW),
-                None => Pixels::ZERO,
+    /// List one person's posts, in every group stored here, over the list the
+    /// reader is at, which keeps its place for the way back. What is open on
+    /// the right stays as it is, a draft too.
+    fn show_person(&mut self, author: Author, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = self.person().map(|p| p.author.pubkey);
+        if listed != Some(author.pubkey) {
+            // From one person to another, the way back stays the same.
+            let (from, peeked) = match self.person() {
+                Some(other) => (other.from, other.peeked),
+                None => {
+                    let group = self.showing == Showing::Group && self.group.is_some();
+                    let browsing = self.sidebar == Sidebar::Browse;
+                    (self.showing, group && browsing && !self.follows_selected())
+                }
+            };
+            self.person = Some(PersonPosts {
+                author,
+                muted: false,
+                posts: Listing::new(),
+                show_muted: false,
+                from,
+                peeked,
             });
+            self.showing = Showing::Person;
         }
-        self.latest = Some(latest);
+        self.refresh_threads(cx);
+        if matches!(self.pane, Pane::Thread) {
+            self.posts_focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
-    /// Scroll the latest posts to `top` pixels down.
-    fn scroll_latest(&self, top: Pixels) {
-        let list = self.latest_scroll.0.borrow();
-        list.base_handle.set_offset(point(Pixels::ZERO, -top));
+    /// The person whose posts are listed, if that is what is.
+    fn person(&self) -> Option<&PersonPosts> {
+        let listed = self.showing == Showing::Person;
+        self.person.as_ref().filter(|_| listed)
     }
 
-    /// List more of the latest posts. They are all stored here: this asks no
-    /// relay.
+    /// What the middle column lists, or would without a person's posts over
+    /// it. The left column marks it, and the arrow leads there.
+    fn under(&self) -> Showing {
+        self.person().map_or(self.showing, |p| p.from)
+    }
+
+    /// From a person's posts, go back to the list under them, as the reader
+    /// left it, and read it again for what came in since. Choosing it in the
+    /// left column would start at its top.
+    fn leave_person(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(peeked) = self.person().map(|p| p.peeked) else {
+            return;
+        };
+        self.showing = self.under();
+        // Only Browse has a group the user doesn't follow.
+        if peeked && self.sidebar == Sidebar::Subscribed && !self.follows_selected() {
+            self.show_browse(cx);
+        }
+        self.refresh_threads(cx);
+        if matches!(self.pane, Pane::Thread) {
+            match self.listing() {
+                Some(_) => self.posts_focus.focus(window, cx),
+                None => self.focus_reading(window, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Read the person's posts, and how the user stands with them.
+    fn refresh_person(&mut self, cx: &mut Context<Self>) {
+        let Some(person) = self.person() else {
+            return;
+        };
+        let pubkey = person.author.pubkey;
+        // Without Show, those that mutes leave out are on their way out.
+        let mut listed = person.posts.posts().iter().rev();
+        let last = listed.find(|p| person.show_muted || !p.muted);
+        let query = PostQuery {
+            by: Some(pubkey),
+            count: Some(person.posts.count),
+            down_to: last.map(|p| p.id),
+            muted: person.show_muted,
+            ..PostQuery::default()
+        };
+        self.tasks.threads = Some(self.backend.run(
+            cx,
+            move |k| async move {
+                let posts = k.posts(&query).await?;
+                Ok::<_, kremvax_client::Error>((
+                    k.author(&pubkey).await?,
+                    k.mutes_author(&pubkey)?,
+                    posts,
+                ))
+            },
+            move |this, result, cx| {
+                let person = this.person.as_mut();
+                let Some(person) = person.filter(|p| p.author.pubkey == pubkey) else {
+                    return;
+                };
+                match result {
+                    Ok((author, muted, posts)) => {
+                        person.author = author;
+                        person.muted = muted;
+                        person.posts.set(posts);
+                        cx.notify();
+                    }
+                    Err(e) => this.report(e, cx),
+                }
+            },
+        ));
+    }
+
+    /// List what mutes leave out of the person's posts, or leave it out again.
+    fn toggle_muted_posts(&mut self, cx: &mut Context<Self>) {
+        if let Some(person) = &mut self.person {
+            person.show_muted = !person.show_muted;
+            self.refresh_threads(cx);
+            cx.notify();
+        }
+    }
+
+    /// The list of posts the middle column shows, if that is what it shows.
+    fn listing(&self) -> Option<&Listing> {
+        match self.showing {
+            Showing::Latest => Some(&self.latest),
+            Showing::Person => self.person.as_ref().map(|p| &p.posts),
+            Showing::Group | Showing::Replies | Showing::Likes => None,
+        }
+    }
+
+    /// List more posts. They are all stored here: this asks no relay.
     fn show_more(&mut self, cx: &mut Context<Self>) {
-        let listed = self.latest.as_ref().map_or(0, |l| l.posts.len());
-        self.latest_count = listed + LATEST;
+        let listing = match self.showing {
+            Showing::Person => self.person.as_mut().map(|p| &mut p.posts),
+            _ => Some(&mut self.latest),
+        };
+        if let Some(listing) = listing {
+            listing.count = listing.posts().len() + LATEST;
+        }
         self.refresh_threads(cx);
     }
 
@@ -1040,7 +1225,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The post the reader is at, to mark it among the latest posts: the one
+    /// The post the reader is at, to mark it in a list of posts: the one
     /// being opened, the one shown alone or under the tree, or else the one
     /// the thread was opened at.
     fn current_post(&self) -> Option<EventId> {
@@ -1054,38 +1239,41 @@ impl Workspace {
         }
     }
 
-    /// Show the next of the latest posts, or the one before. From a post that
+    /// Show the next of the posts listed, or the one before. From a post that
     /// isn't among them, the next is the newest.
-    fn latest_next(&mut self, forward: bool, cx: &mut Context<Self>) {
+    fn next_post(&mut self, forward: bool, cx: &mut Context<Self>) {
         // A key must not throw away a draft.
-        if self.showing != Showing::Latest || !matches!(self.pane, Pane::Thread) {
+        if !matches!(self.pane, Pane::Thread) {
             return;
         }
-        let Some(latest) = &self.latest else {
+        let Some(listing) = self.listing() else {
             return;
         };
+        let posts = listing.posts();
         let at = self.current_post();
-        let at = at.and_then(|id| latest.posts.iter().position(|p| p.id == id));
+        let at = at.and_then(|id| posts.iter().position(|p| p.id == id));
         let next = match (at, forward) {
             (Some(at), true) => Some(at + 1),
             (Some(at), false) => at.checked_sub(1),
             (None, true) => Some(0),
             (None, false) => None,
         };
-        let Some((next, id)) = next.and_then(|ix| Some((ix, latest.posts.get(ix)?.id))) else {
+        let Some((next, id)) = next.and_then(|ix| Some((ix, posts.get(ix)?.id))) else {
             return;
         };
         // With the last one, bring Show more into view too.
-        let last = next + 1 == latest.posts.len() && latest.total > latest.posts.len();
-        self.latest_scroll
+        let total = listing.list.as_ref().map_or(0, |l| l.total);
+        let last = next + 1 == posts.len() && total > posts.len();
+        listing
+            .scroll
             .scroll_to_item(next + usize::from(last), ScrollStrategy::Nearest);
         self.open_alone(id, cx);
     }
 
-    /// Move through the latest posts with the up and down keys.
-    fn latest_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Move through a list of posts with the up and down keys.
+    fn posts_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(forward) = up_or_down(event) {
-            self.latest_next(forward, cx);
+            self.next_post(forward, cx);
             cx.stop_propagation();
         }
     }
@@ -1148,7 +1336,12 @@ impl Workspace {
         self.likes = Some(likes);
     }
 
+    /// Read what the middle column lists again.
     fn refresh_threads(&mut self, cx: &mut Context<Self>) {
+        if self.showing == Showing::Person {
+            self.refresh_person(cx);
+            return;
+        }
         if self.showing == Showing::Latest {
             self.refresh_latest(self.last_listed(), cx);
             return;
@@ -1694,7 +1887,7 @@ impl Workspace {
     }
 
     /// Give the keyboard to what the up and down keys move through, if it is
-    /// shown: the tree, or else the latest posts.
+    /// shown: the tree, or else the list of posts.
     fn focus_reading(&self, window: &mut Window, cx: &mut Context<Self>) {
         // Of the post being opened, if there is one.
         let whole = match (self.go_to, &self.open) {
@@ -1702,8 +1895,8 @@ impl Workspace {
             (None, open) => open.as_ref().map(|open| !open.alone),
         };
         let tree = self.layout == ThreadLayout::Tree && whole == Some(true);
-        if self.showing == Showing::Latest && !tree {
-            self.latest_focus.focus(window, cx);
+        if self.listing().is_some() && !tree {
+            self.posts_focus.focus(window, cx);
         } else if whole != Some(false) {
             self.focus_tree(window, cx);
         }
@@ -1783,7 +1976,13 @@ impl Workspace {
 
     fn go_to(&mut self, post: EventId, alone: bool, cx: &mut Context<Self>) {
         self.pane = Pane::Thread;
-        self.go_to = Some(GoTo { post, alone });
+        // From a list that shows what mutes leave out, its text shows too.
+        let reveal = alone && self.person().is_some_and(|p| p.show_muted);
+        self.go_to = Some(GoTo {
+            post,
+            alone,
+            reveal,
+        });
         self.open_thread(post, cx);
         cx.notify();
     }
@@ -2025,6 +2224,9 @@ impl Workspace {
             .take()
             .filter(|to| view.posts.iter().any(|p| p.id == to.post));
         let alone = go_to.map_or(alone && chosen.is_some(), |to| to.alone);
+        if let Some(to) = go_to.filter(|to| to.reveal) {
+            revealed.borrow_mut().insert(to.post);
+        }
         let go_to = go_to.map(|to| to.post);
         if let Some(post) = go_to {
             let line = |items: &[Item]| {
@@ -2381,15 +2583,28 @@ impl Workspace {
 
     /// The window's title bar, with the main commands in it.
     fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let name = self.me.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+        let muted = cx.theme().muted_foreground;
+        // A button: the title bar takes a press on anything else as the start
+        // of moving the window.
+        let me = self.me.clone().map(|me| {
+            Button::new("my-posts")
+                .small()
+                .ghost()
+                .max_w(px(260.))
+                .text_color(muted)
+                .label(me.name.clone())
+                .tooltip("List your posts")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_person(me.clone(), window, cx);
+                }))
+        });
         let bar = h_flex()
             .flex_1()
             .pr_2()
             .gap_2()
             .items_center()
             .child(div().font_weight(FontWeight::BOLD).child("Kremvax"))
-            .child(div().text_color(theme.muted_foreground).child(name))
+            .children(me)
             .child(div().flex_1())
             .child(
                 Button::new("new-thread")
@@ -2614,7 +2829,7 @@ impl Workspace {
         cx: &App,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        let selected = self.showing == what;
+        let selected = self.under() == what;
         h_flex()
             .id(id)
             .px_3()
@@ -2906,27 +3121,26 @@ impl Workspace {
     /// The middle column: a header for the selected group or for what else
     /// is listed, the reading mode switch, and the list.
     fn render_threads(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (header, empty) = if self.showing == Showing::Latest {
-            self.render_latest_header(cx)
-        } else if self.showing == Showing::Replies {
-            self.render_replies_header(cx)
-        } else if self.showing == Showing::Likes {
-            self.render_likes_header(cx)
-        } else if let Some(group) = self.group.clone() {
-            self.render_group_header(group, cx)
-        } else {
-            return v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child(ui::hint(
-                    match self.sidebar {
-                        Sidebar::Subscribed => "Subscribe to a group to see its threads.",
-                        Sidebar::Browse => "Choose a group to see its threads.",
-                    },
-                    cx,
-                ))
-                .into_any_element();
+        let (header, empty) = match (self.showing, self.group.clone()) {
+            (Showing::Latest, _) => self.render_latest_header(cx),
+            (Showing::Replies, _) => self.render_replies_header(cx),
+            (Showing::Likes, _) => self.render_likes_header(cx),
+            (Showing::Person, _) => self.render_person_header(cx),
+            (Showing::Group, Some(group)) => self.render_group_header(group, cx),
+            (Showing::Group, None) => {
+                return v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .child(ui::hint(
+                        match self.sidebar {
+                            Sidebar::Subscribed => "Subscribe to a group to see its threads.",
+                            Sidebar::Browse => "Choose a group to see its threads.",
+                        },
+                        cx,
+                    ))
+                    .into_any_element();
+            }
         };
         let theme = cx.theme();
         let mode = self.backend.kremvax().reading_mode();
@@ -2964,8 +3178,10 @@ impl Workspace {
                     .child(Tab::new().label("Collapse"))
                     .child(Tab::new().label("Hide")),
             );
+        // The reading mode hides none of one person's posts.
+        let switch = (self.showing != Showing::Person).then_some(switch);
         let posts = match self.showing {
-            Showing::Latest => Some(self.render_latest(empty, cx)),
+            Showing::Latest | Showing::Person => Some(self.render_posts(empty, cx)),
             Showing::Likes => Some(self.render_liked_posts(empty, cx)),
             Showing::Group | Showing::Replies => None,
         };
@@ -2973,7 +3189,7 @@ impl Workspace {
             return v_flex()
                 .size_full()
                 .child(header)
-                .child(switch)
+                .children(switch)
                 .child(posts)
                 .into_any_element();
         }
@@ -3012,7 +3228,7 @@ impl Workspace {
         v_flex()
             .size_full()
             .child(header)
-            .child(switch)
+            .children(switch)
             .child(columns)
             .child(body)
             .into_any_element()
@@ -3164,7 +3380,7 @@ impl Workspace {
         let theme = cx.theme();
         let mine = self.backend.kremvax().include_mine();
         let mut about = String::new();
-        if let Some(l) = &self.latest {
+        if let Some(l) = &self.latest.list {
             if l.posts.len() < l.total {
                 about = format!("The latest {} of ", l.posts.len());
             }
@@ -3234,64 +3450,202 @@ impl Workspace {
         (header.into_any_element(), empty)
     }
 
-    /// The latest posts, and the line that offers more.
-    fn render_latest(&self, empty: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        let list = match &self.latest {
+    /// The header above one person's posts: the way back, who it is, how many
+    /// posts are stored here, and what mutes leave out. Also what the list
+    /// says when empty.
+    fn render_person_header(&self, cx: &mut Context<Self>) -> (AnyElement, &'static str) {
+        let Some(person) = self.person() else {
+            return (div().into_any_element(), "");
+        };
+        let theme = cx.theme();
+        let author = &person.author;
+        let mine = author.pubkey == self.backend.kremvax().public_key();
+        let back = Button::new("leave-person")
+            .ghost()
+            .xsmall()
+            .max_w_full()
+            .icon(IconName::ArrowLeft)
+            .label(match person.from {
+                Showing::Latest => "Latest posts".into(),
+                Showing::Replies => "Replies to you".into(),
+                Showing::Likes => "Likes".into(),
+                Showing::Group | Showing::Person => match &self.group {
+                    Some(group) => SharedString::from(group.to_string()),
+                    None => "Groups".into(),
+                },
+            })
+            .tooltip("Back to the list you came from")
+            .on_click(cx.listener(|this, _, window, cx| this.leave_person(window, cx)));
+        let title = match mine {
+            true => "Your posts".to_string(),
+            false => format!("Posts by {}", author.name),
+        };
+        // Without a profile, the key is the name.
+        let key = author.is_named().then(|| view::short_npub(&author.pubkey));
+        let (mut about, mut hidden) = (String::new(), 0);
+        if let Some(l) = &person.posts.list {
+            hidden = l.muted;
+            if l.posts.len() < l.total {
+                about = format!("The latest {} of ", l.posts.len());
+            }
+            if l.total > 0 {
+                about.push_str(&format!(
+                    "{} stored on this computer",
+                    ui::plural(l.total, "post")
+                ));
+                // The user's own never are, nor are those of someone muted.
+                if !mine && !person.muted {
+                    about.push_str(&format!(", {} new", l.unread));
+                }
+                about.push('.');
+            }
+        }
+        let posts = ui::plural(hidden, "post");
+        let mutes = match (person.muted, person.show_muted) {
+            (true, true) => Some(format!("You muted {}. Their posts show here.", author.name)),
+            (true, false) if hidden > 0 => {
+                Some(format!("You muted {}: {posts} not shown.", author.name))
+            }
+            (false, true) => Some("Posts in threads you muted show too.".to_string()),
+            (false, false) if hidden > 0 => {
+                Some(format!("{posts} in threads you muted not shown."))
+            }
+            _ => None,
+        };
+        let mutes = mutes.map(|text| {
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(ui::hint(text, cx).min_w_0())
+                .child(
+                    Button::new("show-muted-posts")
+                        .xsmall()
+                        .flex_none()
+                        .label(if person.show_muted { "Hide" } else { "Show" })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_muted_posts(cx);
+                            this.focus_reading(window, cx);
+                        })),
+                )
+        });
+        let header = v_flex()
+            .px_3()
+            .py_2()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            // The button's own padding would set its arrow in from the title.
+            .child(h_flex().ml(px(-4.)).child(back))
+            .child(
+                h_flex()
+                    .gap_x_2()
+                    .gap_y_1()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .max_w_full()
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
+                            .child(title),
+                    )
+                    .children(trust_tags(author, "person", cx))
+                    .children(key.map(|key| ui::hint(key, cx))),
+            )
+            .map(|col| {
+                let about = (!about.is_empty()).then(|| ui::hint(about, cx).into_any_element());
+                // Show and Hide stay in one place: of someone muted, the count
+                // is there only after Show.
+                match person.muted {
+                    true => col.children(mutes).children(about),
+                    false => col.children(about).children(mutes),
+                }
+            });
+        let empty = match (mine, hidden > 0) {
+            (true, true) => "All of your posts here are in threads you muted.",
+            (false, true) => "All of their posts here are muted.",
+            (true, false) => "Nothing you wrote is stored here.",
+            (false, false) => "Nothing by this person is stored here.",
+        };
+        (header.into_any_element(), empty)
+    }
+
+    /// A list of posts, the latest or one person's, and the line that offers
+    /// more.
+    fn render_posts(&self, empty: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let Some(listing) = self.listing() else {
+            return div().into_any_element();
+        };
+        let id = match self.showing {
+            Showing::Person => "person-list",
+            _ => "latest-list",
+        };
+        let list = match &listing.list {
             // Not read yet.
             None => div().into_any_element(),
             Some(l) if l.posts.is_empty() => {
                 div().p_3().child(ui::hint(empty, cx)).into_any_element()
             }
             Some(l) => uniform_list(
-                "latest-list",
+                id,
                 l.posts.len() + usize::from(l.posts.len() < l.total),
                 cx.processor(|this, range: Range<usize>, _window, cx| {
                     range
-                        .map(|ix| this.render_latest_post(ix, cx))
+                        .map(|ix| this.render_listed_post(ix, cx))
                         .collect::<Vec<_>>()
                 }),
             )
-            .track_scroll(&self.latest_scroll)
+            .track_scroll(&listing.scroll)
             .flex_1()
             .into_any_element(),
         };
         v_flex()
-            .id("latest")
+            .id("posts")
             .flex_1()
             .min_h_0()
-            .track_focus(&self.latest_focus)
-            .on_key_down(cx.listener(Self::latest_key))
+            .track_focus(&self.posts_focus)
+            .on_key_down(cx.listener(Self::posts_key))
             .child(list)
             .into_any_element()
     }
 
-    /// One of the latest posts: who wrote it, where and when, and under that
-    /// the subject and how the text starts. After the last, Show more.
-    fn render_latest_post(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(latest) = &self.latest else {
+    /// A post in a list of them: who wrote it, where and when, and under that
+    /// the subject and how the text starts. One person's posts don't repeat
+    /// who. After the last, Show more.
+    fn render_listed_post(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(list) = self.listing().and_then(|l| l.list.as_ref()) else {
             return div().into_any_element();
+        };
+        let person = self.person();
+        // What is drawn, in which list.
+        let id = |latest: &'static str, one: &'static str| match person {
+            None => latest,
+            Some(_) => one,
         };
         let theme = cx.theme();
         let row = h_flex()
-            .id(("latest-post", ix))
+            .id((id("latest-post", "person-post"), ix))
             .w_full()
             .h(px(LATEST_ROW))
             .px_3()
             .gap_2()
             .text_sm();
-        let Some(p) = latest.posts.get(ix) else {
-            let listed = latest.posts.len();
-            let more = LATEST.min(latest.total - listed);
+        let Some(p) = list.posts.get(ix) else {
+            let listed = list.posts.len();
+            let more = LATEST.min(list.total - listed);
             return row
                 .items_center()
                 .text_color(theme.muted_foreground)
                 .child(div().w(px(10.)))
-                .child(div().flex_1().min_w_0().truncate().child(format!(
-                    "These are the latest {listed} of {}.",
-                    latest.total
-                )))
                 .child(
-                    Button::new("more-latest")
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("These are the latest {listed} of {}.", list.total)),
+                )
+                .child(
+                    Button::new(id("more-latest", "more-person"))
                         .xsmall()
                         .label("Show more")
                         .tooltip(format!("List {more} more, of those stored here"))
@@ -3302,11 +3656,11 @@ impl Workspace {
                 )
                 .into_any_element();
         };
-        let id = p.id;
-        let selected = self.current_post() == Some(id);
+        let post = p.id;
+        let selected = self.current_post() == Some(post);
         // Read a moment ago, if the list hasn't been read again since.
-        let seen = |open: &OpenThread| open.seen.borrow().marked.contains(&id);
-        let new = p.unread && !self.open.as_ref().is_some_and(seen);
+        let seen = |open: &OpenThread| open.seen.borrow().marked.contains(&post);
+        let new = p.unread && !p.muted && !self.open.as_ref().is_some_and(seen);
         let (who, group) = (ui::mention_tip(&p.author), p.group.to_string());
         let why = match () {
             _ if p.to_your_post => Some("Answers one of your posts"),
@@ -3314,62 +3668,71 @@ impl Workspace {
             _ if p.mentions_you => Some("Mentions you"),
             _ => None,
         };
-        let first_line = h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .items_center()
-                    .child(
-                        div()
-                            .id(("latest-who", ix))
-                            .max_w(px(150.))
-                            .truncate()
-                            .text_color(ui::person_color(&p.author.pubkey))
-                            .when(new, |name| name.font_weight(FontWeight::BOLD))
-                            .child(p.author.name.clone())
-                            .tooltip(move |window, cx| Tooltip::new(who.clone()).build(window, cx)),
-                    )
-                    .children(trust_icons(&p.author, cx)),
-            )
-            .children(why.map(|why| {
-                div()
-                    .id(("latest-for-you", ix))
-                    .flex_none()
-                    .child(
-                        Icon::new(IconName::Inbox)
-                            .xsmall()
-                            .text_color(theme.primary),
-                    )
-                    .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
-            }))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_end()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        div()
-                            .id(("latest-group", ix))
-                            .min_w_0()
-                            .truncate()
-                            .child(group.clone())
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(group.clone()).build(window, cx)
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(view::post_time(p.created_at, Timestamp::now())),
-            );
+        let why = why.map(|why| {
+            div()
+                .id((id("latest-for-you", "person-for-you"), ix))
+                .flex_none()
+                .child(
+                    Icon::new(IconName::Inbox)
+                        .xsmall()
+                        .text_color(theme.primary),
+                )
+                .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
+        });
+        let place = div()
+            .id((id("latest-group", "person-group"), ix))
+            .min_w_0()
+            .truncate()
+            .child(group.clone())
+            .tooltip(move |window, cx| Tooltip::new(group.clone()).build(window, cx));
+        let first_line = h_flex().gap_2().items_center();
+        let first_line = match person {
+            None => first_line
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            div()
+                                .id(("latest-who", ix))
+                                .max_w(px(150.))
+                                .truncate()
+                                .text_color(ui::person_color(&p.author.pubkey))
+                                .when(new, |name| name.font_weight(FontWeight::BOLD))
+                                .child(p.author.name.clone())
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(who.clone()).build(window, cx)
+                                }),
+                        )
+                        .children(trust_icons(&p.author, cx)),
+                )
+                .children(why)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .justify_end()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(place),
+                ),
+            Some(person) => first_line
+                .child(place.when(new, |place| place.font_weight(FontWeight::BOLD)))
+                // Of someone muted, they all are.
+                .when(p.muted && !person.muted, |line| {
+                    line.child(ui::tag("muted", theme.muted_foreground).flex_none())
+                })
+                .children(why)
+                .child(div().flex_1()),
+        };
+        let first_line = first_line.child(
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(view::post_time(p.created_at, Timestamp::now())),
+        );
         // Every post of a thread says the same subject, so it leaves room for
         // what tells them apart.
         let subject = (!p.starts_with_subject()).then(|| {
@@ -3392,6 +3755,7 @@ impl Workspace {
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.list_active))
             .when(!selected, |row| row.hover(|row| row.bg(theme.list_hover)))
+            .when(p.muted, |row| row.text_color(theme.muted_foreground))
             .child(
                 div()
                     .flex_none()
@@ -3412,7 +3776,7 @@ impl Workspace {
                 ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_alone(id, cx);
+                this.open_alone(post, cx);
                 this.focus_reading(window, cx);
             }))
             .test_support()
@@ -3865,6 +4229,7 @@ impl Workspace {
                 this.go_to = alone.map(|open| GoTo {
                     post: open.chosen,
                     alone: false,
+                    reveal: false,
                 });
                 if let Some(open) = &mut this.open {
                     open.focus = None;
@@ -3892,7 +4257,9 @@ impl Workspace {
                 .justify_center()
                 .child(ui::hint(
                     match self.showing {
-                        Showing::Latest | Showing::Likes => "Choose a post to read it.",
+                        Showing::Latest | Showing::Likes | Showing::Person => {
+                            "Choose a post to read it."
+                        }
                         Showing::Group | Showing::Replies => "Choose a thread to read it.",
                     },
                     cx,
@@ -4045,7 +4412,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .track_focus(&self.alone_focus)
-                    .on_key_down(cx.listener(Self::latest_key))
+                    .on_key_down(cx.listener(Self::posts_key))
                     .children(self.render_chosen(open, cx)),
             )
             .into_any_element()
@@ -4719,19 +5086,22 @@ fn render_post(
         .items_center()
         .flex_wrap()
         .child(ui::avatar(&post.author.name, color))
-        .child(
+        .child({
+            let (workspace, author) = (workspace.clone(), post.author.clone());
             div()
+                .id(SharedString::from(format!("author-{}", post.id.to_hex())))
                 .font_weight(FontWeight::BOLD)
                 .text_color(color)
-                .child(post.author.name.clone()),
-        )
-        .children(trust_tag(post, cx))
-        .when(post.author.shares_trusted_name, |meta| {
-            meta.child(ui::tag(
-                format!("not the {} you trust", post.author.name),
-                theme.warning,
-            ))
+                .cursor_pointer()
+                .hover(|name| name.underline())
+                .child(post.author.name.clone())
+                .on_click(move |_, window, cx| {
+                    let author = author.clone();
+                    let _ = workspace.update(cx, |this, cx| this.show_person(author, window, cx));
+                })
+                .test_support()
         })
+        .children(trust_tags(&post.author, &post.id.to_hex(), cx))
         .child(
             div()
                 .text_sm()
@@ -4818,6 +5188,7 @@ fn render_post(
                 .iter()
                 .map(|link| (link.id, ui::post_tip(link.to.as_ref())))
                 .collect();
+            let people: Vec<Author> = post.mentions.iter().map(|m| m.person.clone()).collect();
             let (workspace, id) = (workspace.clone(), post.id);
             let text = TextView::markdown(
                 SharedString::from(format!("body-{}", post.id.to_hex())),
@@ -4842,13 +5213,16 @@ fn render_post(
                     .map_or_else(|| url.clone(), |(_, tip)| tip.clone());
                 Tooltip::new(tip).build(window, cx)
             })
-            // A mention is not for another program to open.
             .on_link_click(move |url, _, window, cx| {
                 if let Some(quote) = text::folded(url) {
                     let _ = workspace.update(cx, |this, cx| this.toggle_quote(id, quote, cx));
                 } else if let Some(to) = text::linked_post(url) {
                     let _ = workspace.update(cx, |this, cx| this.follow(id, to, window, cx));
-                } else if text::mentioned(url).is_none() {
+                } else if let Some(pk) = text::mentioned(url) {
+                    let person = people.iter().find(|p| p.pubkey == pk).cloned();
+                    let person = person.unwrap_or_else(|| Author::new(pk, None));
+                    let _ = workspace.update(cx, |this, cx| this.show_person(person, window, cx));
+                } else {
                     cx.open_url(url);
                 }
             });
@@ -5026,33 +5400,36 @@ fn render_hidden_line(
     indented(depth, content, cx).into_any_element()
 }
 
-/// The tag for how the user trusts a post's author: "trusted", "trusted
-/// via bob" with the whole path in a tooltip, or "not trusted".
-fn trust_tag(post: &PostView, cx: &App) -> Option<AnyElement> {
+/// The tags for how the user stands with a person: "trusted", "trusted via
+/// bob" with the whole path in a tooltip, or "not trusted", and "not the bob
+/// you trust" for another key with that name. `of` tells the tags of one name
+/// on the screen from those of another.
+fn trust_tags(author: &Author, of: &str, cx: &App) -> impl Iterator<Item = AnyElement> + use<> {
     let theme = cx.theme();
-    let author = &post.author;
-    if author.distrusted {
-        return Some(ui::tag("not trusted", theme.danger).into_any_element());
-    }
-    if !author.trusted {
-        return None;
-    }
-    let Some(path) = author.trust_path() else {
-        return Some(ui::tag("trusted", theme.success).into_any_element());
+    let trust = match author.trust_path() {
+        _ if author.distrusted => Some(ui::tag("not trusted", theme.danger).into_any_element()),
+        _ if !author.trusted => None,
+        None => Some(ui::tag("trusted", theme.success).into_any_element()),
+        Some(path) => {
+            let tip = format!("Trusted through others: you → {path} → {}", author.name);
+            Some(
+                ui::tag(format!("trusted via {path}"), theme.success)
+                    .id(SharedString::from(format!("via-{of}")))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .into_any_element(),
+            )
+        }
     };
-    let tip = format!("Trusted through others: you → {path} → {}", author.name);
-    Some(
-        ui::tag(format!("trusted via {path}"), theme.success)
-            .id(SharedString::from(format!("via-{}", post.id.to_hex())))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .into_any_element(),
-    )
+    let copy = author.shares_trusted_name.then(|| {
+        ui::tag(format!("not the {} you trust", author.name), theme.warning).into_any_element()
+    });
+    trust.into_iter().chain(copy)
 }
 
 /// The ⋯ menu on a post: copy a link to it and show it as raw JSON (unless
-/// it's deleted), trust or stop trusting its author, not trust them, and
-/// mute or unmute them (unless it's the user's), then mute or unmute the
-/// thread.
+/// it's deleted), list its author's posts, trust or stop trusting them, not
+/// trust them, and mute or unmute them (unless it's the user's), then mute or
+/// unmute the thread.
 fn post_menu(
     post: &PostView,
     thread: &ThreadContext,
@@ -5074,6 +5451,7 @@ fn post_menu(
     let id = post.id;
     let link = (!post.deleted()).then(|| text::post_url(&id, &pubkey));
     let subject = format!("\"{}\"", thread.subject);
+    let author = post.author.clone();
     Button::new(SharedString::from(format!("menu-{}", post.id.to_hex())))
         .ghost()
         .xsmall()
@@ -5090,6 +5468,18 @@ fn post_menu(
                 });
                 menu = menu.item(copy).item(raw).separator();
             }
+            let label = match mine {
+                true => "Your posts".to_string(),
+                false => format!("Posts by {name}"),
+            };
+            let posts = PopupMenuItem::new(label).on_click({
+                let (workspace, author) = (workspace.clone(), author.clone());
+                move |_, window, cx| {
+                    let author = author.clone();
+                    let _ = workspace.update(cx, |this, cx| this.show_person(author, window, cx));
+                }
+            });
+            menu = menu.item(posts);
             if !mine {
                 let (workspace, name) = (workspace.clone(), name.clone());
                 let label = if trusted {
@@ -5158,19 +5548,20 @@ mod tests {
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Context, Entity, MouseButton, MouseDownEvent,
+        AnyWindowHandle, AppContext as _, Context, ElementId, Entity, MouseButton, MouseDownEvent,
         MouseMoveEvent, MouseUpEvent, PlatformInput, TestAppContext, Window, point, px,
     };
     use kremvax_client::kremvax_core::thread;
     use kremvax_client::nostr_sdk::prelude::{Event, FinalizeEvent, Keys, MockRelay, Timestamp};
     use kremvax_client::{
-        Downloaded, EventId, Fetched, GroupName, Kremvax, Paths, ReadingMode, ThreadLayout, text,
+        Downloaded, EventId, Fetched, GroupName, Kremvax, Mute, Paths, PublicKey, ReadingMode,
+        ThreadLayout, text,
     };
     use tempfile::TempDir;
 
     use super::{
         LATEST_ROW, LastSync, NAME_LINE, Notice, NoticeButton, OpenThread, Pane, ScrollStrategy,
-        ThreadRow, Why, Workspace,
+        Showing, Sidebar, ThreadRow, Why, Workspace,
     };
     use crate::backend::{Backend, runtime};
     use crate::pace;
@@ -5298,6 +5689,7 @@ mod tests {
         }
 
         /// Draw frames until `done`, while commands finish.
+        #[track_caller]
         fn wait_until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
             let start = Instant::now();
             while !done(self) {
@@ -5342,7 +5734,7 @@ mod tests {
             self.update(|this, window, cx| this.follow(from, to, window, cx));
         }
 
-        fn click(&mut self, button: &'static str) {
+        fn click(&mut self, button: impl Into<ElementId>) {
             self.cx
                 .update_window(self.window, |_, window, cx| window.click(button, cx))
                 .unwrap();
@@ -5361,14 +5753,14 @@ mod tests {
 
         fn latest(&mut self) -> Vec<EventId> {
             self.reading(|this| {
-                let posts = this.latest.iter().flat_map(|l| &l.posts);
+                let posts = this.latest.posts().iter();
                 posts.map(|p| p.id).collect()
             })
         }
 
         /// How many of the latest posts there are, and how many are new.
         fn latest_counts(&mut self) -> (usize, usize) {
-            self.reading(|this| this.latest.as_ref().map(|l| (l.total, l.unread)))
+            self.reading(|this| this.latest.list.as_ref().map(|l| (l.total, l.unread)))
                 .unwrap()
         }
 
@@ -5382,7 +5774,108 @@ mod tests {
             self.wait_opened();
         }
 
+        /// Click the name over a post on the right, and wait until `count` of
+        /// that person's posts are listed.
+        #[track_caller]
+        fn list_person(&mut self, post: EventId, count: usize) {
+            self.update(|_, _, _| {});
+            self.click(format!("author-{}", post.to_hex()));
+            self.wait_listed(count);
+        }
+
+        /// Wait until a person's posts are listed, `count` of them.
+        #[track_caller]
+        fn wait_listed(&mut self, count: usize) {
+            self.wait_until(|s| {
+                s.reading(|this| {
+                    let posts = this.person().and_then(|p| p.posts.list.as_ref());
+                    posts.is_some_and(|l| l.posts.len() == count)
+                })
+            });
+        }
+
+        /// Whose posts are listed, if one person's are.
+        fn person(&mut self) -> Option<PublicKey> {
+            self.reading(|this| this.person().map(|p| p.author.pubkey))
+        }
+
+        fn persons(&mut self) -> Vec<EventId> {
+            self.reading(|this| {
+                let posts = this.person().unwrap().posts.posts();
+                posts.iter().map(|p| p.id).collect()
+            })
+        }
+
+        /// How many posts of theirs there are, how many are new, and how many
+        /// mutes leave out.
+        fn person_counts(&mut self) -> (usize, usize, usize) {
+            self.reading(|this| {
+                let list = this.person().unwrap().posts.list.as_ref().unwrap();
+                (list.total, list.unread, list.muted)
+            })
+        }
+
+        /// Click one of them, by its place in the list.
+        fn click_persons(&mut self, ix: usize) {
+            self.click(("person-post", ix));
+            self.wait_opened();
+        }
+
+        /// How far down the thread list is scrolled.
+        fn threads_scrolled(&mut self) -> f32 {
+            self.reading(|this| {
+                let offset = this.thread_scroll.0.borrow().base_handle.offset();
+                -offset.y / px(1.)
+            })
+        }
+
+        /// Press the button at the start of the text of the first post on the
+        /// right, and let go of it `by` pixels further.
+        fn press_text(&mut self, by: f32) {
+            self.update(|_, _, _| {});
+            // The text starts under the line with its author.
+            let post = self.thread(|open| open.list.bounds_for_item(0)).flatten();
+            let at = post.unwrap().origin + point(px(28.), px(NAME_LINE + 22.));
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    let to = at + point(px(by), px(0.));
+                    let button = MouseButton::Left;
+                    let mut send = |event: PlatformInput| {
+                        window.dispatch_event(event, cx);
+                        window.render_frame(cx);
+                    };
+                    let moved = |position, pressed_button| {
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button,
+                            ..Default::default()
+                        })
+                    };
+                    send(moved(at, None));
+                    send(PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position: at,
+                        click_count: 1,
+                        ..Default::default()
+                    }));
+                    // A mouse tells of each step on the way.
+                    for step in 1..=4 {
+                        let part = point(px(by * step as f32 / 4.), px(0.));
+                        send(moved(at + part, Some(button)));
+                    }
+                    send(PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position: to,
+                        click_count: 1,
+                        ..Default::default()
+                    }));
+                })
+                .unwrap();
+            self.cx.run_until_parked();
+        }
+
         /// Wait until the post that was chosen is open: its rows are new.
+        #[track_caller]
         fn wait_opened(&mut self) {
             self.wait_until(|s| s.reading(|this| this.go_to.is_none()));
         }
@@ -5428,7 +5921,7 @@ mod tests {
         /// How far down the latest posts are scrolled, in rows.
         fn latest_scrolled(&mut self) -> f32 {
             self.reading(|this| {
-                let offset = this.latest_scroll.0.borrow().base_handle.offset();
+                let offset = this.latest.scroll.0.borrow().base_handle.offset();
                 -offset.y / px(LATEST_ROW)
             })
         }
@@ -5766,7 +6259,7 @@ mod tests {
         // Nor does a key throw away a draft.
         screen.update(|this, window, cx| {
             this.new_thread(window, cx);
-            this.latest_focus.focus(window, cx);
+            this.posts_focus.focus(window, cx);
         });
         screen.press("down");
         assert!(screen.reading(|this| matches!(this.pane, Pane::Compose { .. })));
@@ -5881,7 +6374,7 @@ mod tests {
         assert_eq!(screen.latest()[4..], many[..46]);
         assert_eq!(screen.latest_counts(), (124, 124), "listed or not");
 
-        screen.update(|this, _, _| this.latest_scroll.scroll_to_item(30, ScrollStrategy::Top));
+        screen.update(|this, _, _| this.latest.scroll.scroll_to_item(30, ScrollStrategy::Top));
         screen.update(|_, _, _| {});
         assert_eq!(screen.latest_scrolled(), 30.);
         screen.click_latest(32);
@@ -5903,7 +6396,8 @@ mod tests {
         // Fifty more, and then all there are.
         for (listed, last) in [(102, 51), (126, 101)] {
             screen.update(|this, _, _| {
-                this.latest_scroll
+                this.latest
+                    .scroll
                     .scroll_to_item(last + 1, ScrollStrategy::Bottom)
             });
             screen.update(|_, _, _| {});
@@ -5918,17 +6412,17 @@ mod tests {
         // With all that is in view gone, as when strangers are hidden, it
         // starts at the newest again.
         screen.update(|this, _, _| {
-            let all = this.latest.clone().unwrap();
+            let all = this.latest.list.clone().unwrap();
             let mut fewer = all.clone();
             fewer.posts.truncate(60);
-            this.scroll_latest(px(70. * LATEST_ROW));
-            this.set_latest(fewer);
-            assert_eq!(this.latest_scroll.0.borrow().base_handle.offset().y, px(0.));
-            this.set_latest(all);
+            this.latest.scroll_to(px(70. * LATEST_ROW));
+            this.latest.set(fewer);
+            assert_eq!(this.latest.scroll.0.borrow().base_handle.offset().y, px(0.));
+            this.latest.set(all);
         });
 
         // At the top, what comes in is seen.
-        screen.update(|this, _, _| this.latest_scroll.scroll_to_item(0, ScrollStrategy::Top));
+        screen.update(|this, _, _| this.latest.scroll.scroll_to_item(0, ScrollStrategy::Top));
         screen.update(|_, _, _| {});
         screen.kay_writes("Newest");
         screen.sync(|this, cx| this.start_sync(Why::Asked, cx));
@@ -5939,6 +6433,398 @@ mod tests {
         screen.click("likes-of-you");
         screen.list_latest(50);
         assert_eq!(screen.latest_scrolled(), 0.);
+    }
+
+    /// Of every group stored here, followed or not, and whatever the reading
+    /// mode, each to be read as the latest posts are.
+    #[gpui_kit::test]
+    fn a_name_lists_that_persons_posts_from_every_group(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let (posts, kay) = (screen.posts, screen.kay.public_key());
+        let math = GroupName::parse("sci.math").unwrap();
+        let primes = runtime().block_on(async {
+            let post = screen.kay.post_thread(&math, "Primes", "x").await;
+            screen.kay.sync().await.unwrap();
+            let you = screen.backend.kremvax();
+            you.scan(Some(&math)).await.unwrap();
+            you.set_reading_mode(ReadingMode::Trusted).unwrap();
+            you.post_reply(&posts[0], None, "Not Kay's").await.unwrap();
+            post.unwrap().id
+        });
+        // Where a post is read once it has been shown.
+        screen.update(|this, window, cx| this.set_layout(ThreadLayout::Tree, window, cx));
+        screen.read(posts[0]);
+        screen.list_person(posts[0], 5);
+        assert_eq!(screen.person(), Some(kay));
+        let listed = screen.persons();
+        for post in posts.into_iter().chain([primes]) {
+            assert!(listed.contains(&post));
+        }
+        // The first was read as its thread opened.
+        screen.wait_until(|s| s.person_counts() == (5, 4, 0));
+        assert!(!screen.drawn("include-mine"));
+        assert_eq!(screen.opened(), Some(posts[0]), "still open");
+
+        // A click shows that post alone, and only it is read.
+        let at = listed.iter().position(|id| *id == primes).unwrap();
+        screen.click_persons(at);
+        assert_eq!(screen.alone(), Some(primes));
+        screen.wait_until(|s| s.person_counts() == (5, 3, 0));
+        assert_eq!(screen.persons(), listed, "what is read stays listed");
+
+        // The keys go through the list, and Back is the right side's own.
+        let next = if at == 4 { 3 } else { at + 1 };
+        screen.press(if at == 4 { "up" } else { "down" });
+        screen.wait_until(|s| s.alone() == Some(listed[next]));
+        screen.click("show-in-thread");
+        screen.wait_opened();
+        assert_eq!((screen.alone(), screen.opened()), (None, Some(posts[0])));
+        screen.press("alt-left");
+        assert_eq!(screen.alone(), Some(listed[next]));
+        assert_eq!(screen.person(), Some(kay));
+
+        // The name of the person whose posts they are changes nothing.
+        screen.list_person(listed[next], 5);
+        assert_eq!(screen.alone(), Some(listed[next]));
+    }
+
+    /// An `@name` in a post and the post's menu lead there too. Someone with
+    /// no posts here has an empty list.
+    #[gpui_kit::test]
+    fn a_mention_and_the_menu_list_a_persons_posts(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        let (kay, nobody) = (screen.kay.public_key(), Keys::generate().public_key());
+        let you = screen.backend.kremvax().public_key();
+        let group = GroupName::parse("comp.lang.lisp").unwrap();
+        let naming = |s: &Screen, who: &PublicKey| {
+            let post = s.backend.kremvax();
+            let post = runtime().block_on(post.post_thread(&group, "Who", &text::mention_url(who)));
+            post.unwrap().id
+        };
+        let (to_kay, to_nobody) = (naming(&screen, &kay), naming(&screen, &nobody));
+        for (post, who, count) in [(to_kay, kay, 4), (to_nobody, nobody, 0)] {
+            screen.read(post);
+            screen.press_text(0.);
+            screen.wait_listed(count);
+            assert_eq!(screen.person(), Some(who));
+            assert_eq!(screen.opened(), Some(post));
+        }
+
+        for (post, who, count) in [(posts[0], kay, 4), (to_kay, you, 2)] {
+            screen.read(post);
+            screen.update(|_, _, _| {});
+            screen.click(format!("menu-{}", post.to_hex()));
+            // After Copy link, View raw JSON and a line.
+            screen
+                .cx
+                .update_window(screen.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.within("popup-menu").click(3usize, cx)
+                })
+                .unwrap();
+            screen.wait_listed(count);
+            assert_eq!(screen.person(), Some(who));
+            // The keys are the list's after that.
+            let first = screen.persons()[0];
+            screen.press("down");
+            screen.wait_until(|s| s.alone() == Some(first));
+        }
+    }
+
+    /// The arrow leads to the list the reader came from, also by way of a
+    /// second person, and finds it as it was left, with what came in since.
+    #[gpui_kit::test]
+    fn the_arrow_finds_the_latest_posts_as_they_were_left(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let many = screen.many_posts(120);
+        screen.list_latest(50);
+        screen.update(|this, _, cx| this.show_more(cx));
+        screen.wait_until(|s| s.latest().len() == 100);
+        screen.update(|this, _, _| this.latest.scroll.scroll_to_item(70, ScrollStrategy::Top));
+        screen.update(|_, _, _| {});
+        screen.click_latest(72);
+        assert_eq!(screen.alone(), Some(many[68]));
+
+        // Theirs are more than it lists at first, and a list of their own.
+        screen.list_person(many[68], 50);
+        assert_eq!(screen.persons(), many[..50]);
+        assert_eq!(screen.person_counts().0, 120);
+        screen.update(|this, _, _| {
+            let scroll = &this.person().unwrap().posts.scroll;
+            scroll.scroll_to_item(50, ScrollStrategy::Bottom);
+        });
+        screen.update(|_, _, _| {});
+        screen.click("more-person");
+        screen.wait_listed(100);
+        assert_eq!(screen.persons(), many[..100]);
+
+        // On to another person, and then something comes in.
+        let kays = screen.posts[0];
+        screen.update(|this, _, cx| this.open_alone(kays, cx));
+        screen.wait_until(|s| s.alone() == Some(kays));
+        screen.list_person(kays, 4);
+        screen.kay_writes("New");
+        screen.sync(|this, cx| this.start_sync(Why::Asked, cx));
+        screen.wait_listed(5);
+        assert_eq!(screen.latest_scrolled(), 70.);
+
+        screen.click("leave-person");
+        assert_eq!(screen.person(), None);
+        assert!(screen.reading(|this| this.showing == Showing::Latest));
+        assert!(screen.latest().len() >= 100, "at once");
+        screen.wait_until(|s| s.latest().len() == 101);
+        assert_eq!(screen.latest_scrolled(), 71., "at the same posts");
+        assert_eq!(screen.latest()[5..], many[..96]);
+        assert_eq!(screen.alone(), Some(kays), "the right side stays");
+        // The keys are this list's.
+        screen.click_latest(73);
+        screen.press("down");
+        screen.wait_until(|s| s.alone() == Some(many[69]));
+    }
+
+    #[gpui_kit::test]
+    fn the_arrow_finds_the_threads_as_they_were_left(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        // Where a post is read once it has been shown.
+        screen.update(|this, window, cx| this.set_layout(ThreadLayout::Tree, window, cx));
+        let many = screen.many_posts(60);
+        let scheme = GroupName::parse("comp.lang.scheme").unwrap();
+        runtime().block_on(async {
+            let you = screen.backend.kremvax();
+            you.mute(Mute::Thread(many[59])).await.unwrap();
+        });
+        screen.update(|this, _, cx| {
+            this.refresh_groups(cx);
+            this.select_group(scheme.clone(), cx);
+        });
+        screen.wait_until(|s| s.reading(|this| this.groups.len()) == 2 && s.listed() == 60);
+        screen.update(|this, _, cx| {
+            this.toggle_muted_threads(cx);
+            // The first that isn't in view yet.
+            this.thread_scroll.scroll_to_item(30, ScrollStrategy::Top);
+        });
+        screen.update(|_, _, _| {});
+        let rows = screen.reading(|this| this.thread_rows.len());
+        let scrolled = screen.threads_scrolled();
+        assert!(rows == 61 && scrolled > 0.);
+
+        // Another person's after the first, and back at once.
+        screen.read(many[21]);
+        screen.list_person(many[21], 50);
+        screen.read(posts[0]);
+        screen.list_person(posts[0], 4);
+        let left = |s: &mut Screen| {
+            let rows = s.reading(|this| {
+                assert!(this.showing == Showing::Group);
+                (this.group.clone(), this.show_muted, this.thread_rows.len())
+            });
+            (rows, s.threads_scrolled())
+        };
+        let as_left = ((Some(scheme.clone()), true, rows), scrolled);
+        screen.click("leave-person");
+        assert_eq!(left(&mut screen), as_left);
+        // And so after it has been read again, with all that is read now.
+        screen.wait_until(|s| s.reading(|this| this.threads.iter().any(|t| t.unread == 0)));
+        assert_eq!(left(&mut screen), as_left);
+
+        // The lists above the groups are found again too.
+        for (entry, what) in [
+            ("replies-to-you", Showing::Replies),
+            ("likes-of-you", Showing::Likes),
+        ] {
+            screen.click(entry);
+            screen.list_person(posts[0], 4);
+            assert!(screen.reading(|this| this.under() == what));
+            screen.click("leave-person");
+            assert!(screen.reading(|this| this.showing == what));
+        }
+
+        // Choosing a group in the left column leaves a person's posts too, and
+        // starts at its top.
+        screen.list_person(posts[0], 4);
+        screen.update(|this, _, cx| this.select_group(scheme.clone(), cx));
+        screen.wait_until(|s| s.listed() == 60);
+        screen.update(|_, _, _| {});
+        assert_eq!(left(&mut screen), ((Some(scheme), false, 60), 0.));
+    }
+
+    /// A group looked into from Browse is found there again. One the user no
+    /// longer follows gives way to the first they do, as without a person's
+    /// posts over it.
+    #[gpui_kit::test]
+    fn the_arrow_from_a_group_not_followed(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let posts = screen.posts;
+        let lisp = GroupName::parse("comp.lang.lisp").unwrap();
+        let math = GroupName::parse("sci.math").unwrap();
+        let primes = runtime().block_on(async {
+            let post = screen.kay.post_thread(&math, "Primes", "x").await;
+            screen.kay.sync().await.unwrap();
+            let you = screen.backend.kremvax();
+            you.scan(Some(&math)).await.unwrap();
+            post.unwrap().id
+        });
+        // Where a post is read once it has been shown.
+        screen.update(|this, window, cx| this.set_layout(ThreadLayout::Tree, window, cx));
+        screen.update(|this, _, cx| {
+            this.show_browse(cx);
+            this.peek(math.clone(), cx);
+        });
+        screen.wait_until(|s| s.reading(|this| !this.browse.scanning));
+        screen.wait_until(|s| s.listed() == 1);
+        screen.read(primes);
+        screen.list_person(primes, 5);
+        screen.update(|this, _, cx| this.show_subscribed(cx));
+        // Reading a post reads the groups again, too.
+        let at = screen.persons().iter().position(|id| *id == posts[0]);
+        screen.click_persons(at.unwrap());
+        screen.wait_until(|s| s.person_counts() == (5, 3, 0));
+        let group = |s: &mut Screen| s.reading(|this| this.group.clone());
+        assert_eq!(group(&mut screen), Some(math.clone()));
+        screen.click("leave-person");
+        assert_eq!(group(&mut screen), Some(math));
+        assert!(screen.reading(|this| this.sidebar == Sidebar::Browse));
+        screen.wait_until(|s| s.listed() == 1);
+
+        let many = screen.many_posts(3);
+        screen.update(|this, _, cx| {
+            this.show_subscribed(cx);
+            this.refresh_groups(cx);
+        });
+        screen.wait_until(|s| s.reading(|this| this.groups.len()) == 2);
+        assert_eq!(group(&mut screen), Some(lisp.clone()));
+        screen.list_person(posts[0], 5);
+        screen.backend.kremvax().unsubscribe(&lisp).unwrap();
+        screen.update(|this, _, cx| this.refresh_groups(cx));
+        screen.wait_until(|s| s.reading(|this| this.groups.len()) == 1);
+        assert_eq!(screen.person(), Some(screen.kay.public_key()));
+        screen.click("leave-person");
+        let scheme = GroupName::parse("comp.lang.scheme").unwrap();
+        assert_eq!(group(&mut screen), Some(scheme.clone()));
+        screen.wait_until(|s| s.listed() == many.len());
+
+        // The other lists are beside Browse and the subscribed groups alike.
+        screen.click("latest-posts");
+        screen.update(|this, _, cx| this.show_browse(cx));
+        screen.list_person(posts[0], 5);
+        screen.update(|this, _, cx| this.show_subscribed(cx));
+        screen.click("leave-person");
+        assert!(screen.reading(|this| this.showing == Showing::Latest));
+        assert!(screen.reading(|this| this.sidebar == Sidebar::Subscribed));
+        screen.update(|this, _, cx| this.select_group(scheme.clone(), cx));
+
+        // With none left, there are none to go back to.
+        screen.list_person(posts[0], 5);
+        screen.backend.kremvax().unsubscribe(&scheme).unwrap();
+        screen.update(|this, _, cx| this.refresh_groups(cx));
+        screen.wait_until(|s| s.reading(|this| this.groups.is_empty()));
+        screen.click("leave-person");
+        assert_eq!((screen.person(), group(&mut screen)), (None, None));
+    }
+
+    #[gpui_kit::test]
+    fn a_muted_persons_posts_are_listed_behind_show(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let (posts, kay) = (screen.posts, screen.kay.public_key());
+        let mute = |s: &Screen, mute: Mute, on: bool| {
+            let k = s.backend.kremvax();
+            let done = runtime().block_on(async {
+                match on {
+                    true => k.mute(mute).await,
+                    false => k.unmute(mute).await,
+                }
+            });
+            assert!(done.unwrap());
+        };
+        screen.read(posts[0]);
+        screen.list_person(posts[0], 4);
+        assert!(!screen.drawn("show-muted-posts"));
+        mute(&screen, Mute::Author(kay), true);
+        screen.update(|this, _, cx| this.mutes_changed(cx));
+        screen.wait_listed(0);
+        assert_eq!(screen.person_counts(), (0, 0, 4));
+        assert!(screen.reading(|this| this.person().unwrap().muted));
+
+        screen.click("show-muted-posts");
+        screen.wait_listed(4);
+        let listed = screen.persons();
+        // Each is shown with its text, by click or key.
+        let shown = |s: &mut Screen| {
+            let alone = s.alone().unwrap();
+            s.drawn("reply-alone")
+                && s.thread(|open| open.revealed.borrow().contains(&alone)) == Some(true)
+        };
+        screen.click_persons(1);
+        assert_eq!(screen.alone(), Some(listed[1]));
+        assert!(shown(&mut screen));
+        screen.press("down");
+        screen.wait_until(|s| s.alone() == Some(listed[2]));
+        assert!(shown(&mut screen));
+        screen.click("show-muted-posts");
+        screen.wait_listed(0);
+
+        // The name over a muted person's post leads there as well.
+        screen.click("leave-person");
+        screen.update(|this, _, cx| this.open_at(posts[0], cx));
+        screen.wait_opened();
+        screen.list_person(posts[0], 0);
+        assert!(screen.drawn("show-muted-posts"));
+
+        // Of someone who isn't muted, those in muted threads.
+        mute(&screen, Mute::Author(kay), false);
+        mute(&screen, Mute::Thread(posts[0]), true);
+        screen.kay_writes("New");
+        screen.sync(|this, cx| this.start_sync(Why::Asked, cx));
+        screen.wait_listed(1);
+        assert_eq!(screen.person_counts(), (1, 1, 4));
+        screen.click("show-muted-posts");
+        screen.wait_listed(5);
+        screen.click("show-muted-posts");
+        screen.wait_listed(1);
+    }
+
+    /// The user's name at the top lists their own. A press there that moves a
+    /// little isn't taken as moving the window, which the test platform
+    /// couldn't do, and a draft stays, with the keyboard.
+    #[gpui_kit::test]
+    fn the_users_name_lists_their_own_posts(cx: &mut TestAppContext) {
+        let mut screen = Screen::open(cx);
+        let first = screen.linking(&[screen.posts[0]]);
+        // In a group they don't follow.
+        let math = GroupName::parse("sci.math").unwrap();
+        let k = screen.backend.kremvax().clone();
+        let second = k.post_thread(&math, "Primes", "x");
+        let second = runtime().block_on(second).unwrap().id;
+        screen.wait_until(|s| s.reading(|this| this.me.is_some()));
+        screen.update(|this, window, cx| this.new_thread(window, cx));
+        screen
+            .cx
+            .update_window(screen.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.input("sci.math", cx);
+                let at = window.find("my-posts").bounds().center();
+                window.drag(at, at + point(px(4.), px(1.)), cx);
+            })
+            .unwrap();
+        screen.wait_listed(2);
+        assert_eq!(screen.person(), Some(k.public_key()));
+        let listed = screen.persons();
+        assert!(listed.contains(&first) && listed.contains(&second));
+        assert_eq!(screen.person_counts(), (2, 0, 0));
+        assert!(screen.reading(|this| matches!(this.pane, Pane::Compose { .. })));
+        screen.update(|this, window, _| assert!(!this.posts_focus.is_focused(window)));
+        screen.click("leave-person");
+        assert!(screen.reading(|this| matches!(this.pane, Pane::Compose { .. })));
+        screen.update(|this, window, _| assert!(!this.posts_focus.is_focused(window)));
+
+        // Without a draft, the keys are the list's.
+        screen.update(|this, _, _| this.pane = Pane::Thread);
+        screen.click("my-posts");
+        screen.wait_listed(2);
+        screen.press("down");
+        screen.wait_until(|s| s.alone() == Some(listed[0]));
     }
 
     #[gpui_kit::test]
@@ -6202,54 +7088,13 @@ mod tests {
         let mut screen = Screen::open(cx);
         let posts = screen.posts;
         let links = screen.linking(&[posts[2]]);
-        let press = |s: &mut Screen, by: f32| {
-            s.update(|_, _, _| {});
-            // The link starts the post's text, under the line with its author.
-            let post = s.thread(|open| open.list.bounds_for_item(0)).flatten();
-            let at = post.unwrap().origin + point(px(28.), px(NAME_LINE + 22.));
-            s.cx.update_window(s.window, |_, window, cx| {
-                let to = at + point(px(by), px(0.));
-                let button = MouseButton::Left;
-                let mut send = |event: PlatformInput| {
-                    window.dispatch_event(event, cx);
-                    window.render_frame(cx);
-                };
-                let moved = |position, pressed_button| {
-                    PlatformInput::MouseMove(MouseMoveEvent {
-                        position,
-                        pressed_button,
-                        ..Default::default()
-                    })
-                };
-                send(moved(at, None));
-                send(PlatformInput::MouseDown(MouseDownEvent {
-                    button,
-                    position: at,
-                    click_count: 1,
-                    ..Default::default()
-                }));
-                // A mouse tells of each step on the way.
-                for step in 1..=4 {
-                    let part = point(px(by * step as f32 / 4.), px(0.));
-                    send(moved(at + part, Some(button)));
-                }
-                send(PlatformInput::MouseUp(MouseUpEvent {
-                    button,
-                    position: to,
-                    click_count: 1,
-                    ..Default::default()
-                }));
-            })
-            .unwrap();
-            s.cx.run_until_parked();
-        };
         for by in [0., 1., 3., 6.] {
             screen.read(links);
-            press(&mut screen, by);
+            screen.press_text(by);
             screen.wait_until(|s| s.opened() == Some(posts[0]));
         }
         screen.read(links);
-        press(&mut screen, 60.);
+        screen.press_text(60.);
         for _ in 0..20 {
             screen.wait_until(|_| true);
         }

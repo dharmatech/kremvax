@@ -69,4 +69,5 @@ faster.
   first. The dot says what you have read, not what you still meant to answer.
 - **Replies to you as a filter of this list,** or as it is: to be decided
   after some use. It also covers groups you don't subscribe to.
-- **Only one person's posts, or one group's.** `kremvax posts` has both.
+- **Only one group's posts.** `kremvax posts GROUP` has them. One person's are
+  [a list of their own](person-posts.md) since 2027-01-02.

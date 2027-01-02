@@ -313,7 +313,9 @@ async fn muted_hidden_and_deleted_posts_are_left_out_and_counted() {
     assert_eq!(left_out(&list(&k, under("rec")).await), (0, 0, 0));
 
     // Mute a person, and a thread.
+    assert!(!k.mutes_author(&dave.public_key()).unwrap());
     k.mute(Mute::Author(dave.public_key())).await.unwrap();
+    assert!(k.mutes_author(&dave.public_key()).unwrap());
     k.mute(Mute::Thread(u.id)).await.unwrap();
     let found = list(&k, everything()).await;
     assert_eq!(ids(&found), [mine.id, r1.id, t.id]);

@@ -27,6 +27,24 @@ The header says how many posts there are and how many are new, and what your
 [reading mode](#threads) and mutes leave out. `kremvax posts` lists
 [the same in a terminal](command-line.md#all-posts-in-one-list).
 
+## One person's posts
+
+Click the name over a post, or an `@name` in one, to list everything that
+person wrote, newest first. **Posts by NAME** in the post's **⋯** menu does the
+same. Your own name, at the top of the window, lists your posts.
+
+- **The list works like Latest posts:** a click or the up and down keys show
+  one post on the right, and **Show in thread** the discussion around it.
+- **The arrow above the list** names the list you came from, and leads back to
+  it as you left it.
+- **The header says who it is:** the trust marks their posts have, and the
+  start and end of their key, as two people can have one name.
+- **It lists what is stored on your computer,** in any group, whether you
+  follow it or not. Your reading mode hides none of it. Groups you don't follow
+  are as fresh as your last look at them in Browse.
+- **Posts you muted** are left out. The header says how many there are, and
+  **Show** lists them.
+
 ## Replies to you
 
 **Replies to you** (under it) lists the threads where someone answered
@@ -100,8 +118,9 @@ The heart on a post likes it, publicly, and clicking it again takes that
 back; the tooltip says who likes the post. People you muted don't count,
 nor do people you don't know when the reading mode hides them.
 
-The **⋯** menu on a post copies a link to it, shows its raw JSON, trusts,
-doesn't trust or mutes its author, or mutes the thread. People you trust
+The **⋯** menu on a post copies a link to it, shows its raw JSON, [lists its
+author's posts](#one-persons-posts), trusts, doesn't trust or mutes them, or
+mutes the thread. People you trust
 are marked **trusted** beside their name, and people you trust through
 them **trusted via bob**, with the whole path (you → alice → bob → carol)
 in a tooltip. **Don't trust** marks someone **not trusted**: nobody's
